@@ -1,0 +1,404 @@
+//! Parsed eligibility rules: loading `rules.jsonl.zst` into memory.
+//!
+//! The offline parser writes one JSON object per trial in the shape of the
+//! eligibility crate's [`RuleSet`]. This module keeps local serde mirrors of
+//! that on-disk shape - the eligibility crate owns no serialization - and
+//! converts every line into the crate's types at startup (PRD section 7.6).
+
+use std::collections::HashMap;
+use std::fmt;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+
+use browspriv_eligibility::{
+    Criterion, CriterionKind, LabCheck, LabComparator, Polarity, RuleSet, Slots,
+};
+use serde::Deserialize;
+
+/// Rules file name inside the rules directory.
+pub const RULES_FILE: &str = "rules.jsonl.zst";
+
+/// One trial's rules as written by the offline parser.
+#[derive(Debug, Deserialize)]
+struct RawRuleSet {
+    /// Trial registry identifier.
+    trial_nct: String,
+    /// Criteria in source order.
+    #[serde(default)]
+    criteria: Vec<RawCriterion>,
+}
+
+/// One criterion as written by the offline parser.
+#[derive(Debug, Deserialize)]
+struct RawCriterion {
+    /// Identifier unique within the trial's rule set.
+    id: u32,
+    /// Inclusion or exclusion.
+    polarity: RawPolarity,
+    /// Classified criterion type.
+    kind: RawKind,
+    /// Extracted structured slots.
+    #[serde(default)]
+    slots: RawSlots,
+    /// Parser confidence in `0.0..=1.0`.
+    #[serde(default = "full_confidence")]
+    confidence: f32,
+    /// Byte span of the original text, `(start, end)`.
+    #[serde(default)]
+    span: (u32, u32),
+    /// Original criterion text.
+    #[serde(default)]
+    text: String,
+}
+
+/// Structured slots as written by the offline parser.
+#[derive(Debug, Default, Deserialize)]
+struct RawSlots {
+    /// Conditions mentioned by the criterion.
+    #[serde(default)]
+    conditions: Vec<String>,
+    /// Drugs mentioned by the criterion.
+    #[serde(default)]
+    drugs: Vec<String>,
+    /// Laboratory check, when one was extracted.
+    #[serde(default)]
+    lab: Option<RawLab>,
+    /// Time window as written.
+    #[serde(default)]
+    time_window: Option<String>,
+    /// Whether the criterion text negates the extracted concepts.
+    #[serde(default)]
+    negated: bool,
+}
+
+/// A laboratory check as written by the offline parser.
+#[derive(Debug, Deserialize)]
+struct RawLab {
+    /// Analyte name.
+    name: String,
+    /// Comparison operator as a math symbol.
+    comparator: RawComparator,
+    /// Numeric threshold.
+    threshold: f64,
+    /// Unit as written.
+    unit: String,
+}
+
+/// Polarity spelling used on disk.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawPolarity {
+    /// The participant must satisfy the criterion.
+    Inclusion,
+    /// Satisfying the criterion disqualifies the participant.
+    Exclusion,
+}
+
+/// Criterion kind spelling used on disk.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawKind {
+    /// Minimum or maximum age.
+    Age,
+    /// Required or excluded sex.
+    Sex,
+    /// Diagnosis or condition.
+    Condition,
+    /// Disease stage or severity.
+    Stage,
+    /// Prior treatment.
+    PriorTreatment,
+    /// Current medication.
+    Medication,
+    /// Laboratory value with comparator, threshold and unit.
+    LabValue,
+    /// Performance status.
+    PerformanceStatus,
+    /// Pregnancy or contraception.
+    Pregnancy,
+    /// Comorbidity.
+    Comorbidity,
+    /// Medical procedure.
+    Procedure,
+    /// Lifestyle factor.
+    Lifestyle,
+    /// Consent and logistics.
+    Consent,
+    /// Anything else.
+    Other,
+}
+
+/// Laboratory comparator spelling used on disk: the math symbols.
+#[derive(Debug, Clone, Copy, Deserialize)]
+enum RawComparator {
+    /// Less than.
+    #[serde(rename = "<")]
+    Lt,
+    /// Less than or equal to.
+    #[serde(rename = "<=")]
+    Le,
+    /// Greater than.
+    #[serde(rename = ">")]
+    Gt,
+    /// Greater than or equal to.
+    #[serde(rename = ">=")]
+    Ge,
+    /// Equal to.
+    #[serde(rename = "=")]
+    Eq,
+}
+
+/// Default confidence when the on-disk line omits it.
+const fn full_confidence() -> f32 {
+    1.0
+}
+
+impl From<RawComparator> for LabComparator {
+    fn from(raw: RawComparator) -> Self {
+        match raw {
+            RawComparator::Lt => Self::Lt,
+            RawComparator::Le => Self::Le,
+            RawComparator::Gt => Self::Gt,
+            RawComparator::Ge => Self::Ge,
+            RawComparator::Eq => Self::Eq,
+        }
+    }
+}
+
+impl From<RawLab> for LabCheck {
+    fn from(raw: RawLab) -> Self {
+        Self {
+            name: raw.name,
+            comparator: raw.comparator.into(),
+            threshold: raw.threshold,
+            unit: raw.unit,
+        }
+    }
+}
+
+impl From<RawSlots> for Slots {
+    fn from(raw: RawSlots) -> Self {
+        Self {
+            conditions: raw.conditions,
+            drugs: raw.drugs,
+            lab: raw.lab.map(LabCheck::from),
+            time_window: raw.time_window,
+            negated: raw.negated,
+        }
+    }
+}
+
+impl From<RawPolarity> for Polarity {
+    fn from(raw: RawPolarity) -> Self {
+        match raw {
+            RawPolarity::Inclusion => Self::Inclusion,
+            RawPolarity::Exclusion => Self::Exclusion,
+        }
+    }
+}
+
+impl From<RawKind> for CriterionKind {
+    fn from(raw: RawKind) -> Self {
+        match raw {
+            RawKind::Age => Self::Age,
+            RawKind::Sex => Self::Sex,
+            RawKind::Condition => Self::Condition,
+            RawKind::Stage => Self::Stage,
+            RawKind::PriorTreatment => Self::PriorTreatment,
+            RawKind::Medication => Self::Medication,
+            RawKind::LabValue => Self::LabValue,
+            RawKind::PerformanceStatus => Self::PerformanceStatus,
+            RawKind::Pregnancy => Self::Pregnancy,
+            RawKind::Comorbidity => Self::Comorbidity,
+            RawKind::Procedure => Self::Procedure,
+            RawKind::Lifestyle => Self::Lifestyle,
+            RawKind::Consent => Self::Consent,
+            RawKind::Other => Self::Other,
+        }
+    }
+}
+
+impl From<RawCriterion> for Criterion {
+    fn from(raw: RawCriterion) -> Self {
+        Self {
+            id: raw.id,
+            polarity: raw.polarity.into(),
+            kind: raw.kind.into(),
+            slots: raw.slots.into(),
+            confidence: raw.confidence,
+            span: raw.span,
+            text: raw.text,
+        }
+    }
+}
+
+impl From<RawRuleSet> for RuleSet {
+    fn from(raw: RawRuleSet) -> Self {
+        Self {
+            trial_nct: raw.trial_nct,
+            criteria: raw.criteria.into_iter().map(Criterion::from).collect(),
+        }
+    }
+}
+
+/// Errors raised while loading the parsed rules.
+#[derive(Debug)]
+pub enum RulesError {
+    /// The rules file could not be read or decompressed.
+    Io(std::io::Error),
+    /// A rules line is not valid JSON in the expected shape.
+    Json(serde_json::Error),
+}
+
+impl fmt::Display for RulesError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(formatter, "rules io error: {error}"),
+            Self::Json(error) => write!(formatter, "rules JSON error: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for RulesError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Json(error) => Some(error),
+        }
+    }
+}
+
+impl From<std::io::Error> for RulesError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<serde_json::Error> for RulesError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Json(error)
+    }
+}
+
+/// Streams `rules.jsonl.zst` at `path` into a map keyed by trial NCT id.
+///
+/// Blank lines are skipped; every other line must deserialize into the
+/// on-disk rule shape. Later lines for the same trial replace earlier ones.
+///
+/// # Errors
+///
+/// Returns [`RulesError`] when the file cannot be opened or decompressed, or
+/// when a line is not valid JSON in the expected shape.
+pub fn load_rules(path: &Path) -> Result<HashMap<String, RuleSet>, RulesError> {
+    let decoder = zstd::stream::read::Decoder::new(File::open(path)?)?;
+    let reader = BufReader::new(decoder);
+    let mut rules = HashMap::new();
+    for line in reader.lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let raw: RawRuleSet = serde_json::from_str(&line)?;
+        let rule_set = RuleSet::from(raw);
+        rules.insert(rule_set.trial_nct.clone(), rule_set);
+    }
+    Ok(rules)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+    use std::io::Write as _;
+    use std::path::{Path, PathBuf};
+
+    use browspriv_eligibility::{CriterionKind, LabComparator, Polarity};
+
+    use super::{RULES_FILE, RulesError, load_rules};
+
+    /// Writes `lines` as a zstd-compressed rules file and returns its path.
+    fn write_rules(dir: &Path, lines: &[&str]) -> PathBuf {
+        let path = dir.join(RULES_FILE);
+        let mut encoder =
+            zstd::stream::write::Encoder::new(File::create(&path).expect("rules file"), 3)
+                .expect("zstd encoder");
+        for line in lines {
+            writeln!(encoder, "{line}").expect("rules line");
+        }
+        encoder.finish().expect("zstd finish");
+        path
+    }
+
+    #[test]
+    fn loads_every_field_of_the_on_disk_shape() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = write_rules(
+            dir.path(),
+            &[
+                r#"{"trial_nct":"NCT00000001","criteria":[{"id":0,"polarity":"inclusion","kind":"lab_value","slots":{"conditions":["diabetes"],"drugs":["metformin"],"lab":{"name":"creatinine","comparator":"<=","threshold":1.5,"unit":"mg/dL"},"time_window":"within 6 months","negated":true},"confidence":0.6,"span":[4,40],"text":"creatinine below 1.5 mg/dL"}]}"#,
+                "",
+                r#"{"trial_nct":"NCT00000002","criteria":[]}"#,
+            ],
+        );
+        let rules = load_rules(&path).expect("rules load");
+        assert_eq!(rules.len(), 2);
+
+        let first = &rules["NCT00000001"];
+        assert_eq!(first.criteria.len(), 1);
+        let criterion = &first.criteria[0];
+        assert_eq!(criterion.id, 0);
+        assert_eq!(criterion.polarity, Polarity::Inclusion);
+        assert_eq!(criterion.kind, CriterionKind::LabValue);
+        assert_eq!(criterion.slots.conditions, vec!["diabetes".to_string()]);
+        assert_eq!(criterion.slots.drugs, vec!["metformin".to_string()]);
+        assert_eq!(
+            criterion.slots.time_window.as_deref(),
+            Some("within 6 months")
+        );
+        assert!(criterion.slots.negated);
+        let lab = criterion.slots.lab.as_ref().expect("lab check");
+        assert_eq!(lab.name, "creatinine");
+        assert_eq!(lab.comparator, LabComparator::Le);
+        assert!((lab.threshold - 1.5).abs() < f64::EPSILON);
+        assert_eq!(lab.unit, "mg/dL");
+        assert!((criterion.confidence - 0.6).abs() < f32::EPSILON);
+        assert_eq!(criterion.span, (4, 40));
+        assert_eq!(criterion.text, "creatinine below 1.5 mg/dL");
+
+        assert_eq!(rules["NCT00000002"].criteria.len(), 0);
+    }
+
+    #[test]
+    fn missing_optional_fields_get_defaults() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = write_rules(
+            dir.path(),
+            &[
+                r#"{"trial_nct":"NCT00000003","criteria":[{"id":7,"polarity":"exclusion","kind":"pregnancy"}]}"#,
+            ],
+        );
+        let rules = load_rules(&path).expect("rules load");
+        let criterion = &rules["NCT00000003"].criteria[0];
+        assert_eq!(criterion.polarity, Polarity::Exclusion);
+        assert_eq!(criterion.kind, CriterionKind::Pregnancy);
+        assert_eq!(criterion.slots, browspriv_eligibility::Slots::default());
+        assert!((criterion.confidence - 1.0).abs() < f32::EPSILON);
+        assert_eq!(criterion.span, (0, 0));
+        assert_eq!(criterion.text, "");
+    }
+
+    #[test]
+    fn malformed_lines_are_an_error() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = write_rules(dir.path(), &["not json"]);
+        let error = load_rules(&path).expect_err("malformed line must fail");
+        assert!(matches!(error, RulesError::Json(_)));
+    }
+
+    #[test]
+    fn missing_file_is_an_io_error() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let error = load_rules(&dir.path().join("absent.jsonl.zst")).expect_err("missing file");
+        assert!(matches!(error, RulesError::Io(_)));
+    }
+}

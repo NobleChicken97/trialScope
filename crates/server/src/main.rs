@@ -1,9 +1,10 @@
-//! Binary entry point: loads the index and document store, then serves the
-//! HTTP API on `0.0.0.0:8080`.
+//! Binary entry point: loads the index, document store and parsed rules,
+//! then serves the HTTP API on `0.0.0.0:8080`.
 //!
 //! Arguments (all optional, environment variables in brackets):
 //! `--index DIR` (`BROWS_PRIV_INDEX_DIR`), `--store DIR`
-//! (`BROWS_PRIV_STORE_DIR`) and `--addr HOST:PORT` (`BROWS_PRIV_ADDR`).
+//! (`BROWS_PRIV_STORE_DIR`), `--rules DIR` (`BROWS_PRIV_RULES_DIR`) and
+//! `--addr HOST:PORT` (`BROWS_PRIV_ADDR`).
 
 use std::env;
 use std::net::SocketAddr;
@@ -12,7 +13,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use browspriv_server::routes;
-use browspriv_server::state::{AppState, DEFAULT_INDEX_DIR, DEFAULT_STORE_DIR};
+use browspriv_server::state::{AppState, DEFAULT_INDEX_DIR, DEFAULT_RULES_DIR, DEFAULT_STORE_DIR};
 
 /// Default listen address.
 const DEFAULT_ADDR: &str = "0.0.0.0:8080";
@@ -23,6 +24,8 @@ struct Config {
     index_dir: PathBuf,
     /// Document store directory.
     store_dir: PathBuf,
+    /// Parsed-rules directory.
+    rules_dir: PathBuf,
     /// Listen address.
     addr: SocketAddr,
 }
@@ -42,11 +45,12 @@ async fn main() -> ExitCode {
 /// Parses the configuration, loads the state and serves the router.
 async fn run() -> Result<(), String> {
     let config = parse_config()?;
-    let state = AppState::load(&config.index_dir, &config.store_dir)
+    let state = AppState::load(&config.index_dir, &config.store_dir, &config.rules_dir)
         .map_err(|error| format!("cannot load server state: {error}"))?;
     println!(
-        "loaded {} documents, {} segments, index version {}, snapshot {}",
+        "loaded {} documents, {} rule sets, {} segments, index version {}, snapshot {}",
         state.document_count(),
+        state.rules.len(),
         state.segments.len(),
         state.index_version,
         state.snapshot_date
@@ -70,6 +74,7 @@ async fn run() -> Result<(), String> {
 fn parse_config() -> Result<Config, String> {
     let mut index_dir = None;
     let mut store_dir = None;
+    let mut rules_dir = None;
     let mut addr = None;
 
     let mut arguments = env::args().skip(1);
@@ -80,6 +85,7 @@ fn parse_config() -> Result<Config, String> {
         match flag.as_str() {
             "--index" => index_dir = Some(PathBuf::from(value)),
             "--store" => store_dir = Some(PathBuf::from(value)),
+            "--rules" => rules_dir = Some(PathBuf::from(value)),
             "--addr" => addr = Some(value),
             other => return Err(format!("unknown argument: {other}")),
         }
@@ -91,6 +97,9 @@ fn parse_config() -> Result<Config, String> {
     let store_dir = store_dir
         .or_else(|| env::var_os("BROWS_PRIV_STORE_DIR").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from(DEFAULT_STORE_DIR));
+    let rules_dir = rules_dir
+        .or_else(|| env::var_os("BROWS_PRIV_RULES_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_RULES_DIR));
     let addr = addr
         .or_else(|| env::var("BROWS_PRIV_ADDR").ok())
         .unwrap_or_else(|| DEFAULT_ADDR.to_owned());
@@ -101,6 +110,7 @@ fn parse_config() -> Result<Config, String> {
     Ok(Config {
         index_dir,
         store_dir,
+        rules_dir,
         addr,
     })
 }

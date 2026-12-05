@@ -1,23 +1,27 @@
 //! axum routes and handlers for the public API v1.
 //!
-//! Endpoints: `/healthz`, `/api/v1/search`, `/api/v1/trial/{nct_id}` and
-//! `/api/v1/stats`. Every JSON response carries the safety statement. The
-//! search query is capped at [`MAX_QUERY_CHARS`] characters, `k` at
-//! [`MAX_K`], and every request runs under a global [`REQUEST_TIMEOUT`].
+//! Endpoints: `/healthz`, `/api/v1/search`, `/api/v1/trial/{nct_id}`,
+//! `/api/v1/stats` and `POST /api/v1/match`. Every JSON response carries the
+//! safety statement. The search query is capped at [`MAX_QUERY_CHARS`]
+//! characters, `k` at [`MAX_K`], the match body at
+//! [`crate::matching::MAX_MATCH_BODY_BYTES`] bytes, and every request runs
+//! under a global [`REQUEST_TIMEOUT`].
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use axum::body::Bytes;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::SAFETY_STATEMENT;
+use crate::matching;
 use crate::search::{self, SearchResult};
 use crate::state::{AppState, CacheKey};
 
@@ -84,6 +88,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/api/v1/search", get(search_handler))
+        .route("/api/v1/match", post(match_handler))
         .route("/api/v1/trial/{nct_id}", get(trial_handler))
         .route("/api/v1/stats", get(stats_handler))
         .layer(axum::middleware::from_fn(timeout_middleware))
@@ -133,6 +138,29 @@ async fn search_handler(
         safety: SAFETY_STATEMENT,
     })
     .into_response()
+}
+
+/// Match handler: caps the body size, parses the profile, then matches it.
+///
+/// The body is never logged or stored: the only log line comes from
+/// [`matching::audit_line`], which carries counts and timing.
+async fn match_handler(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+    if body.len() > matching::MAX_MATCH_BODY_BYTES {
+        return bad_request(&format!(
+            "request body must be at most {} bytes",
+            matching::MAX_MATCH_BODY_BYTES
+        ));
+    }
+    let Ok(request) = serde_json::from_slice::<matching::MatchRequest>(&body) else {
+        return bad_request("request body must be JSON matching the match schema");
+    };
+    match matching::run_match(&state, &request) {
+        Ok(outcome) => {
+            eprintln!("{}", matching::audit_line(&outcome));
+            Json(outcome.response).into_response()
+        }
+        Err(error) => server_error(&error.to_string()),
+    }
 }
 
 /// Trial detail handler: the full normalized record plus the safety field.
@@ -219,6 +247,10 @@ fn server_error(message: &str) -> Response {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
     use axum::Router;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
@@ -227,6 +259,7 @@ mod tests {
 
     use super::router;
     use crate::fixtures::test_state;
+    use crate::matching::{self, MatchRequest};
 
     async fn get(app: &Router, uri: &str) -> (StatusCode, String) {
         let response = app
@@ -250,6 +283,50 @@ mod tests {
             status,
             String::from_utf8(bytes.to_vec()).expect("utf-8 body"),
         )
+    }
+
+    async fn post_json(app: &Router, uri: &str, body: &str) -> (StatusCode, String) {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_owned()))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        let status = response.status();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        (
+            status,
+            String::from_utf8(bytes.to_vec()).expect("utf-8 body"),
+        )
+    }
+
+    /// Every file under `root` with its size.
+    fn files_under(root: &Path) -> BTreeMap<PathBuf, u64> {
+        fn walk(dir: &Path, files: &mut BTreeMap<PathBuf, u64>) {
+            for entry in std::fs::read_dir(dir).expect("directory") {
+                let entry = entry.expect("entry");
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, files);
+                } else {
+                    files.insert(path.clone(), entry.metadata().expect("metadata").len());
+                }
+            }
+        }
+        let mut files = BTreeMap::new();
+        walk(root, &mut files);
+        files
     }
 
     #[tokio::test]
@@ -306,5 +383,153 @@ mod tests {
         let (status, body) = get(&app, "/healthz").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, "ok");
+    }
+
+    #[tokio::test]
+    async fn match_returns_grouped_explained_results() {
+        let (_dir, state) = test_state();
+        let app = router(state);
+        let body = serde_json::json!({
+            "age_years": 30,
+            "sex": "female",
+            "conditions": ["breast cancer", "diabetes"],
+        })
+        .to_string();
+
+        let (status, body) = post_json(&app, "/api/v1/match", &body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            body.contains("may be eligible based on the information provided"),
+            "{body}"
+        );
+        assert!(body.contains("\"safety\""), "{body}");
+        assert!(body.contains("\"explanation\""), "{body}");
+
+        let value: serde_json::Value = serde_json::from_str(&body).expect("match JSON");
+        let group = |name: &str| -> Vec<String> {
+            value[name]
+                .as_array()
+                .expect("group array")
+                .iter()
+                .map(|entry| entry["nct_id"].as_str().expect("nct id").to_owned())
+                .collect()
+        };
+        assert_eq!(group("likely_eligible"), vec!["NCT00000001"]);
+        assert_eq!(group("possibly_eligible"), vec!["NCT00000003"]);
+        assert_eq!(group("likely_ineligible"), vec!["NCT00000002"]);
+
+        let first = &value["likely_eligible"][0];
+        assert_eq!(first["verdict"], "likely_eligible");
+        assert!(
+            first["explanation"]
+                .as_array()
+                .is_some_and(|lines| !lines.is_empty())
+        );
+        assert_eq!(first["safety"], crate::SAFETY_STATEMENT);
+    }
+
+    #[tokio::test]
+    async fn match_rejects_bad_json() {
+        let (_dir, state) = test_state();
+        let app = router(state);
+
+        let (status, _) = post_json(&app, "/api/v1/match", "{not json").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, _) = post_json(&app, "/api/v1/match", r#"{"sex": "unknown-value"}"#).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn match_rejects_oversized_bodies() {
+        let (_dir, state) = test_state();
+        let app = router(state);
+        let body =
+            serde_json::json!({ "notes": "a".repeat(matching::MAX_MATCH_BODY_BYTES) }).to_string();
+        assert!(body.len() > matching::MAX_MATCH_BODY_BYTES);
+
+        let (status, _) = post_json(&app, "/api/v1/match", &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn match_is_deterministic_and_orders_by_search_score() {
+        let (_dir, state) = test_state();
+        let app = router(Arc::clone(&state));
+        let body = serde_json::json!({
+            "age_years": 30,
+            "sex": "female",
+            "conditions": ["breast cancer", "diabetes"],
+            "labs": [{"name": "creatinine", "value": 1.0, "unit": "mg/dL"}],
+        })
+        .to_string();
+
+        let (first_status, first) = post_json(&app, "/api/v1/match", &body).await;
+        let (second_status, second) = post_json(&app, "/api/v1/match", &body).await;
+        assert_eq!(first_status, StatusCode::OK);
+        assert_eq!(second_status, StatusCode::OK);
+        let first: serde_json::Value = serde_json::from_str(&first).expect("match JSON");
+        let second: serde_json::Value = serde_json::from_str(&second).expect("match JSON");
+        for group in ["likely_eligible", "possibly_eligible", "likely_ineligible"] {
+            assert_eq!(first[group], second[group], "{group}");
+        }
+
+        // Within a group the order is search score descending, then NCT id.
+        let hits = crate::search::search(&state, "breast cancer diabetes", 100).expect("search");
+        let expected: Vec<&str> = hits
+            .iter()
+            .map(|hit| hit.nct_id.as_str())
+            .filter(|id| ["NCT00000001", "NCT00000003"].contains(id))
+            .collect();
+        let actual: Vec<&str> = first["likely_eligible"]
+            .as_array()
+            .expect("group")
+            .iter()
+            .map(|entry| entry["nct_id"].as_str().expect("nct id"))
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[tokio::test]
+    async fn match_never_leaks_the_profile_body() {
+        const MARKER: &str = "PRIVACY_MARKER_7f3a";
+        let (dir, state) = test_state();
+        let app = router(Arc::clone(&state));
+        let request_value = serde_json::json!({
+            "age_years": 41,
+            "conditions": [format!("condition {MARKER}")],
+            "medications": [format!("medication {MARKER}")],
+            "labs": [{"name": format!("lab {MARKER}"), "value": 1.0, "unit": "mg/dL"}],
+            "notes": format!("notes {MARKER}"),
+        });
+        let body = request_value.to_string();
+
+        let before = files_under(dir.path());
+        let (status, response) = post_json(&app, "/api/v1/match", &body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!response.contains(MARKER), "{response}");
+
+        // Any logging path that debug-prints the request sees redacted fields.
+        let request: MatchRequest = serde_json::from_value(request_value).expect("request");
+        assert!(!format!("{request:?}").contains(MARKER));
+
+        // The only log line of a match request carries counts and timing.
+        let outcome = matching::run_match(&state, &request).expect("match");
+        assert!(!matching::audit_line(&outcome).contains(MARKER));
+
+        // Nothing was written, and no file carries the marker.
+        let after = files_under(dir.path());
+        assert_eq!(before, after);
+        for path in after.keys() {
+            let bytes = std::fs::read(path).expect("file");
+            assert!(
+                !String::from_utf8_lossy(&bytes).contains(MARKER),
+                "{}",
+                path.display()
+            );
+        }
+
+        // Match results are not cached, so no profile-derived data is either.
+        assert_eq!(state.cache_len(), 0);
     }
 }

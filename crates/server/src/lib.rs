@@ -9,12 +9,16 @@
 //! - atomic index version swap with instant rollback;
 //! - best-window snippet generation with highlighting.
 //!
-//! Implemented so far (checkpoint 13): read-only search over the on-disk
-//! index with per-term ranking explanations, best-window snippets, trial
-//! detail from the document store, stats and health endpoints, an input cap, a
-//! global request timeout and a query cache tied to the index version.
+//! Implemented so far (checkpoints 13 and 17): read-only search over the
+//! on-disk index with per-term ranking explanations, best-window snippets,
+//! trial detail from the document store, stats and health endpoints, an input
+//! cap, a global request timeout and a query cache tied to the index version;
+//! plus the match endpoint that evaluates a patient profile against the parsed
+//! eligibility rules and groups the explained verdicts.
 
+pub mod matching;
 pub mod routes;
+pub mod rules;
 pub mod search;
 pub mod snippet;
 pub mod state;

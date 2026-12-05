@@ -16,12 +16,14 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use browspriv_eligibility::RuleSet;
 use browspriv_indexer::SegmentError;
 use browspriv_indexer::attributes::{Attributes, AttributesError};
 use browspriv_indexer::fields::{Field, for_each_token};
 use browspriv_indexer::segment_reader::SegmentReader;
 use serde_json::Value;
 
+use crate::rules::{self, RulesError};
 use crate::search::SearchResult;
 
 /// Default index directory, relative to the working directory.
@@ -29,6 +31,9 @@ pub const DEFAULT_INDEX_DIR: &str = "data/indexes/v1";
 
 /// Default document store directory, relative to the working directory.
 pub const DEFAULT_STORE_DIR: &str = "data/parsed/v1";
+
+/// Default parsed-rules directory, relative to the working directory.
+pub const DEFAULT_RULES_DIR: &str = "data/eligibility/v1";
 
 /// Index manifest file name written by the checkpoint-5 builder.
 pub const INDEX_MANIFEST_FILE: &str = "index.manifest.txt";
@@ -95,6 +100,10 @@ pub fn normalize_query(query: &str) -> String {
 pub struct AppState {
     /// Root of the on-disk index.
     pub index_dir: PathBuf,
+    /// Directory the parsed eligibility rules were loaded from.
+    pub rules_dir: PathBuf,
+    /// Parsed eligibility rules per trial, keyed by NCT id.
+    pub rules: HashMap<String, RuleSet>,
     /// Opened segments, sorted by directory name.
     pub segments: Vec<SegmentReader>,
     /// Short metadata per document, indexed by document id.
@@ -124,6 +133,8 @@ impl fmt::Debug for AppState {
         formatter
             .debug_struct("AppState")
             .field("index_dir", &self.index_dir)
+            .field("rules_dir", &self.rules_dir)
+            .field("rules", &self.rules.len())
             .field("segments", &self.segments.len())
             .field("docs", &self.docs.len())
             .field("index_version", &self.index_version)
@@ -144,6 +155,8 @@ pub enum StateError {
     Segment(SegmentError),
     /// The attribute columns could not be opened.
     Attributes(AttributesError),
+    /// The parsed eligibility rules could not be loaded.
+    Rules(RulesError),
     /// The manifest is missing a value or disagrees with the data on disk.
     Manifest(String),
 }
@@ -155,6 +168,7 @@ impl fmt::Display for StateError {
             Self::Json(error) => write!(formatter, "document store JSON error: {error}"),
             Self::Segment(error) => write!(formatter, "segment error: {error}"),
             Self::Attributes(error) => write!(formatter, "attributes error: {error}"),
+            Self::Rules(error) => write!(formatter, "rules error: {error}"),
             Self::Manifest(message) => write!(formatter, "manifest error: {message}"),
         }
     }
@@ -167,6 +181,7 @@ impl std::error::Error for StateError {
             Self::Json(error) => Some(error),
             Self::Segment(error) => Some(error),
             Self::Attributes(error) => Some(error),
+            Self::Rules(error) => Some(error),
             Self::Manifest(_) => None,
         }
     }
@@ -196,20 +211,29 @@ impl From<AttributesError> for StateError {
     }
 }
 
+impl From<RulesError> for StateError {
+    fn from(error: RulesError) -> Self {
+        Self::Rules(error)
+    }
+}
+
 impl AppState {
-    /// Opens the index at `index_dir` and streams the document store at
-    /// `store_dir` into memory.
+    /// Opens the index at `index_dir`, streams the document store at
+    /// `store_dir` into memory and loads the parsed eligibility rules from
+    /// `rules_dir`.
     ///
     /// # Errors
     ///
-    /// Returns [`StateError`] when the manifest, a segment, the attributes or
-    /// the document store is missing or inconsistent.
+    /// Returns [`StateError`] when the manifest, a segment, the attributes,
+    /// the document store or the rules file is missing or inconsistent.
     pub fn load(
         index_dir: impl AsRef<Path>,
         store_dir: impl AsRef<Path>,
+        rules_dir: impl AsRef<Path>,
     ) -> Result<Self, StateError> {
         let index_dir = index_dir.as_ref().to_path_buf();
         let store_dir = store_dir.as_ref();
+        let rules_dir = rules_dir.as_ref().to_path_buf();
 
         let manifest = parse_manifest(&fs::read_to_string(index_dir.join(INDEX_MANIFEST_FILE))?);
         let index_version = manifest
@@ -275,8 +299,12 @@ impl AppState {
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or_else(|| segments.iter().map(SegmentReader::term_count).sum());
 
+        let rules = rules::load_rules(&rules_dir.join(rules::RULES_FILE))?;
+
         Ok(Self {
             index_dir,
+            rules_dir,
+            rules,
             segments,
             docs,
             raw_docs,
@@ -327,6 +355,13 @@ impl AppState {
             cache.clear();
         }
         let _ = cache.insert(key, results);
+    }
+
+    /// Number of cached result sets (test helper).
+    #[cfg(test)]
+    pub(crate) fn cache_len(&self) -> usize {
+        let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.len()
     }
 }
 

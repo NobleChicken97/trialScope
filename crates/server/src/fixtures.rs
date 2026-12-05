@@ -10,7 +10,67 @@ use browspriv_indexer::builder::{IndexBuilder, IndexConfig};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::rules::RULES_FILE;
 use crate::state::{AppState, INDEX_MANIFEST_FILE};
+
+/// Default empty slots of a fixture criterion.
+fn empty_slots() -> Value {
+    json!({
+        "conditions": [],
+        "drugs": [],
+        "lab": null,
+        "time_window": null,
+        "negated": false,
+    })
+}
+
+/// One fixture criterion with full confidence and a span over its text.
+fn criterion(id: u32, polarity: &str, kind: &str, text: &str, slots: &Value) -> Value {
+    json!({
+        "id": id,
+        "polarity": polarity,
+        "kind": kind,
+        "slots": slots,
+        "confidence": 1.0,
+        "span": [0, text.len()],
+        "text": text,
+    })
+}
+
+/// Parsed rules for the three fixture trials: one trial per verdict bucket
+/// for a breast-cancer profile with an age and a pregnancy criterion.
+pub(crate) fn tiny_rules() -> Vec<Value> {
+    vec![
+        json!({
+            "trial_nct": "NCT00000001",
+            "criteria": [
+                criterion(0, "inclusion", "age", "Age 18 years or older", &empty_slots()),
+                criterion(1, "inclusion", "condition", "Diagnosis of breast cancer",
+                    &json!({"conditions": ["breast cancer"], "drugs": [], "lab": null, "time_window": null, "negated": false})),
+                criterion(2, "exclusion", "pregnancy", "Pregnant or nursing", &empty_slots()),
+            ],
+        }),
+        json!({
+            "trial_nct": "NCT00000002",
+            "criteria": [
+                criterion(0, "inclusion", "condition", "Diagnosis of diabetes",
+                    &json!({"conditions": ["diabetes"], "drugs": [], "lab": null, "time_window": null, "negated": false})),
+                criterion(1, "exclusion", "condition", "History of breast cancer",
+                    &json!({"conditions": ["breast cancer"], "drugs": [], "lab": null, "time_window": null, "negated": false})),
+            ],
+        }),
+        json!({
+            "trial_nct": "NCT00000003",
+            "criteria": [
+                criterion(0, "inclusion", "sex", "Female participants only", &empty_slots()),
+                criterion(1, "inclusion", "lab_value", "Creatinine at or below 1.5 mg/dL",
+                    &json!({"conditions": [], "drugs": [], "lab": {"name": "creatinine", "comparator": "<=", "threshold": 1.5, "unit": "mg/dL"}, "time_window": null, "negated": false})),
+                criterion(2, "inclusion", "stage", "Stage II disease", &empty_slots()),
+                criterion(3, "inclusion", "prior_treatment", "Prior chemotherapy", &empty_slots()),
+            ],
+        }),
+    ]
+}
 
 /// Three small trials covering two conditions, three statuses and one
 /// intervention.
@@ -62,7 +122,9 @@ pub(crate) fn state_from_docs(docs: &[Value]) -> (TempDir, Arc<AppState>) {
     let dir = tempfile::tempdir().expect("temporary directory");
     let index_dir = dir.path().join("index");
     let store_dir = dir.path().join("store");
+    let rules_dir = dir.path().join("rules");
     fs::create_dir_all(&store_dir).expect("store directory");
+    fs::create_dir_all(&rules_dir).expect("rules directory");
 
     let mut encoder = zstd::stream::write::Encoder::new(
         File::create(store_dir.join("docs.jsonl.zst")).expect("document store"),
@@ -76,6 +138,21 @@ pub(crate) fn state_from_docs(docs: &[Value]) -> (TempDir, Arc<AppState>) {
             serde_json::to_string(doc).expect("serialized record")
         )
         .expect("document line");
+    }
+    encoder.finish().expect("zstd finish");
+
+    let mut encoder = zstd::stream::write::Encoder::new(
+        File::create(rules_dir.join(RULES_FILE)).expect("rules file"),
+        3,
+    )
+    .expect("zstd encoder");
+    for rule in &tiny_rules() {
+        writeln!(
+            encoder,
+            "{}",
+            serde_json::to_string(rule).expect("serialized rule")
+        )
+        .expect("rules line");
     }
     encoder.finish().expect("zstd finish");
 
@@ -105,6 +182,6 @@ pub(crate) fn state_from_docs(docs: &[Value]) -> (TempDir, Arc<AppState>) {
     )
     .expect("manifest");
 
-    let state = AppState::load(&index_dir, &store_dir).expect("server state");
+    let state = AppState::load(&index_dir, &store_dir, &rules_dir).expect("server state");
     (dir, Arc::new(state))
 }

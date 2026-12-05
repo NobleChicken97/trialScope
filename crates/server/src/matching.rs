@@ -1,0 +1,482 @@
+//! Patient-profile matching over the parsed rules.
+//!
+//! One request searches the index for candidate trials, evaluates each
+//! candidate's rule set against the profile and groups the explained results.
+//! The profile lives in memory for the duration of the request only. The
+//! single log line emitted per request is produced by [`audit_line`] from
+//! counts and timing, never from profile text (PRD sections 7.6, 7.7 and 14,
+//! `docs/safety.md` section 3).
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::time::Instant;
+
+use browspriv_eligibility::{
+    LabValue, MAY_BE_ELIGIBLE_WORDING, MatchConfig, PatientProfile, Sex, Verdict, evaluate_ruleset,
+    explain,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::SAFETY_STATEMENT;
+use crate::search::{self, SearchError};
+use crate::state::AppState;
+
+/// Results per group when `k` is not given.
+pub const DEFAULT_MATCH_K: usize = 50;
+
+/// Maximum results per group.
+pub const MAX_MATCH_K: usize = 200;
+
+/// Maximum accepted request body size: 8 KiB.
+pub const MAX_MATCH_BODY_BYTES: usize = 8 * 1024;
+
+/// Sex as accepted by the API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SexInput {
+    /// Female.
+    Female,
+    /// Male.
+    Male,
+    /// Any other recorded value.
+    Other,
+}
+
+impl From<SexInput> for Sex {
+    fn from(raw: SexInput) -> Self {
+        match raw {
+            SexInput::Female => Self::Female,
+            SexInput::Male => Self::Male,
+            SexInput::Other => Self::Other,
+        }
+    }
+}
+
+/// One laboratory value in the request body.
+#[derive(Deserialize)]
+pub struct LabInput {
+    /// Analyte name (`creatinine`).
+    pub name: String,
+    /// Measured value.
+    pub value: f64,
+    /// Unit as entered (`mg/dL`).
+    pub unit: String,
+}
+
+impl From<&LabInput> for LabValue {
+    fn from(raw: &LabInput) -> Self {
+        Self {
+            name: raw.name.clone(),
+            value: raw.value,
+            unit: raw.unit.clone(),
+        }
+    }
+}
+
+/// Body of `POST /api/v1/match`.
+///
+/// Every field is optional: missing information makes criteria unknown, and
+/// unknown criteria never exclude a trial. The `Debug` implementation is
+/// redacted so the profile can never reach a log through `{:?}`.
+#[derive(Deserialize)]
+pub struct MatchRequest {
+    /// Age in whole years.
+    pub age_years: Option<u8>,
+    /// Sex, when provided.
+    pub sex: Option<SexInput>,
+    /// Known conditions, free text.
+    #[serde(default)]
+    pub conditions: Vec<String>,
+    /// Current and past medications, free text.
+    #[serde(default)]
+    pub medications: Vec<String>,
+    /// A few laboratory values.
+    #[serde(default)]
+    pub labs: Vec<LabInput>,
+    /// ECOG performance status.
+    pub performance_status: Option<u8>,
+    /// Pregnancy status.
+    pub pregnant: Option<bool>,
+    /// Free-text notes. Used for candidate search only, never for matching.
+    #[serde(default)]
+    pub notes: String,
+    /// Trials to evaluate instead of searching. Defaults to every trial with
+    /// rules.
+    pub nct_ids: Option<Vec<String>>,
+    /// Results per group, default [`DEFAULT_MATCH_K`], capped at
+    /// [`MAX_MATCH_K`].
+    pub k: Option<usize>,
+}
+
+impl fmt::Debug for MatchRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("MatchRequest")
+            .field("age_years", &self.age_years)
+            .field("sex", &self.sex)
+            .field("conditions", &self.conditions.len())
+            .field("medications", &self.medications.len())
+            .field("labs", &self.labs.len())
+            .field("performance_status", &self.performance_status)
+            .field("pregnant", &self.pregnant)
+            .field(
+                "notes",
+                &if self.notes.is_empty() {
+                    "empty"
+                } else {
+                    "[redacted]"
+                },
+            )
+            .field("nct_ids", &self.nct_ids.as_ref().map(Vec::len))
+            .field("k", &self.k)
+            .finish()
+    }
+}
+
+impl MatchRequest {
+    /// Builds the matcher profile. Everything stays in memory.
+    fn profile(&self) -> PatientProfile {
+        PatientProfile {
+            age_days: self.age_years.map(|years| u32::from(years) * 365),
+            sex: self.sex.map(Sex::from),
+            conditions: self.conditions.clone(),
+            medications: self.medications.clone(),
+            labs: self.labs.iter().map(LabValue::from).collect(),
+            performance_status: self.performance_status,
+            pregnant: self.pregnant,
+            notes: self.notes.clone(),
+        }
+    }
+
+    /// Text the candidate search runs on: conditions, medications and notes.
+    fn query_text(&self) -> String {
+        let parts = self
+            .conditions
+            .iter()
+            .chain(&self.medications)
+            .map(String::as_str)
+            .chain(std::iter::once(self.notes.as_str()))
+            .filter(|part| !part.trim().is_empty());
+        parts.collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// One grouped match result.
+#[derive(Serialize)]
+pub struct MatchEntry {
+    /// ClinicalTrials.gov identifier.
+    pub nct_id: String,
+    /// Brief registry title.
+    pub title: String,
+    /// `likely_eligible`, `possibly_eligible` or `likely_ineligible`.
+    pub verdict: &'static str,
+    /// Criteria that could not be decided from the profile.
+    pub unknown_count: usize,
+    /// Criteria that counted against the trial.
+    pub violated_count: usize,
+    /// One rendered line per criterion, in rule-set order.
+    pub explanation: Vec<String>,
+    /// Safety statement.
+    pub safety: &'static str,
+}
+
+/// Grouped response of `POST /api/v1/match`.
+#[derive(Serialize)]
+pub struct MatchResponse {
+    /// No criterion counted against the trial and few are unknown.
+    pub likely_eligible: Vec<MatchEntry>,
+    /// No criterion counted against the trial but many are unknown.
+    pub possibly_eligible: Vec<MatchEntry>,
+    /// At least one criterion counted against the trial.
+    pub likely_ineligible: Vec<MatchEntry>,
+    /// The only affirmative sentence the API may produce.
+    pub wording: &'static str,
+    /// Safety statement.
+    pub safety: &'static str,
+    /// Wall-clock time spent on the request.
+    pub took_ms: u64,
+}
+
+/// Result of one match request plus the metadata the audit line needs.
+pub struct MatchOutcome {
+    /// Grouped, explained results.
+    pub response: MatchResponse,
+    /// Number of candidate trials that were evaluated.
+    pub evaluated: usize,
+    /// Effective per-group result cap.
+    pub k: usize,
+}
+
+impl MatchOutcome {
+    /// Empty outcome with every group present.
+    fn empty(k: usize) -> Self {
+        Self {
+            response: MatchResponse {
+                likely_eligible: Vec::new(),
+                possibly_eligible: Vec::new(),
+                likely_ineligible: Vec::new(),
+                wording: MAY_BE_ELIGIBLE_WORDING,
+                safety: SAFETY_STATEMENT,
+                took_ms: 0,
+            },
+            evaluated: 0,
+            k,
+        }
+    }
+}
+
+/// The only log line a match request produces.
+///
+/// It carries counts and timing only, so profile text cannot reach the logs.
+#[must_use]
+pub fn audit_line(outcome: &MatchOutcome) -> String {
+    format!(
+        "match: trials={} k={} took_ms={}",
+        outcome.evaluated, outcome.k, outcome.response.took_ms
+    )
+}
+
+/// Position of a verdict in the response grouping order.
+fn verdict_rank(verdict: Verdict) -> u8 {
+    match verdict {
+        Verdict::LikelyEligible => 0,
+        Verdict::PossiblyEligible => 1,
+        Verdict::LikelyIneligible => 2,
+    }
+}
+
+/// Wire name of a verdict.
+fn verdict_key(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::LikelyEligible => "likely_eligible",
+        Verdict::PossiblyEligible => "possibly_eligible",
+        Verdict::LikelyIneligible => "likely_ineligible",
+    }
+}
+
+/// Elapsed milliseconds, saturating.
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Scores of the top `k` search hits for `query`, keyed by NCT id.
+fn search_scores(
+    state: &AppState,
+    query: &str,
+    k: usize,
+) -> Result<HashMap<String, f32>, SearchError> {
+    Ok(search::search(state, query, k)?
+        .into_iter()
+        .map(|hit| (hit.nct_id, hit.score))
+        .collect())
+}
+
+/// Candidate NCT ids, deduplicated, and their search scores.
+///
+/// With explicit `nct_ids` the listed trials that have rules are evaluated
+/// and their scores come from the search (zero when absent from the top
+/// results). Without them the search result set is the candidate set, or -
+/// when there is no search text at all - every trial with rules.
+fn candidates(
+    state: &AppState,
+    request: &MatchRequest,
+    query: &str,
+    k: usize,
+) -> Result<(Vec<String>, HashMap<String, f32>), SearchError> {
+    if let Some(ids) = &request.nct_ids {
+        let scores = if query.is_empty() {
+            HashMap::new()
+        } else {
+            search_scores(state, query, MAX_MATCH_K)?
+        };
+        let mut seen = HashSet::new();
+        let ids = ids
+            .iter()
+            .filter(|id| state.rules.contains_key(*id) && seen.insert((*id).clone()))
+            .cloned()
+            .collect();
+        return Ok((ids, scores));
+    }
+    if query.is_empty() {
+        return Ok((state.rules.keys().cloned().collect(), HashMap::new()));
+    }
+    let hits = search::search(state, query, k)?;
+    let scores = hits
+        .iter()
+        .map(|hit| (hit.nct_id.clone(), hit.score))
+        .collect();
+    Ok((hits.into_iter().map(|hit| hit.nct_id).collect(), scores))
+}
+
+/// Evaluates every candidate and sorts by verdict, then score descending and
+/// NCT id ascending.
+fn ranked(
+    state: &AppState,
+    request: &MatchRequest,
+    scores: &HashMap<String, f32>,
+    candidates: Vec<String>,
+) -> Vec<(Verdict, f32, MatchEntry)> {
+    let profile = request.profile();
+    let config = MatchConfig::default();
+    let mut ranked = Vec::with_capacity(candidates.len());
+    for nct_id in candidates {
+        let Some(rules) = state.rules.get(&nct_id) else {
+            continue;
+        };
+        let Some(meta) = state.trial_meta(&nct_id) else {
+            continue;
+        };
+        let trial = evaluate_ruleset(rules, &profile, &config);
+        ranked.push((
+            trial.verdict,
+            scores.get(&nct_id).copied().unwrap_or(0.0),
+            MatchEntry {
+                nct_id,
+                title: meta.brief_title.clone().unwrap_or_default(),
+                verdict: verdict_key(trial.verdict),
+                unknown_count: trial.unknown_count,
+                violated_count: trial.violated_count,
+                explanation: explain(&trial).criterion_lines,
+                safety: SAFETY_STATEMENT,
+            },
+        ));
+    }
+    ranked.sort_by(|left, right| {
+        verdict_rank(left.0)
+            .cmp(&verdict_rank(right.0))
+            .then_with(|| right.1.total_cmp(&left.1))
+            .then_with(|| left.2.nct_id.cmp(&right.2.nct_id))
+    });
+    ranked
+}
+
+/// Splits the sorted entries into the three response groups, capping each at
+/// `k`.
+fn group(
+    ranked: Vec<(Verdict, f32, MatchEntry)>,
+    k: usize,
+) -> (Vec<MatchEntry>, Vec<MatchEntry>, Vec<MatchEntry>) {
+    let mut likely = Vec::new();
+    let mut possibly = Vec::new();
+    let mut ineligible = Vec::new();
+    for (verdict, _, entry) in ranked {
+        let group = match verdict {
+            Verdict::LikelyEligible => &mut likely,
+            Verdict::PossiblyEligible => &mut possibly,
+            Verdict::LikelyIneligible => &mut ineligible,
+        };
+        if group.len() < k {
+            group.push(entry);
+        }
+    }
+    (likely, possibly, ineligible)
+}
+
+/// Matches `request` against the rules loaded in `state`.
+///
+/// # Errors
+///
+/// Returns [`SearchError`] when a segment posting list is malformed while
+/// scoring the candidate search.
+pub fn run_match(state: &AppState, request: &MatchRequest) -> Result<MatchOutcome, SearchError> {
+    let started = Instant::now();
+    let k = request.k.unwrap_or(DEFAULT_MATCH_K).min(MAX_MATCH_K);
+    let mut outcome = MatchOutcome::empty(k);
+    if k > 0 {
+        let query = request.query_text();
+        let (candidate_ids, scores) = candidates(state, request, &query, k)?;
+        let ranked = ranked(state, request, &scores, candidate_ids);
+        outcome.evaluated = ranked.len();
+        let (likely, possibly, ineligible) = group(ranked, k);
+        outcome.response.likely_eligible = likely;
+        outcome.response.possibly_eligible = possibly;
+        outcome.response.likely_ineligible = ineligible;
+    }
+    outcome.response.took_ms = elapsed_ms(started);
+    Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MatchRequest, audit_line, run_match};
+    use crate::fixtures::test_state;
+
+    fn request(value: serde_json::Value) -> MatchRequest {
+        serde_json::from_value(value).expect("request")
+    }
+
+    #[test]
+    fn debug_is_redacted() {
+        let request = request(serde_json::json!({
+            "notes": "PRIVACY_MARKER_7f3a",
+            "conditions": ["PRIVACY_MARKER_7f3a"],
+            "labs": [{"name": "PRIVACY_MARKER_7f3a", "value": 1.0, "unit": "mg/dL"}],
+        }));
+        let debug = format!("{request:?}");
+        assert!(!debug.contains("PRIVACY_MARKER_7f3a"), "{debug}");
+        assert!(debug.contains("[redacted]"), "{debug}");
+    }
+
+    #[test]
+    fn audit_line_carries_counts_only() {
+        let (_dir, state) = test_state();
+        let request = request(serde_json::json!({ "notes": "PRIVACY_MARKER_7f3a" }));
+        let outcome = run_match(&state, &request).expect("match");
+        let line = audit_line(&outcome);
+        assert!(!line.contains("PRIVACY_MARKER_7f3a"), "{line}");
+        assert!(line.starts_with("match: trials="), "{line}");
+    }
+
+    #[test]
+    fn zero_k_returns_empty_groups() {
+        let (_dir, state) = test_state();
+        let request = request(serde_json::json!({ "k": 0, "notes": "breast cancer" }));
+        let outcome = run_match(&state, &request).expect("match");
+        assert_eq!(outcome.evaluated, 0);
+        assert!(outcome.response.likely_eligible.is_empty());
+        assert!(outcome.response.possibly_eligible.is_empty());
+        assert!(outcome.response.likely_ineligible.is_empty());
+    }
+
+    #[test]
+    fn explicit_nct_ids_limit_the_candidates() {
+        let (_dir, state) = test_state();
+        let request = request(serde_json::json!({
+            "nct_ids": ["NCT00000002", "NCT00000002", "NCT99999999"],
+            "conditions": ["breast cancer"],
+        }));
+        let outcome = run_match(&state, &request).expect("match");
+        assert_eq!(outcome.evaluated, 1);
+        let all: Vec<&str> = outcome
+            .response
+            .likely_eligible
+            .iter()
+            .chain(&outcome.response.possibly_eligible)
+            .chain(&outcome.response.likely_ineligible)
+            .map(|entry| entry.nct_id.as_str())
+            .collect();
+        assert_eq!(all, vec!["NCT00000002"]);
+    }
+
+    #[test]
+    fn ties_break_by_nct_id() {
+        let (_dir, state) = test_state();
+        // No search text: every candidate scores 0, so each group is ordered
+        // by NCT id alone.
+        let request = request(serde_json::json!({
+            "sex": "female",
+            "labs": [{"name": "creatinine", "value": 1.0, "unit": "mg/dL"}],
+        }));
+        let outcome = run_match(&state, &request).expect("match");
+        for group in [
+            &outcome.response.likely_eligible,
+            &outcome.response.possibly_eligible,
+            &outcome.response.likely_ineligible,
+        ] {
+            let ids: Vec<&str> = group.iter().map(|entry| entry.nct_id.as_str()).collect();
+            let mut sorted = ids.clone();
+            sorted.sort_unstable();
+            assert_eq!(ids, sorted);
+        }
+    }
+}
