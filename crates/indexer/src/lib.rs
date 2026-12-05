@@ -10,3 +10,13 @@
 //! - per-field document lengths and averages for BM25F;
 //! - block layout with skip data and per-block max scores for Block-Max WAND;
 //! - immutable segments with checksums and a versioned manifest.
+//!
+//! Implemented so far: the posting-list codec v1 ([`postings`]), with
+//! variable-byte integers, delta/tf pairs and 128-posting blocks.
+
+pub mod postings;
+
+pub use postings::{
+    BlockIndex, BlockMeta, DecodeError, POSTINGS_PER_BLOCK, decode_postings, encode_blocks,
+    encode_postings, read_u32, read_u64, write_u32, write_u64,
+};
