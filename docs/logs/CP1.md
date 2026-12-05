@@ -34,8 +34,12 @@ Started: 2026-12-06. Updated as work lands.
 - Registry bulk endpoint identified: GET
   https://clinicaltrials.gov/api/v2/studies/download?format=json.zip
   (the v2 API; format parameter must be json.zip).
-- scripts/fetch_registry.sh written; snapshot download started for date 2026-12-06
-  (background, checksum recorded on completion).
+- DECISION (storage): the full bulk snapshot was stopped at ~690MB because the
+  16GB ledger is already 12.6GB+ from virtual disks and the zip would push the
+  project over the cap. A bounded 10k-study API sample is fetched instead
+  (scripts/fetch_registry_sample.py) for parser development and measurements.
+  The full snapshot is blocked until Docker space is pruned or the WSL vdisk is
+  compacted (both need the user).
 - Project working name recorded: browsPriv (PRD D10, PLAN decision register).
 
 ## In flight

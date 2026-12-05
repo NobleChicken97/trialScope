@@ -1,0 +1,24 @@
+[project]
+name = "browspriv-python"
+version = "0.1.0"
+description = "Offline tooling for browsPriv: ingest, nlp, eligibility parser, ranker, bench, eval"
+requires-python = ">=3.12"
+dependencies = []
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["ingest", "nlp", "eligibility_parser", "ranker", "bench", "eval"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
