@@ -1,0 +1,10 @@
+[package]
+name = "browspriv-eligibility"
+description = "Eligibility criteria rule model, patient profiles, criterion evaluation (satisfied/violated/unknown) and explanations."
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

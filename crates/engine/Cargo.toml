@@ -1,0 +1,10 @@
+[package]
+name = "browspriv-engine"
+description = "Deterministic query engine: segment readers, query parser, BM25F scoring, WAND/Block-Max WAND, structured filters. No network I/O."
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

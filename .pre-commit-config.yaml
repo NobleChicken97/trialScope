@@ -1,0 +1,33 @@
+# Pre-commit hooks for the browsPriv monorepo.
+#
+# Install once:  pip install pre-commit && pre-commit install
+# Run all:       pre-commit run --all-files
+#
+# Local hooks below no-op when their tool is not installed, so the config stays
+# honest on a fresh checkout without a full toolchain.
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-merge-conflict
+      # The repo is LF-only (.gitattributes normalises to LF); fix to LF.
+      - id: mixed-line-ending
+        args: [--fix=lf]
+
+  - repo: local
+    hooks:
+      - id: rustfmt
+        name: rustfmt (check only; no-op when not installed)
+        language: system
+        files: \.rs$
+        entry: sh -c 'command -v rustfmt >/dev/null 2>&1 || { echo "SKIP rustfmt (not installed)"; exit 0; }; rustfmt --check "$@"' --
+
+      - id: ruff
+        name: ruff (fix; no-op when not installed)
+        language: system
+        files: \.py$
+        entry: sh -c 'command -v ruff >/dev/null 2>&1 || { echo "SKIP ruff (not installed)"; exit 0; }; ruff check --fix "$@"' --

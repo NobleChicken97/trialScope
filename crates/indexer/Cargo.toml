@@ -1,0 +1,10 @@
+[package]
+name = "browspriv-indexer"
+description = "External-memory segment builder, posting compression, attribute columns and index manifests."
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

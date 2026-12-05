@@ -1,0 +1,31 @@
+# Pinned input data and generated indexes are fetched or built, never committed.
+data/
+models/
+indexes/
+
+# Rust build output (one shared target directory)
+target/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Node
+node_modules/
+
+# Build output
+dist/
+build/
+
+# Logs
+*.log
+
+# Environment and secrets
+.env*
+
+# Virtual disk files count against the 16GB storage cap and never belong in git
+*.vhdx
+
+# OS noise
+.DS_Store

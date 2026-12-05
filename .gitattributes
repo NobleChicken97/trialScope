@@ -1,0 +1,14 @@
+# Normalize every text file to LF in the repository and in the working tree.
+# CRLF breaks shell scripts and the checksum-based reproducibility tests.
+* text=auto eol=lf
+
+# Binary formats: never normalize, diff or merge these.
+*.zst binary
+*.parquet binary
+*.idx binary
+*.bin binary
+*.gz binary
+*.zip binary
+*.png binary
+*.jpg binary
+*.pdf binary

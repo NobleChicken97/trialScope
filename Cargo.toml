@@ -1,0 +1,33 @@
+# Virtual workspace manifest for the browsPriv monorepo.
+#
+# Component responsibilities are specified in docs/PRD.md (sections 7.3-7.6
+# and 10); each crate manifest only carries what is needed to build it.
+[workspace]
+members = [
+    "crates/engine",
+    "crates/indexer",
+    "crates/server",
+    "crates/eligibility",
+    "crates/tools",
+]
+# Feature resolver 3 matches edition 2024 semantics. A virtual workspace
+# would otherwise default to resolver 1 and cargo warns about the mismatch.
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+
+# unsafe_code is warn, not deny: the engine keeps SIMD behind a small isolated
+# module with SAFETY comments (PRD section 13 requires Miri where applicable).
+# Every other crate should stay entirely safe; document any exception.
+[workspace.lints.rust]
+unsafe_code = "warn"
+missing_docs = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

@@ -1,0 +1,4 @@
+# Pin the toolchain so local, CI and Docker builds agree.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

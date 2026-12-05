@@ -1,0 +1,202 @@
+name: CI
+
+# Green skeleton: every job detects what exists and skips cleanly on a fresh
+# repo, so CI is green before any code lands. Jobs grow teeth as the monorepo
+# fills in (see docs/checkpoints.md, CP1).
+#
+# No secrets, no deploy, no AWS: this workflow only lints and tests.
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect Cargo.toml
+        id: detect
+        run: |
+          if [ -f Cargo.toml ]; then
+            echo "exists=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Skip (no Cargo.toml at root)
+        if: steps.detect.outputs.exists == 'no'
+        run: echo "No Cargo.toml at root - skipping Rust job."
+
+      # rust-toolchain.toml pins the channel and components (rustfmt, clippy);
+      # the rustup proxies install that toolchain on first use.
+      - name: Install pinned Rust toolchain
+        if: steps.detect.outputs.exists == 'yes'
+        run: |
+          rustup show
+          cargo --version
+
+      - name: rustfmt --check
+        if: steps.detect.outputs.exists == 'yes'
+        run: cargo fmt --all -- --check
+
+      - name: clippy
+        if: steps.detect.outputs.exists == 'yes'
+        run: cargo clippy -- -D warnings
+
+      - name: test
+        if: steps.detect.outputs.exists == 'yes'
+        run: cargo test
+
+  python:
+    name: Python
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect python/ project
+        id: detect
+        run: |
+          if [ -f python/pyproject.toml ] || compgen -G "python/requirements*.txt" > /dev/null; then
+            echo "exists=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Skip (no python/ project)
+        if: steps.detect.outputs.exists == 'no'
+        run: echo "No python/pyproject.toml or python/requirements*.txt - skipping Python job."
+
+      - name: Set up Python
+        if: steps.detect.outputs.exists == 'yes'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        if: steps.detect.outputs.exists == 'yes'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ruff pytest
+          for req in python/requirements*.txt; do
+            if [ -f "$req" ]; then python -m pip install -r "$req"; fi
+          done
+
+      - name: ruff check
+        if: steps.detect.outputs.exists == 'yes'
+        run: ruff check python
+
+      - name: pytest
+        if: steps.detect.outputs.exists == 'yes'
+        run: |
+          set +e
+          python -m pytest python -q
+          rc=$?
+          # pytest exits 5 when no tests are collected yet; that is not a failure
+          # on a skeleton repo.
+          if [ "$rc" -eq 5 ]; then
+            echo "No tests collected yet - treating as pass."
+            exit 0
+          fi
+          exit "$rc"
+
+  web:
+    name: Web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect web/package.json
+        id: detect
+        run: |
+          if [ -f web/package.json ]; then
+            echo "exists=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Skip (no web/package.json)
+        if: steps.detect.outputs.exists == 'no'
+        run: echo "No web/package.json - skipping web job."
+
+      - name: Set up Node.js
+        if: steps.detect.outputs.exists == 'yes'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install
+        if: steps.detect.outputs.exists == 'yes'
+        working-directory: web
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            # npm ci requires a lockfile; fall back until one is committed.
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Lint
+        if: steps.detect.outputs.exists == 'yes'
+        working-directory: web
+        run: npm run lint --if-present
+
+      - name: Test
+        if: steps.detect.outputs.exists == 'yes'
+        working-directory: web
+        run: npm run test --if-present
+
+  docs:
+    name: Docs hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Markdown files use LF line endings
+        run: |
+          # grep exits 0 only when a CR is found, so a match means CRLF exists.
+          if grep -rlI --include='*.md' --exclude-dir=.git $'\r' .; then
+            echo "::error::Markdown files contain CRLF - convert them to LF."
+            exit 1
+          fi
+          echo "All Markdown files use LF."
+
+      - name: No trailing whitespace in docs/*.md
+        run: |
+          if [ ! -d docs ]; then
+            echo "No docs/ directory - skipping."
+            exit 0
+          fi
+          if grep -rnE '[[:space:]]+$' docs --include='*.md'; then
+            echo "::error::Trailing whitespace found in docs/*.md (see above)."
+            exit 1
+          fi
+          echo "No trailing whitespace in docs/*.md."
+
+  storage:
+    name: Storage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect scripts/disk_check.sh
+        id: detect
+        run: |
+          if [ -f scripts/disk_check.sh ]; then
+            echo "exists=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Skip (no scripts/disk_check.sh)
+        if: steps.detect.outputs.exists == 'no'
+        run: echo "No scripts/disk_check.sh - skipping storage check."
+
+      # TODO(CP20): make this blocking once storage thresholds are settled.
+      # Report mode only for now: a fresh repo must stay green.
+      - name: Disk check (report mode)
+        if: steps.detect.outputs.exists == 'yes'
+        run: bash scripts/disk_check.sh || true
