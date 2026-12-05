@@ -31,3 +31,15 @@ rust_2018_idioms = { level = "warn", priority = -1 }
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
+
+# The 16GB storage ledger includes the WSL/Docker virtual disks, which only
+# shrink with manual compaction. Keep build output small: no debug info, and
+# line-tables-only if a backtrace is ever needed.
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.release]
+debug = 0
+strip = "symbols"
+lto = "thin"
