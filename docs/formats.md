@@ -64,11 +64,12 @@ phase u16, start_date_days i32 (days since epoch, 0 = absent), enrollment u32.
 ## 4. Posting list encoding (v1, in progress)
 
 See `crates/indexer/src/postings.rs`: VByte (LEB128) integers; strictly
-increasing doc ids as deltas interleaved with term frequency; 128-posting blocks
-with a block index (first doc id, byte offset, max-score slot reserved for
-Block-Max WAND). Decoders must reject truncated, non-monotonic or zero-delta
-input with an error, never panic. The exact byte layout is frozen together with
-the segment format at checkpoint 6.
+increasing doc ids as deltas interleaved with term frequency; the first delta is
+`doc_id + 1` (delta from the virtual doc id -1), so doc id 0 is representable and
+a zero delta is always invalid; 128-posting blocks with a block index (first doc
+id, byte offset, max-score slot reserved for Block-Max WAND). Decoders must
+reject truncated, non-monotonic or zero-delta input with an error, never panic.
+The exact byte layout is frozen together with the segment format at checkpoint 6.
 
 ## 5. Segment layout (draft, freeze at checkpoint 6)
 
