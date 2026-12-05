@@ -12,3 +12,36 @@
 //!
 //! Output wording is never definitive: matching always says "may be eligible
 //! based on the information provided".
+//!
+//! Implemented so far: the criterion rule model ([`criterion`]), the patient
+//! profile ([`profile`]), conservative criterion matching ([`matcher`]) and
+//! the explanation renderer ([`explanation`]), re-exported at the crate root.
+
+pub mod criterion;
+pub mod explanation;
+pub mod matcher;
+pub mod profile;
+
+/// The structured criterion rule model and its slots.
+///
+/// See [`criterion`] for the polarity, kind and slot definitions.
+pub use criterion::{Criterion, CriterionKind, LabCheck, LabComparator, Polarity, RuleSet, Slots};
+
+/// Explanations for a trial match: per-criterion lines and unknown groups.
+///
+/// See [`explanation`] for the rendering rules.
+pub use explanation::{CriterionEvaluation, Explanation, UnknownGroup, explain};
+
+/// Criterion evaluation and trial-level verdicts.
+///
+/// See [`matcher`] for the verdict table and the conservative matching rules,
+/// and [`MAY_BE_ELIGIBLE_WORDING`] for the only affirmative sentence.
+pub use matcher::{
+    CriterionResult, Evaluation, MAY_BE_ELIGIBLE_WORDING, MatchConfig, TrialMatch, Verdict,
+    evaluate_criterion, evaluate_ruleset, may_be_eligible_wording,
+};
+
+/// The patient profile model, in memory only.
+///
+/// See [`profile`] for the fields and the missing-information semantics.
+pub use profile::{LabValue, PatientProfile, Sex};
