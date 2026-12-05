@@ -227,6 +227,15 @@ impl BlockIndex {
         self.blocks.is_empty()
     }
 
+    /// Builds an index from already decoded block metadata.
+    ///
+    /// The segment reader uses this to reconstruct a term's block index from
+    /// the block metadata section stored on disk.
+    #[must_use]
+    pub fn from_blocks(blocks: Vec<BlockMeta>) -> Self {
+        Self { blocks }
+    }
+
     /// All block metadata, in posting order.
     #[must_use]
     pub fn blocks(&self) -> &[BlockMeta] {
@@ -409,7 +418,7 @@ mod tests {
     #[test]
     fn empty_posting_list_roundtrips() {
         let bytes = encode_postings(&[]);
-        assert_eq!(bytes, Vec::new());
+        assert_eq!(bytes, Vec::<u8>::new());
         assert_eq!(decode_postings(&bytes), Ok(Vec::new()));
     }
 

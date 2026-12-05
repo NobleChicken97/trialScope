@@ -1,0 +1,499 @@
+//! Read-only access to one immutable segment directory.
+//!
+//! [`SegmentReader::open`] validates the whole data file before serving any
+//! query: magic, format version, flags, section offsets, and the CRC-32 of
+//! every byte before the footer. Any mismatch is a hard error; malformed
+//! input never panics.
+//!
+//! The reader loads the file with [`std::fs::read`] into a plain `Vec<u8>`.
+//! Segments are immutable and small relative to RAM at this corpus size, and
+//! a `Vec<u8>` keeps the crate free of `unsafe`. Memory mapping through
+//! `memmap2` is a possible optimization later, not a correctness need.
+
+use std::fs;
+use std::path::Path;
+
+use crate::postings::{BlockIndex, BlockMeta, POSTINGS_PER_BLOCK, decode_postings};
+use crate::segment::{
+    BLOCK_META_SIZE, FOOTER_MAGIC, FOOTER_SIZE, FORMAT_VERSION, HEADER_SIZE, SEGMENT_FILE,
+    SEGMENT_MAGIC, SegmentError, crc32,
+};
+
+/// One entry of the term dictionary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TermEntry {
+    /// The term, decoded from UTF-8.
+    pub term: String,
+    /// Byte offset of the term's posting list from the postings section start.
+    pub posting_offset: u64,
+    /// Length in bytes of the term's posting list.
+    pub posting_len: u64,
+    /// Number of postings (documents) for the term.
+    pub doc_freq: u32,
+}
+
+/// Bounded cursor over one section of the segment file.
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    position: usize,
+}
+
+impl<'a> Cursor<'a> {
+    /// Starts a cursor at the beginning of `bytes`.
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, position: 0 }
+    }
+
+    /// Takes the next `len` bytes, or reports truncation.
+    fn take(&mut self, len: usize) -> Result<&'a [u8], SegmentError> {
+        let end = self
+            .position
+            .checked_add(len)
+            .ok_or(SegmentError::Truncated)?;
+        let slice = self
+            .bytes
+            .get(self.position..end)
+            .ok_or(SegmentError::Truncated)?;
+        self.position = end;
+        Ok(slice)
+    }
+
+    /// Reads one little-endian `u32`.
+    fn u32(&mut self) -> Result<u32, SegmentError> {
+        let bytes = self.take(4)?;
+        let array: [u8; 4] = bytes.try_into().map_err(|_| SegmentError::Truncated)?;
+        Ok(u32::from_le_bytes(array))
+    }
+
+    /// Reads one little-endian `u64`.
+    fn u64(&mut self) -> Result<u64, SegmentError> {
+        let bytes = self.take(8)?;
+        let array: [u8; 8] = bytes.try_into().map_err(|_| SegmentError::Truncated)?;
+        Ok(u64::from_le_bytes(array))
+    }
+
+    /// Returns `true` when every byte was consumed.
+    fn is_empty(&self) -> bool {
+        self.position == self.bytes.len()
+    }
+}
+
+/// Parsed footer fields.
+struct Footer {
+    /// Byte offset of the dictionary section.
+    dictionary_offset: usize,
+    /// Length of the dictionary section.
+    dictionary_len: usize,
+    /// Byte offset of the postings section.
+    postings_offset: usize,
+    /// Length of the postings section.
+    postings_len: usize,
+    /// Byte offset of the block metadata section.
+    block_meta_offset: usize,
+    /// Length of the block metadata section.
+    block_meta_len: usize,
+    /// Number of dictionary entries.
+    term_count: u32,
+    /// Stored CRC-32 of the content.
+    checksum: u32,
+}
+
+/// Converts a stored 64-bit section offset to `usize`.
+fn to_usize(value: u64) -> Result<usize, SegmentError> {
+    usize::try_from(value).map_err(|_| SegmentError::Corrupt("section offset does not fit usize"))
+}
+
+/// Read-only handle on one immutable segment.
+#[derive(Debug)]
+#[allow(clippy::module_name_repetitions)]
+pub struct SegmentReader {
+    /// Document count from the header.
+    doc_count: u32,
+    /// Term dictionary, sorted by term bytes.
+    terms: Vec<TermEntry>,
+    /// The postings section.
+    postings: Vec<u8>,
+    /// Block metadata, grouped by term in dictionary order.
+    blocks: Vec<BlockMeta>,
+    /// Start index into `blocks` per term; `block_starts[len]` is the total.
+    block_starts: Vec<usize>,
+}
+
+impl SegmentReader {
+    /// Opens the segment stored in directory `dir`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SegmentError`] when the data file is missing, malformed, or
+    /// fails its checksum.
+    pub fn open(dir: impl AsRef<Path>) -> Result<Self, SegmentError> {
+        Self::open_file(dir.as_ref().join(SEGMENT_FILE))
+    }
+
+    /// Opens the segment data file at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SegmentError`] when the file is missing, malformed, or fails
+    /// its checksum.
+    pub fn open_file(path: impl AsRef<Path>) -> Result<Self, SegmentError> {
+        let bytes = fs::read(path)?;
+        Self::from_bytes(&bytes)
+    }
+
+    /// Parses and validates a complete segment data file.
+    ///
+    /// The order is deliberate: fixed-size structure first, then layout,
+    /// then the checksum, then the sections it protects.
+    fn from_bytes(bytes: &[u8]) -> Result<Self, SegmentError> {
+        if bytes.len() < HEADER_SIZE + FOOTER_SIZE {
+            return Err(SegmentError::Truncated);
+        }
+        let doc_count = Self::parse_header(bytes)?;
+        let footer_offset = bytes.len() - FOOTER_SIZE;
+        let footer = Self::parse_footer(bytes, footer_offset)?;
+        Self::validate_layout(&footer, footer_offset)?;
+
+        let computed = crc32(&bytes[..footer_offset]);
+        if computed != footer.checksum {
+            return Err(SegmentError::ChecksumMismatch {
+                expected: footer.checksum,
+                computed,
+            });
+        }
+
+        let dictionary_bytes = bytes
+            .get(footer.dictionary_offset..footer.postings_offset)
+            .ok_or(SegmentError::Corrupt(
+                "dictionary range is outside the file",
+            ))?;
+        let terms =
+            Self::parse_dictionary(dictionary_bytes, footer.term_count, footer.postings_len)?;
+        let postings = bytes
+            .get(footer.postings_offset..footer.block_meta_offset)
+            .ok_or(SegmentError::Corrupt("postings range is outside the file"))?
+            .to_vec();
+        let block_meta_bytes =
+            bytes
+                .get(footer.block_meta_offset..footer_offset)
+                .ok_or(SegmentError::Corrupt(
+                    "block meta range is outside the file",
+                ))?;
+        let blocks = Self::parse_blocks(block_meta_bytes)?;
+        let block_starts = Self::block_starts(&terms, &blocks, doc_count)?;
+
+        Ok(Self {
+            doc_count,
+            terms,
+            postings,
+            blocks,
+            block_starts,
+        })
+    }
+
+    /// Validates the fixed header and returns the document count.
+    fn parse_header(bytes: &[u8]) -> Result<u32, SegmentError> {
+        let mut header = Cursor::new(&bytes[..HEADER_SIZE]);
+        let magic: [u8; 4] = header
+            .take(4)?
+            .try_into()
+            .map_err(|_| SegmentError::Truncated)?;
+        if magic != SEGMENT_MAGIC {
+            return Err(SegmentError::BadMagic { found: magic });
+        }
+        let format_version = header.u32()?;
+        if format_version != FORMAT_VERSION {
+            return Err(SegmentError::UnsupportedVersion {
+                found: format_version,
+                supported: FORMAT_VERSION,
+            });
+        }
+        let flags = header.u32()?;
+        if flags != 0 {
+            return Err(SegmentError::UnsupportedFlags(flags));
+        }
+        header.u32()
+    }
+
+    /// Parses the fixed footer.
+    fn parse_footer(bytes: &[u8], footer_offset: usize) -> Result<Footer, SegmentError> {
+        let mut footer = Cursor::new(&bytes[footer_offset..]);
+        let footer_magic: [u8; 4] = footer
+            .take(4)?
+            .try_into()
+            .map_err(|_| SegmentError::Truncated)?;
+        if footer_magic != FOOTER_MAGIC {
+            return Err(SegmentError::BadFooterMagic);
+        }
+        Ok(Footer {
+            dictionary_offset: to_usize(footer.u64()?)?,
+            dictionary_len: to_usize(footer.u64()?)?,
+            postings_offset: to_usize(footer.u64()?)?,
+            postings_len: to_usize(footer.u64()?)?,
+            block_meta_offset: to_usize(footer.u64()?)?,
+            block_meta_len: to_usize(footer.u64()?)?,
+            term_count: footer.u32()?,
+            checksum: footer.u32()?,
+        })
+    }
+
+    /// Checks that the footer's sections tile the file without gaps.
+    fn validate_layout(footer: &Footer, footer_offset: usize) -> Result<(), SegmentError> {
+        if footer.dictionary_offset != HEADER_SIZE {
+            return Err(SegmentError::Corrupt(
+                "the dictionary must start right after the header",
+            ));
+        }
+        if footer.dictionary_offset.checked_add(footer.dictionary_len)
+            != Some(footer.postings_offset)
+        {
+            return Err(SegmentError::Corrupt(
+                "dictionary and postings sections are not contiguous",
+            ));
+        }
+        let postings_end = footer
+            .postings_offset
+            .checked_add(footer.postings_len)
+            .ok_or(SegmentError::Corrupt("postings section overflows usize"))?;
+        if postings_end != footer.block_meta_offset {
+            return Err(SegmentError::Corrupt(
+                "postings and block meta sections are not contiguous",
+            ));
+        }
+        let block_meta_end = footer
+            .block_meta_offset
+            .checked_add(footer.block_meta_len)
+            .ok_or(SegmentError::Corrupt("block meta section overflows usize"))?;
+        if block_meta_end != footer_offset {
+            return Err(SegmentError::Corrupt("sections do not end at the footer"));
+        }
+        Ok(())
+    }
+
+    /// Builds the per-term block starts and validates the block metadata.
+    fn block_starts(
+        terms: &[TermEntry],
+        blocks: &[BlockMeta],
+        doc_count: u32,
+    ) -> Result<Vec<usize>, SegmentError> {
+        let block_size = u32::try_from(POSTINGS_PER_BLOCK).expect("block size fits u32");
+        let mut starts: Vec<usize> = Vec::with_capacity(terms.len() + 1);
+        starts.push(0);
+        for entry in terms {
+            let blocks_for_term = usize::try_from(entry.doc_freq.div_ceil(block_size))
+                .expect("block count fits usize");
+            let next = starts
+                .last()
+                .copied()
+                .expect("the first block start is pushed above")
+                .checked_add(blocks_for_term)
+                .ok_or(SegmentError::Corrupt("block index overflows usize"))?;
+            starts.push(next);
+        }
+        if starts.last().copied() != Some(blocks.len()) {
+            return Err(SegmentError::Corrupt(
+                "block metadata count does not match the dictionary",
+            ));
+        }
+
+        for (term_index, entry) in terms.iter().enumerate() {
+            let term_blocks = blocks
+                .get(starts[term_index]..starts[term_index + 1])
+                .ok_or(SegmentError::Corrupt("block range is outside the section"))?;
+            let mut previous_offset = None;
+            for block in term_blocks {
+                if block.first_doc_id >= doc_count {
+                    return Err(SegmentError::Corrupt(
+                        "block first doc id is not below the document count",
+                    ));
+                }
+                let offset = u64::try_from(block.byte_offset)
+                    .map_err(|_| SegmentError::Corrupt("block offset does not fit u64"))?;
+                if offset >= entry.posting_len {
+                    return Err(SegmentError::Corrupt(
+                        "block offset is outside the term's posting list",
+                    ));
+                }
+                match previous_offset {
+                    Some(previous) if offset <= previous => {
+                        return Err(SegmentError::Corrupt(
+                            "block offsets are not strictly increasing",
+                        ));
+                    }
+                    None if offset != 0 => {
+                        return Err(SegmentError::Corrupt(
+                            "the first block of a term must start at offset zero",
+                        ));
+                    }
+                    _ => {}
+                }
+                previous_offset = Some(offset);
+            }
+        }
+        Ok(starts)
+    }
+
+    /// Parses the dictionary section.
+    fn parse_dictionary(
+        bytes: &[u8],
+        term_count: u32,
+        postings_section_len: usize,
+    ) -> Result<Vec<TermEntry>, SegmentError> {
+        let capacity = usize::try_from(term_count)
+            .map_err(|_| SegmentError::Corrupt("term count fits usize"))?;
+        let mut cursor = Cursor::new(bytes);
+        let mut terms: Vec<TermEntry> = Vec::with_capacity(capacity);
+        for _ in 0..term_count {
+            let term_len = to_usize(u64::from(cursor.u32()?))?;
+            let term_bytes = cursor.take(term_len)?;
+            let term = std::str::from_utf8(term_bytes)
+                .map_err(|_| SegmentError::Corrupt("term is not valid UTF-8"))?
+                .to_owned();
+            let posting_offset = cursor.u64()?;
+            let posting_len = cursor.u64()?;
+            let doc_freq = cursor.u32()?;
+            if let Some(previous) = terms.last()
+                && previous.term >= term
+            {
+                return Err(SegmentError::Corrupt("terms are not strictly increasing"));
+            }
+            let end = posting_offset
+                .checked_add(posting_len)
+                .ok_or(SegmentError::Corrupt("posting range overflows u64"))?;
+            if end > u64::try_from(postings_section_len).expect("postings length fits u64") {
+                return Err(SegmentError::Corrupt(
+                    "posting range is outside the postings section",
+                ));
+            }
+            terms.push(TermEntry {
+                term,
+                posting_offset,
+                posting_len,
+                doc_freq,
+            });
+        }
+        if !cursor.is_empty() {
+            return Err(SegmentError::Corrupt("dictionary has trailing bytes"));
+        }
+        Ok(terms)
+    }
+
+    /// Parses the block metadata section.
+    fn parse_blocks(bytes: &[u8]) -> Result<Vec<BlockMeta>, SegmentError> {
+        if !bytes.len().is_multiple_of(BLOCK_META_SIZE) {
+            return Err(SegmentError::Corrupt(
+                "block meta section is not a multiple of the entry size",
+            ));
+        }
+        let count = bytes.len() / BLOCK_META_SIZE;
+        let mut cursor = Cursor::new(bytes);
+        let mut blocks = Vec::with_capacity(count);
+        for _ in 0..count {
+            let first_doc_id = cursor.u32()?;
+            let byte_offset = to_usize(cursor.u64()?)?;
+            let max_score = f32::from_bits(cursor.u32()?);
+            blocks.push(BlockMeta {
+                first_doc_id,
+                byte_offset,
+                max_score,
+            });
+        }
+        Ok(blocks)
+    }
+
+    /// Index of `term` in the dictionary.
+    fn term_index(&self, term: &str) -> Option<usize> {
+        self.terms
+            .binary_search_by(|entry| entry.term.as_str().cmp(term))
+            .ok()
+    }
+
+    /// Number of documents covered by the segment.
+    #[must_use]
+    pub fn doc_count(&self) -> u32 {
+        self.doc_count
+    }
+
+    /// Number of terms in the dictionary.
+    #[must_use]
+    pub fn term_count(&self) -> usize {
+        self.terms.len()
+    }
+
+    /// All dictionary entries, sorted by term bytes.
+    #[must_use]
+    pub fn terms(&self) -> &[TermEntry] {
+        &self.terms
+    }
+
+    /// Iterates over the terms in byte order.
+    pub fn iter_terms(&self) -> impl Iterator<Item = &str> {
+        self.terms.iter().map(|entry| entry.term.as_str())
+    }
+
+    /// Looks up one term in the dictionary with a binary search.
+    #[must_use]
+    pub fn term(&self, term: &str) -> Option<&TermEntry> {
+        self.term_index(term).map(|index| &self.terms[index])
+    }
+
+    /// Document frequency of `term`, or zero when it is absent.
+    #[must_use]
+    pub fn doc_freq(&self, term: &str) -> u32 {
+        self.term(term).map_or(0, |entry| entry.doc_freq)
+    }
+
+    /// Decodes the posting list of `term`.
+    ///
+    /// Returns an empty vector when the term is absent. The result is checked
+    /// against the stored document frequency and the segment's document count.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SegmentError::Decode`] when the posting bytes are malformed
+    /// and [`SegmentError::Corrupt`] when they disagree with the dictionary or
+    /// the header.
+    pub fn postings(&self, term: &str) -> Result<Vec<(u32, u32)>, SegmentError> {
+        let Some(entry) = self.term(term) else {
+            return Ok(Vec::new());
+        };
+        let start = to_usize(entry.posting_offset)?;
+        let len = to_usize(entry.posting_len)?;
+        let end = start
+            .checked_add(len)
+            .ok_or(SegmentError::Corrupt("posting range overflows usize"))?;
+        let slice = self.postings.get(start..end).ok_or(SegmentError::Corrupt(
+            "posting range is outside the section",
+        ))?;
+        let decoded = decode_postings(slice)?;
+        let decoded_len = u32::try_from(decoded.len())
+            .map_err(|_| SegmentError::Corrupt("posting list is longer than u32::MAX"))?;
+        if decoded_len != entry.doc_freq {
+            return Err(SegmentError::Corrupt(
+                "document frequency does not match the posting list",
+            ));
+        }
+        for &(doc_id, _tf) in &decoded {
+            if doc_id >= self.doc_count {
+                return Err(SegmentError::Corrupt(
+                    "posting doc id is not below the document count",
+                ));
+            }
+        }
+        Ok(decoded)
+    }
+
+    /// Block index of `term`, or an empty index when it is absent.
+    #[must_use]
+    pub fn block_index(&self, term: &str) -> BlockIndex {
+        let Some(index) = self.term_index(term) else {
+            return BlockIndex::default();
+        };
+        let start = self.block_starts[index];
+        let end = self.block_starts[index + 1];
+        let Some(blocks) = self.blocks.get(start..end) else {
+            return BlockIndex::default();
+        };
+        BlockIndex::from_blocks(blocks.to_vec())
+    }
+}

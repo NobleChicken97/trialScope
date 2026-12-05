@@ -13,6 +13,10 @@ version = "0.1.0"
 [[package]]
 name = "browspriv-indexer"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "zstd",
+]
 
 [[package]]
 name = "browspriv-server"

@@ -1,0 +1,362 @@
+//! End-to-end tests for segment format v1: round-trip, corruption, version
+//! refusal, determinism and a seeded fuzz loop.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use browspriv_indexer::{
+    MANIFEST_FILE, SEGMENT_FILE, SegmentError, SegmentManifest, SegmentMeta, SegmentReader,
+    SegmentSummary, SegmentWriter, encode_blocks,
+};
+
+/// Deterministic pseudo-random generator (64-bit LCG, MMIX constants).
+struct Lcg(u64);
+
+impl Lcg {
+    fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next_u32(&mut self) -> u32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        u32::try_from(self.0 >> 32).expect("upper half fits u32")
+    }
+
+    /// Uniform value in `0..bound`; `bound` must be non-zero.
+    fn next_usize(&mut self, bound: usize) -> usize {
+        usize::try_from(self.next_u32()).expect("u32 fits usize") % bound
+    }
+}
+
+/// Creates (and empties) a per-test directory under the cargo temp dir.
+fn test_dir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("segment-format")
+        .join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create test directory");
+    dir
+}
+
+/// Writes a small deterministic segment and returns its summary.
+fn write_sample_segment(dir: &Path) -> SegmentSummary {
+    let mut writer =
+        SegmentWriter::create(dir, SegmentMeta::new(100)).expect("create sample writer");
+    for index in 0..10u32 {
+        let term = format!("term-{index:02}");
+        let postings: Vec<(u32, u32)> = (0..=index).map(|doc| (doc * 3, doc + 1)).collect();
+        writer.add_term(&term, &postings);
+    }
+    writer.finish().expect("finish sample segment")
+}
+
+#[test]
+fn round_trips_ten_thousand_postings_over_five_hundred_terms() {
+    let dir = test_dir("roundtrip");
+    let doc_count = 20_000u32;
+    let mut rng = Lcg::new(0xC0FF_EE00_1234_5678);
+    let mut writer = SegmentWriter::create(&dir, SegmentMeta::new(doc_count)).expect("create");
+    let mut expected = Vec::new();
+    let mut total_postings = 0usize;
+
+    for index in 0..500usize {
+        let term = format!("term-{index:04}");
+        let mut doc = rng.next_u32() % 8;
+        let mut postings = Vec::new();
+        for _ in 0..20 {
+            postings.push((doc, 1 + rng.next_u32() % 5));
+            doc += 1 + rng.next_u32() % 40;
+        }
+        total_postings += postings.len();
+        writer.add_term(&term, &postings);
+        expected.push((term, postings));
+    }
+    assert_eq!(total_postings, 10_000);
+
+    let summary = writer.finish().expect("finish");
+    assert_eq!(summary.term_count, 500);
+    assert_eq!(summary.doc_count, doc_count);
+
+    let reader = SegmentReader::open(&dir).expect("open");
+    assert_eq!(reader.doc_count(), doc_count);
+    assert_eq!(reader.term_count(), 500);
+    let terms: Vec<&str> = reader.iter_terms().collect();
+    let expected_terms: Vec<&str> = expected.iter().map(|(term, _)| term.as_str()).collect();
+    assert_eq!(terms, expected_terms);
+
+    for (term, postings) in &expected {
+        assert_eq!(
+            reader.doc_freq(term),
+            u32::try_from(postings.len()).unwrap()
+        );
+        assert_eq!(&reader.postings(term).expect("postings"), postings);
+        let block_index = reader.block_index(term);
+        let (_, expected_index) = encode_blocks(postings);
+        assert_eq!(block_index.blocks(), expected_index.blocks());
+    }
+}
+
+#[test]
+fn block_meta_groups_large_posting_lists() {
+    let dir = test_dir("blocks");
+    let postings: Vec<(u32, u32)> = (0..300u32).map(|index| (index * 2, 1)).collect();
+    let mut writer = SegmentWriter::create(&dir, SegmentMeta::new(1_000)).expect("create");
+    writer.add_term("big", &postings);
+    writer.add_term("small", &[(7, 3)]);
+    writer.finish().expect("finish");
+
+    let reader = SegmentReader::open(&dir).expect("open");
+    let index = reader.block_index("big");
+    assert_eq!(index.len(), 3);
+    assert_eq!(index.blocks()[0].first_doc_id, postings[0].0);
+    assert_eq!(index.blocks()[1].first_doc_id, postings[128].0);
+    assert_eq!(index.blocks()[2].first_doc_id, postings[256].0);
+    assert_eq!(index.block_for_doc(postings[200].0), Some(1));
+    assert_eq!(reader.block_index("small").len(), 1);
+    assert!(reader.block_index("absent").is_empty());
+}
+
+#[test]
+fn empty_segment_roundtrips() {
+    let dir = test_dir("empty");
+    let writer = SegmentWriter::create(&dir, SegmentMeta::new(0)).expect("create");
+    let summary = writer.finish().expect("finish");
+    assert_eq!(summary.term_count, 0);
+    assert_eq!(summary.block_count, 0);
+
+    let reader = SegmentReader::open(&dir).expect("open");
+    assert_eq!(reader.doc_count(), 0);
+    assert_eq!(reader.term_count(), 0);
+    assert!(reader.iter_terms().next().is_none());
+    assert!(reader.term("missing").is_none());
+    assert_eq!(reader.doc_freq("missing"), 0);
+    assert_eq!(reader.postings("missing").expect("postings"), Vec::new());
+    assert!(reader.block_index("missing").is_empty());
+    assert_eq!(reader.terms(), []);
+}
+
+#[test]
+fn term_lookup_handles_edge_cases() {
+    let dir = test_dir("lookup");
+    let mut terms = vec!["", "a", "aa", "ab", "b", "ba", "zzz", "\u{e9}"];
+    terms.sort_unstable_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
+
+    let mut writer = SegmentWriter::create(&dir, SegmentMeta::new(10)).expect("create");
+    for (index, term) in terms.iter().enumerate() {
+        writer.add_term(term, &[(u32::try_from(index).unwrap(), 1)]);
+    }
+    writer.finish().expect("finish");
+
+    let reader = SegmentReader::open(&dir).expect("open");
+    for term in &terms {
+        assert!(reader.term(term).is_some(), "present term {term:?}");
+        assert_eq!(reader.doc_freq(term), 1, "term {term:?}");
+    }
+    for absent in ["aaa", "c", "z", "\u{e9}a", "0", "zzzz"] {
+        assert!(reader.term(absent).is_none(), "absent term {absent:?}");
+        assert_eq!(reader.doc_freq(absent), 0, "absent term {absent:?}");
+        assert!(
+            reader.postings(absent).expect("postings").is_empty(),
+            "absent term {absent:?}"
+        );
+        assert!(
+            reader.block_index(absent).is_empty(),
+            "absent term {absent:?}"
+        );
+    }
+    assert_eq!(reader.iter_terms().count(), terms.len());
+}
+
+#[test]
+#[should_panic(expected = "strictly increasing")]
+fn out_of_order_terms_panic() {
+    let dir = test_dir("order");
+    let mut writer = SegmentWriter::create(&dir, SegmentMeta::new(5)).expect("create");
+    writer.add_term("b", &[(0, 1)]);
+    writer.add_term("a", &[(0, 1)]);
+}
+
+#[test]
+#[should_panic(expected = "doc_count")]
+fn posting_beyond_doc_count_panics() {
+    let dir = test_dir("doc-bound");
+    let mut writer = SegmentWriter::create(&dir, SegmentMeta::new(5)).expect("create");
+    writer.add_term("a", &[(5, 1)]);
+}
+
+#[test]
+fn content_corruption_reports_a_checksum_mismatch() {
+    let dir = test_dir("checksum");
+    write_sample_segment(&dir);
+    let path = dir.join(SEGMENT_FILE);
+    let mut bytes = fs::read(&path).expect("read segment");
+    let position = bytes.len() / 2;
+    bytes[position] ^= 0x01;
+    fs::write(&path, &bytes).expect("write corrupted segment");
+
+    match SegmentReader::open(&dir) {
+        Err(SegmentError::ChecksumMismatch { .. }) => {}
+        other => panic!("expected a checksum mismatch, got {other:?}"),
+    }
+}
+
+#[test]
+fn every_single_byte_corruption_is_rejected() {
+    let dir = test_dir("corruption-sweep");
+    write_sample_segment(&dir);
+    let path = dir.join(SEGMENT_FILE);
+    let original = fs::read(&path).expect("read segment");
+    assert!(original.len() > 100);
+
+    for position in 0..original.len() {
+        let mut corrupted = original.clone();
+        corrupted[position] ^= 0x01;
+        fs::write(&path, &corrupted).expect("write corrupted segment");
+        assert!(
+            SegmentReader::open(&dir).is_err(),
+            "corruption at byte {position} was not rejected"
+        );
+    }
+    fs::write(&path, &original).expect("restore segment");
+}
+
+#[test]
+fn every_truncation_is_rejected() {
+    let dir = test_dir("truncation");
+    write_sample_segment(&dir);
+    let path = dir.join(SEGMENT_FILE);
+    let original = fs::read(&path).expect("read segment");
+
+    for cut in 0..original.len() {
+        fs::write(&path, &original[..cut]).expect("write truncated segment");
+        assert!(
+            SegmentReader::open(&dir).is_err(),
+            "truncation at {cut} was not rejected"
+        );
+    }
+    fs::write(&path, &original).expect("restore segment");
+}
+
+#[test]
+fn unknown_format_version_is_refused() {
+    let dir = test_dir("version");
+    write_sample_segment(&dir);
+    let path = dir.join(SEGMENT_FILE);
+    let mut bytes = fs::read(&path).expect("read segment");
+    bytes[4..8].copy_from_slice(&2u32.to_le_bytes());
+    fs::write(&path, &bytes).expect("write version 2 header");
+
+    assert!(matches!(
+        SegmentReader::open(&dir),
+        Err(SegmentError::UnsupportedVersion {
+            found: 2,
+            supported: 1
+        })
+    ));
+
+    let writer_dir = test_dir("version-writer");
+    assert!(matches!(
+        SegmentWriter::create(
+            &writer_dir,
+            SegmentMeta {
+                doc_count: 1,
+                format_version: 2,
+            }
+        ),
+        Err(SegmentError::UnsupportedVersion {
+            found: 2,
+            supported: 1
+        })
+    ));
+}
+
+#[test]
+fn output_is_deterministic() {
+    let dir_a = test_dir("deterministic-a");
+    let dir_b = test_dir("deterministic-b");
+    let summary_a = write_sample_segment(&dir_a);
+    let summary_b = write_sample_segment(&dir_b);
+    assert_eq!(summary_a, summary_b);
+
+    let file_a = fs::read(dir_a.join(SEGMENT_FILE)).expect("read segment a");
+    let file_b = fs::read(dir_b.join(SEGMENT_FILE)).expect("read segment b");
+    assert_eq!(file_a, file_b);
+
+    let manifest_a = fs::read(dir_a.join(MANIFEST_FILE)).expect("read manifest a");
+    let manifest_b = fs::read(dir_b.join(MANIFEST_FILE)).expect("read manifest b");
+    assert_eq!(manifest_a, manifest_b);
+
+    let manifest = SegmentManifest::load(&dir_a).expect("load manifest");
+    assert_eq!(manifest.format_version, 1);
+    assert_eq!(manifest.doc_count, summary_a.doc_count);
+    assert_eq!(manifest.term_count, summary_a.term_count);
+    assert_eq!(manifest.block_count, summary_a.block_count);
+    assert_eq!(manifest.data_size, summary_a.data_size);
+    assert_eq!(manifest.data_crc32, summary_a.data_crc32);
+    assert_eq!(
+        u64::try_from(file_a.len()).unwrap(),
+        manifest.data_size,
+        "manifest data size matches the file"
+    );
+}
+
+#[test]
+fn deterministic_fuzz_roundtrips_random_segments() {
+    let mut rng = Lcg::new(0xDEAD_BEEF_0BAD_F00D);
+    for case in 0..100 {
+        let dir = test_dir(&format!("fuzz-{case}"));
+        let doc_count = 1 + rng.next_u32() % 5_000;
+        let mut writer =
+            SegmentWriter::create(&dir, SegmentMeta::new(doc_count)).expect("create fuzz writer");
+
+        let term_count = rng.next_usize(20);
+        let mut terms: Vec<String> = (0..term_count)
+            .map(|index| format!("t{}-{index}", rng.next_u32()))
+            .collect();
+        terms.sort();
+        terms.dedup();
+
+        let mut expected = Vec::new();
+        for term in &terms {
+            let len = rng.next_usize(200);
+            let mut postings = Vec::with_capacity(len);
+            let mut doc = rng.next_u32() % doc_count;
+            for _ in 0..len {
+                postings.push((doc, 1 + rng.next_u32() % 9));
+                let gap = 1 + rng.next_u32() % 50;
+                match doc.checked_add(gap) {
+                    Some(next) if next < doc_count => doc = next,
+                    _ => break,
+                }
+            }
+            writer.add_term(term, &postings);
+            expected.push((term.clone(), postings));
+        }
+        writer.finish().expect("finish fuzz segment");
+
+        let reader = SegmentReader::open(&dir).expect("open fuzz segment");
+        assert_eq!(reader.doc_count(), doc_count, "case {case}");
+        assert_eq!(reader.term_count(), expected.len(), "case {case}");
+        for (term, postings) in &expected {
+            assert_eq!(
+                &reader.postings(term).expect("fuzz postings"),
+                postings,
+                "case {case} term {term:?}"
+            );
+        }
+
+        // A random bit flip must never panic the reader, whatever it returns.
+        let path = dir.join(SEGMENT_FILE);
+        let mut bytes = fs::read(&path).expect("read fuzz segment");
+        if !bytes.is_empty() {
+            let position = rng.next_usize(bytes.len());
+            let bit = rng.next_u32() % 8;
+            bytes[position] ^= 1 << bit;
+            fs::write(&path, &bytes).expect("write corrupted fuzz segment");
+            let _ = SegmentReader::open(&dir);
+        }
+    }
+}

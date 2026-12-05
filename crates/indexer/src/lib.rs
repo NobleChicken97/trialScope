@@ -11,12 +11,34 @@
 //! - block layout with skip data and per-block max scores for Block-Max WAND;
 //! - immutable segments with checksums and a versioned manifest.
 //!
-//! Implemented so far: the posting-list codec v1 ([`postings`]), with
-//! variable-byte integers, delta/tf pairs and 128-posting blocks.
+//! Implemented so far: the posting-list codec v1 ([`postings`]), the immutable
+//! segment format v1 ([`segment`], [`segment_reader`]), and the checkpoint-5
+//! builder ([`builder`]), field extraction ([`fields`]) and attribute columns
+//! ([`attributes`]).
 
+pub mod attributes;
+pub mod builder;
+pub mod fields;
 pub mod postings;
+pub mod segment;
+pub mod segment_reader;
 
+pub use attributes::{
+    AGE_ABSENT, ATTRIBUTES_FILE, ATTRIBUTES_FORMAT_VERSION, ATTRIBUTES_MAGIC,
+    ATTRIBUTES_MANIFEST_FILE, AttributeRow, Attributes, AttributesBuilder, AttributesError,
+    AttributesSummary, PHASE_1, PHASE_2, PHASE_3, PHASE_4, PHASE_EARLY_1, PHASE_NA, PHASE_NONE,
+    SEX_ALL, SEX_FEMALE, SEX_MALE, SEX_UNKNOWN, STATUS_UNKNOWN, days_since_epoch,
+};
+pub use builder::{
+    BuildError, BuildStats, FieldStats, IndexBuilder, IndexConfig, IndexSummary, SEGMENTS_DIR,
+};
+pub use fields::{FIELD_COUNT, Field, for_each_token};
 pub use postings::{
     BlockIndex, BlockMeta, DecodeError, POSTINGS_PER_BLOCK, decode_postings, encode_blocks,
     encode_postings, read_u32, read_u64, write_u32, write_u64,
 };
+pub use segment::{
+    BLOCK_META_SIZE, FOOTER_SIZE, FORMAT_VERSION, HEADER_SIZE, MANIFEST_FILE, SEGMENT_FILE,
+    SegmentError, SegmentManifest, SegmentMeta, SegmentSummary, SegmentWriter, crc32,
+};
+pub use segment_reader::{SegmentReader, TermEntry};
