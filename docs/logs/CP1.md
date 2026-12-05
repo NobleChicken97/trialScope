@@ -20,6 +20,12 @@ Started: 2026-12-06. Updated as work lands.
   Only ~3.4GB headroom remains. Reclaiming requires either `docker system prune`
   or compacting the WSL vdisk - both need the user's approval because they may
   destroy other projects' data.
+- STORAGE UPDATE (after CP2/CP4 builds): total 15.19GB - the 15GB CI gate now
+  fails (hard cap 16GB). The WSL vdisk grew to ~5GB with toolchains, cargo
+  artifacts and data. Deleting files inside WSL does not shrink the vhdx, so the
+  only real reclaim is Docker prune and/or vdisk compaction, both pending the
+  user. Builds are kept lean (debug info stripped, target cleaned between
+  checkpoints) until then.
 - Repo initialised in WSL2 Ubuntu at /root/projects/trialscope (git init pending the
   toolchain install).
 - WSL toolchain install approved by the user and running (python3, pip, venv, jq, file,

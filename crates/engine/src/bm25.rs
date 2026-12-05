@@ -181,9 +181,9 @@ impl<'a> Bm25<'a> {
 /// has no `Ord`, so scores are compared with `total_cmp`, which is a total
 /// order even for `NaN` (the scorer never produces one).
 #[derive(Debug, Clone, Copy)]
-struct RankKey {
-    score: f32,
-    doc_id: u32,
+pub(crate) struct RankKey {
+    pub(crate) score: f32,
+    pub(crate) doc_id: u32,
 }
 
 impl Ord for RankKey {

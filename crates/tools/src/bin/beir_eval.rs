@@ -3,8 +3,9 @@
 //! Indexes `title + ". " + text` for every corpus document, searches each
 //! query, and writes `qid Q0 docid rank score bm25` lines so the Python
 //! evaluation CLI (`python -m eval.cli`) can score the run against BEIR
-//! qrels. The tokenizer is `browspriv_engine::tokenize`; no stemming or
-//! stopword removal is applied.
+//! qrels. The tokenizer is `browspriv_engine::tokenize`; `--analysis`
+//! optionally adds stopword removal and/or stemming (default `none`, which
+//! applies neither).
 
 use std::collections::HashMap;
 use std::env;
@@ -13,7 +14,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use browspriv_engine::{Bm25, Bm25Params, InMemoryIndex, tokenize};
+use browspriv_engine::{AnalyzerConfig, Bm25, Bm25Params, InMemoryIndex, Stemmer, tokenize_with};
 
 /// Parsed command-line arguments.
 struct Args {
@@ -23,10 +24,44 @@ struct Args {
     k1: f32,
     b: f32,
     hits: usize,
+    analysis: AnalyzerConfig,
+}
+
+/// Parses the `--analysis` flag.
+fn parse_analysis(value: &str) -> Result<AnalyzerConfig, String> {
+    let config = match value {
+        "none" => AnalyzerConfig::NONE,
+        "stop" => AnalyzerConfig {
+            stopwords: true,
+            stemming: Stemmer::None,
+        },
+        "light" => AnalyzerConfig {
+            stopwords: false,
+            stemming: Stemmer::Light,
+        },
+        "porter" => AnalyzerConfig {
+            stopwords: false,
+            stemming: Stemmer::Porter,
+        },
+        "stop+light" => AnalyzerConfig {
+            stopwords: true,
+            stemming: Stemmer::Light,
+        },
+        "stop+porter" => AnalyzerConfig {
+            stopwords: true,
+            stemming: Stemmer::Porter,
+        },
+        other => {
+            return Err(format!(
+                "invalid --analysis: {other} (expected none|stop|light|porter|stop+light|stop+porter)"
+            ));
+        }
+    };
+    Ok(config)
 }
 
 /// Parses `--flag value` pairs; every flag is required except `--k1`,
-/// `--b` and `--hits`.
+/// `--b`, `--hits` and `--analysis`.
 fn parse_args() -> Result<Args, String> {
     let mut corpus = None;
     let mut queries = None;
@@ -34,6 +69,7 @@ fn parse_args() -> Result<Args, String> {
     let mut k1 = Bm25Params::default().k1;
     let mut b = Bm25Params::default().b;
     let mut hits = 1000_usize;
+    let mut analysis = AnalyzerConfig::NONE;
 
     let mut it = env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -57,6 +93,7 @@ fn parse_args() -> Result<Args, String> {
                     .parse()
                     .map_err(|_| format!("invalid --hits: {value}"))?;
             }
+            "--analysis" => analysis = parse_analysis(&value)?,
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -78,6 +115,7 @@ fn parse_args() -> Result<Args, String> {
         k1,
         b,
         hits,
+        analysis,
     })
 }
 
@@ -120,12 +158,20 @@ fn read_queries(path: &Path) -> Result<Vec<Query>, Box<dyn Error>> {
     Ok(queries)
 }
 
-/// Indexes a BEIR `corpus.jsonl` file.
+/// Indexes a BEIR `corpus.jsonl` file with `analysis` applied.
 ///
 /// Returns the index and the corpus id of every document, by internal
 /// document id. Duplicate corpus ids are rejected: they would make the
 /// qrels ambiguous.
-fn build_index(path: &Path) -> Result<(InMemoryIndex, Vec<String>), Box<dyn Error>> {
+///
+/// `InMemoryIndex::add_document` tokenizes its input with the base
+/// tokenizer, so analysis is applied here first and the terms are joined
+/// with single spaces. Terms never contain whitespace, so re-tokenizing the
+/// joined text yields exactly the analyzed terms.
+fn build_index(
+    path: &Path,
+    analysis: AnalyzerConfig,
+) -> Result<(InMemoryIndex, Vec<String>), Box<dyn Error>> {
     let mut index = InMemoryIndex::new();
     let mut ids: Vec<String> = Vec::new();
     let mut seen: HashMap<String, u32> = HashMap::new();
@@ -147,8 +193,17 @@ fn build_index(path: &Path) -> Result<(InMemoryIndex, Vec<String>), Box<dyn Erro
         } else {
             format!("{title}. {text}")
         };
+        let document = if analysis == AnalyzerConfig::NONE {
+            combined
+        } else {
+            tokenize_with(&combined, &analysis)
+                .into_iter()
+                .map(|token| token.term.into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
 
-        index.add_document(doc_id, &combined);
+        index.add_document(doc_id, &document);
         ids.push(id);
         Ok(())
     })?;
@@ -158,10 +213,12 @@ fn build_index(path: &Path) -> Result<(InMemoryIndex, Vec<String>), Box<dyn Erro
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args = parse_args().map_err(|message| {
-        format!("{message}\nusage: beir_eval --corpus FILE --queries FILE --out FILE [--k1 F] [--b F] [--hits N]")
+        format!(
+            "{message}\nusage: beir_eval --corpus FILE --queries FILE --out FILE [--k1 F] [--b F] [--hits N] [--analysis none|stop|light|porter|stop+light|stop+porter]"
+        )
     })?;
 
-    let (index, corpus_ids) = build_index(&args.corpus)?;
+    let (index, corpus_ids) = build_index(&args.corpus, args.analysis)?;
     let queries = read_queries(&args.queries)?;
     let bm25 = Bm25::new(
         &index,
@@ -176,7 +233,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut empty_queries = 0_usize;
 
     for query in &queries {
-        let terms: Vec<String> = tokenize(&query.text)
+        let terms: Vec<String> = tokenize_with(&query.text, &args.analysis)
             .into_iter()
             .map(|token| token.term.into_owned())
             .collect();
@@ -204,14 +261,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     out.flush()?;
 
     eprintln!(
-        "{}: {} docs, {} queries ({} with no hits), {} run lines, k1={} b={}",
+        "{}: {} docs, {} queries ({} with no hits), {} run lines, k1={} b={} analysis={:?}",
         args.out.display(),
         index.doc_count(),
         queries.len(),
         empty_queries,
         run_lines,
         args.k1,
-        args.b
+        args.b,
+        args.analysis
     );
     Ok(())
 }

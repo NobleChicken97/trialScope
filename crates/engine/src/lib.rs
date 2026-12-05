@@ -13,12 +13,16 @@
 //!
 //! This crate performs no network I/O.
 //!
-//! Implemented so far: the biomedical tokenizer ([`tokenizer`]), the query
-//! parser ([`query`]), the in-memory inverted index ([`index`]) and the BM25
-//! scorer ([`bm25`]), all re-exported at the crate root.
+//! Implemented so far: the biomedical tokenizer ([`tokenizer`]), optional
+//! stopword removal and stemming ([`analysis`]), the query parser
+//! ([`query`]), the in-memory inverted index ([`index`]), the BM25 scorer
+//! ([`bm25`]) and the dynamic pruning retrievers ([`pruning`]), all
+//! re-exported at the crate root.
 
+pub mod analysis;
 pub mod bm25;
 pub mod index;
+pub mod pruning;
 pub mod query;
 pub mod tokenizer;
 
@@ -37,10 +41,23 @@ pub use bm25::{Bm25, Bm25Params, ScoredDoc};
 /// statistics.
 pub use index::{InMemoryIndex, Posting};
 
+/// Dynamic pruning retrieval (`WAND`, `MaxScore`) with the same exact top-k
+/// as the exhaustive scorer.
+///
+/// See [`pruning`] for the upper bounds, the exactness argument and the work
+/// counters.
+pub use pruning::{MaxScore, PruningStats, Wand};
+
 /// Tokenizes biomedical text into normalized terms with source byte offsets.
 ///
 /// See [`tokenizer::tokenize`] for the tokenization rules.
 pub use tokenizer::{Token, tokenize};
+
+/// Optional stopword removal and stemming on top of tokenization.
+///
+/// See [`analysis`] for the stopword list, the medical exceptions and the
+/// stemmers.
+pub use analysis::{AnalyzerConfig, Stemmer, tokenize_with};
 
 /// Parses a query string into a [`Query`] abstract syntax tree.
 ///

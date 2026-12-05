@@ -35,6 +35,38 @@ nfcorpus and scifact against both parameter sets. Moving from the Lucene
 parameters to the IR defaults changes nDCG@10 by +0.0033 on nfcorpus and
 -0.0011 on scifact, so the gap is not a k1/b tuning issue.
 
+## Analysis ablation
+
+The caveat below is now measured. 8 runs at k1=0.9 b=0.4 with
+`beir_eval --analysis none|stop|porter|stop+porter`, same corpora, qrels and
+text assembly as above (323 judged nfcorpus queries, 300 scifact). See
+[ADR 003](../adr/003-tokenization-and-stemming.md) for the decision.
+
+| Collection | Analysis | nDCG@10 | MRR@10 | recall@100 |
+| --- | --- | --- | --- | --- |
+| nfcorpus | none | 0.2924 | 0.4990 | 0.2239 |
+| nfcorpus | stop | 0.2944 | 0.4984 | 0.2238 |
+| nfcorpus | porter | **0.3091** | **0.5098** | 0.2338 |
+| nfcorpus | stop+porter | 0.3091 | 0.5078 | **0.2341** |
+| scifact | none | 0.6429 | 0.6077 | 0.8626 |
+| scifact | stop | 0.6442 | 0.6075 | 0.8626 |
+| scifact | porter | **0.6701** | **0.6349** | 0.8969 |
+| scifact | stop+porter | 0.6674 | 0.6321 | **0.8976** |
+
+Remaining gap with the best config (porter; unrounded nDCG@10 0.309144 on
+nfcorpus and 0.670148 on scifact):
+
+| Collection | Lucene | Ours (porter) | Delta | Relative | Gap before | Share closed |
+| --- | --- | --- | --- | --- | --- | --- |
+| nfcorpus | 0.3218 | 0.3091 | -0.0127 | -3.9% | -0.0294 | 57% |
+| scifact | 0.6789 | 0.6701 | -0.0088 | -1.3% | -0.0360 | 76% |
+
+Porter stemming explains most of the scifact gap and about half of the
+nfcorpus gap. The rest is not analyzer settings in this matrix: Lucene's
+`StandardTokenizer` splits hyphenated compounds and units that our
+biomedical tokenizer keeps joined, Lucene drops `no`/`not` while we keep
+them, and document-length normalization counts different tokens.
+
 ## Commands
 
 ```bash
@@ -59,39 +91,51 @@ PYTHONPATH=python .venv/bin/python -m eval.cli \
   --run target/bench/runs/nfcorpus-k0.9-b0.4.run \
   --qrels data/judged/beir/nfcorpus/qrels/test.tsv \
   --metrics ndcg@10,mrr@10,recall@100
+
+# Analysis ablation (8 runs): --analysis none|stop|porter|stop+porter,
+# same corpus/query/qrels/evaluation commands, different --out names:
+./target/release/beir_eval \
+  --corpus data/judged/beir/nfcorpus/corpus.jsonl \
+  --queries data/judged/beir/nfcorpus/queries.jsonl \
+  --out target/bench/runs/nfcorpus-porter-k0.9-b0.4.run \
+  --k1 0.9 --b 0.4 --hits 1000 --analysis porter
 ```
 
 `beir_eval` indexes `title + ". " + text` per corpus document, tokenizes
-queries with `browspriv_engine::tokenize`, and writes
-`qid Q0 docid rank score bm25` TREC lines (`--hits` defaults to 1000).
+queries with `browspriv_engine::tokenize_with` under the selected
+`--analysis` (default `none`, which applies no stopword removal and no
+stemming), and writes `qid Q0 docid rank score bm25` TREC lines (`--hits`
+defaults to 1000). The `none` run is byte-identical to the earlier baseline
+run at the same parameters.
 
 ## Artifacts
 
 | Artifact | Size |
 | --- | --- |
-| `target/release/beir_eval` | 677,720 bytes |
-| `target/release/trial_search` | 1,056,160 bytes |
+| `target/release/beir_eval` | 710,776 bytes |
+| `target/release/trial_search` | 1,059,200 bytes |
 | `target/bench/runs/nfcorpus-k0.9-b0.4.run` | 62,936,270 bytes (1,556,507 lines) |
 | `target/bench/runs/nfcorpus-k1.2-b0.75.run` | 62,941,566 bytes (1,556,507 lines) |
 | `target/bench/runs/scifact-k0.9-b0.4.run` | 36,847,367 bytes (1,090,660 lines) |
 | `target/bench/runs/scifact-k1.2-b0.75.run` | 36,855,825 bytes (1,090,660 lines) |
 
 Run files are build artifacts under `target/` and are not committed; the
-commands above regenerate them.
+commands above regenerate them. Ablation runs follow the same pattern as
+`target/bench/runs/{collection}-{analysis}-k0.9-b0.4.run`.
 
 ## Caveats
 
-- **Analysis is not equivalent, and this is the main caveat.** Our
-  tokenizer lowercases and splits on non-alphanumerics with biomedical
-  joining rules, and that is all: it does **no stemming and no stopword
-  removal**. The Anserini baseline uses Lucene's `DefaultEnglishAnalyzer`,
-  which applies **Porter stemming and English stopword removal** on top of
-  lowercasing. Stemming conflates `cancer`/`cancers`, `treat`/`treatment`,
-  and stopwords are dropped from both documents and queries. This
-  difference is expected to explain the gap above (it also changes token
-  counts, average document length and therefore BM25 length
-  normalization), but that is an explanation, not a measurement: no
-  ablation isolating the analyzer has been run yet.
+- **Analysis is now measured.** Our tokenizer lowercases and splits on
+  non-alphanumerics with biomedical joining rules; it does no stemming and
+  no stopword removal unless `--analysis` is set. The Anserini baseline uses
+  Lucene's `DefaultEnglishAnalyzer`, which applies **Porter stemming and
+  English stopword removal** on top of lowercasing. The ablation above
+  isolates that difference: Porter stemming recovers 76% of the scifact gap
+  and 57% of the nfcorpus gap, and stopwords alone add almost nothing. The
+  remaining gap is attributed to tokenizer differences (compound splitting),
+  the stopword list (Lucene drops `no`/`not`, we keep them) and
+  length-normalization details, not to k1/b tuning - see
+  [ADR 003](../adr/003-tokenization-and-stemming.md).
 - Same documents and same text assembly as the Lucene run
   (`title + ". " + text`), same test qrels, same `--hits 1000`.
 - Only the BEIR test split is evaluated (`qrels/test.tsv`); train/dev
