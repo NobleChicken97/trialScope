@@ -4,7 +4,7 @@
 //! - sort-based, resumable and deterministic construction under a
 //!   configurable memory bound;
 //! - posting-list compression (variable-byte, SIMD group varint or Stream
-//!   VByte, SIMD bit-packing, optional Elias-Fano for document IDs);
+//!   `VByte`, SIMD bit-packing, optional Elias-Fano for document IDs);
 //! - columnar attribute storage indexed by document ID for filtering and
 //!   ranking;
 //! - per-field document lengths and averages for BM25F;

@@ -126,13 +126,11 @@ impl InMemoryIndex {
     }
 
     /// Document IDs in ascending order.
-    #[must_use]
     pub fn doc_ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.doc_lengths.keys().copied()
     }
 
     /// Terms in ascending order.
-    #[must_use]
     pub fn terms(&self) -> impl Iterator<Item = &str> {
         self.postings.keys().map(String::as_str)
     }
@@ -180,7 +178,10 @@ mod tests {
         assert_eq!(index.document_frequency("beta"), 1);
         assert_eq!(index.document_frequency("missing"), 0);
         assert_eq!(index.doc_ids().collect::<Vec<_>>(), vec![0, 1]);
-        assert_eq!(index.terms().collect::<Vec<_>>(), vec!["alpha", "beta", "gamma"]);
+        assert_eq!(
+            index.terms().collect::<Vec<_>>(),
+            vec!["alpha", "beta", "gamma"]
+        );
     }
 
     #[test]

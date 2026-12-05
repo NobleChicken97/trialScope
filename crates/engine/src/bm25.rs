@@ -1,0 +1,391 @@
+//! BM25 scoring over the in-memory index.
+//!
+//! BM25 scores a document `D` for a term `t` as
+//!
+//! ```text
+//! idf(t) * tf * (k1 + 1) / (tf + k1 * (1 - b + b * |D| / avgdl))
+//! idf(t) = ln(1 + (N - df(t) + 0.5) / (df(t) + 0.5))
+//! ```
+//!
+//! where `tf` is the term frequency in `D`, `|D|` is the document length in
+//! tokens, `avgdl` is the average document length, `N` is the number of
+//! documents and `df(t)` is the number of documents containing `t`. The IDF
+//! is the Lucene form, which is non-negative for every term.
+//!
+//! Scores are summed over query terms. A term repeated in the query is
+//! scored once per occurrence, so `["asthma", "asthma"]` doubles its
+//! contribution: the query is treated as a bag of terms, matching how a
+//! repeated clause behaves in a boolean query.
+
+// The public names (`bm25::Bm25`, `bm25::Bm25Params`) are part of the crate
+// API, so the module-name prefix is intentional.
+#![allow(clippy::module_name_repetitions)]
+
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BTreeMap, BinaryHeap};
+
+use crate::index::InMemoryIndex;
+
+/// BM25 free parameters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bm25Params {
+    /// Term-frequency saturation: higher values let repeated terms matter
+    /// more.
+    pub k1: f32,
+    /// Length-normalization strength in `[0, 1]`; `0` disables it.
+    pub b: f32,
+}
+
+impl Default for Bm25Params {
+    /// The common IR defaults: `k1 = 1.2`, `b = 0.75`.
+    fn default() -> Self {
+        Self { k1: 1.2, b: 0.75 }
+    }
+}
+
+impl Bm25Params {
+    /// Alternative parameters: `k1 = 0.9`, `b = 0.4`.
+    #[must_use]
+    pub const fn lucene_default() -> Self {
+        Self { k1: 0.9, b: 0.4 }
+    }
+}
+
+/// One ranked document.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScoredDoc {
+    /// Document identifier.
+    pub doc_id: u32,
+    /// BM25 score summed over all query terms.
+    pub score: f32,
+}
+
+/// BM25 scorer over an [`InMemoryIndex`].
+#[derive(Debug, Clone, Copy)]
+pub struct Bm25<'a> {
+    index: &'a InMemoryIndex,
+    params: Bm25Params,
+}
+
+impl<'a> Bm25<'a> {
+    /// Creates a scorer with explicit parameters.
+    #[must_use]
+    pub const fn new(index: &'a InMemoryIndex, params: Bm25Params) -> Self {
+        Self { index, params }
+    }
+
+    /// The parameters in use.
+    #[must_use]
+    pub const fn params(&self) -> Bm25Params {
+        self.params
+    }
+
+    /// Inverse document frequency of `term`; `0.0` for terms not in the
+    /// index.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // Document counts stay far below 2^24; f32 is the scoring type.
+    pub fn idf(&self, term: &str) -> f32 {
+        let doc_count = self.index.doc_count();
+        let df = self.index.document_frequency(term);
+        if df == 0 || doc_count == 0 {
+            return 0.0;
+        }
+        let n = doc_count as f32;
+        let df = df as f32;
+        (1.0 + (n - df + 0.5) / (df + 0.5)).ln()
+    }
+
+    /// Scores every document containing `term`.
+    ///
+    /// Returns `(doc_id, contribution)` pairs sorted by document ID. These
+    /// per-term contributions are what an explanation view displays and what
+    /// [`search`](Self::search) sums.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // Term frequencies and lengths stay far below 2^24; f32 is the scoring type.
+    pub fn score_term(&self, term: &str) -> Vec<(u32, f32)> {
+        let postings = self.index.postings(term);
+        if postings.is_empty() {
+            return Vec::new();
+        }
+        let idf = self.idf(term);
+        let average_length = self.index.average_document_length();
+        let Bm25Params { k1, b } = self.params;
+
+        postings
+            .iter()
+            .filter_map(|posting| {
+                let length = self.index.doc_length(posting.doc_id)?;
+                let tf = posting.tf as f32;
+                let length_norm = if average_length > 0.0 {
+                    1.0 - b + b * (length as f32 / average_length)
+                } else {
+                    1.0
+                };
+                let contribution = idf * tf * (k1 + 1.0) / (tf + k1 * length_norm);
+                Some((posting.doc_id, contribution))
+            })
+            .collect()
+    }
+
+    /// Returns the `k` highest-scoring documents for `query_terms`.
+    ///
+    /// Ordering is deterministic: score descending, then document ID
+    /// ascending. Repeated query terms are scored once per occurrence.
+    /// Selection uses a bounded min-heap, so memory beyond the accumulated
+    /// scores is `O(k)`.
+    #[must_use]
+    pub fn search(&self, query_terms: &[String], k: usize) -> Vec<ScoredDoc> {
+        if k == 0 || query_terms.is_empty() {
+            return Vec::new();
+        }
+
+        let mut scores: BTreeMap<u32, f32> = BTreeMap::new();
+        for term in query_terms {
+            for (doc_id, contribution) in self.score_term(term) {
+                *scores.entry(doc_id).or_insert(0.0) += contribution;
+            }
+        }
+
+        let mut heap: BinaryHeap<Reverse<RankKey>> = BinaryHeap::with_capacity(k.min(scores.len()));
+        for (&doc_id, &score) in &scores {
+            let candidate = RankKey { score, doc_id };
+            if heap.len() == k {
+                let worst = heap.peek().map(|Reverse(key)| *key);
+                if worst.is_some_and(|worst| candidate <= worst) {
+                    continue;
+                }
+                let _ = heap.pop();
+            }
+            heap.push(Reverse(candidate));
+        }
+
+        let mut results: Vec<ScoredDoc> = heap
+            .into_iter()
+            .map(|Reverse(key)| ScoredDoc {
+                doc_id: key.doc_id,
+                score: key.score,
+            })
+            .collect();
+        results.sort_unstable_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.doc_id.cmp(&b.doc_id))
+        });
+        results
+    }
+}
+
+/// Total order used by the bounded heap: better candidates compare greater.
+///
+/// Higher scores win; on equal scores the smaller document ID wins. `f32`
+/// has no `Ord`, so scores are compared with `total_cmp`, which is a total
+/// order even for `NaN` (the scorer never produces one).
+#[derive(Debug, Clone, Copy)]
+struct RankKey {
+    score: f32,
+    doc_id: u32,
+}
+
+impl Ord for RankKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.score
+            .total_cmp(&other.score)
+            .then_with(|| other.doc_id.cmp(&self.doc_id))
+    }
+}
+
+impl PartialOrd for RankKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for RankKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for RankKey {}
+
+#[cfg(test)]
+mod tests {
+    use super::{Bm25, Bm25Params};
+    use crate::index::InMemoryIndex;
+
+    const TOLERANCE: f32 = 1e-6;
+
+    fn assert_close(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() <= TOLERANCE,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    fn terms(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    /// Three documents with hand-computable statistics:
+    ///
+    /// | doc | text                   | length | apple | banana | carrot |
+    /// |-----|------------------------|--------|-------|--------|--------|
+    /// | 1   | `apple banana apple`   | 3      | 2     | 1      | 0      |
+    /// | 2   | `apple carrot`         | 2      | 1     | 0      | 1      |
+    /// | 3   | `banana carrot carrot` | 3      | 0     | 1      | 2      |
+    ///
+    /// `N = 3`, total tokens `8`, `avgdl = 8/3`, and
+    /// `df(apple) = df(banana) = 2`.
+    fn corpus() -> InMemoryIndex {
+        let mut index = InMemoryIndex::new();
+        index.add_document(1, "apple banana apple");
+        index.add_document(2, "apple carrot");
+        index.add_document(3, "banana carrot carrot");
+        index
+    }
+
+    /// Hand computation with the default `k1 = 1.2`, `b = 0.75`:
+    ///
+    /// ```text
+    /// N = 3, avgdl = 8/3
+    /// idf(apple) = idf(banana) = ln(1 + (3 - 2 + 0.5) / (2 + 0.5))
+    ///                          = ln(1.6) = 0.47000362924573563
+    /// norm(d1) = norm(d3) = 1 - 0.75 + 0.75 * 3 / (8/3)
+    ///                     = 0.25 + 0.84375 = 1.09375
+    /// norm(d2)            = 1 - 0.75 + 0.75 * 2 / (8/3)
+    ///                     = 0.25 + 0.5625 = 0.8125
+    ///
+    /// apple/d1  tf=2: 2 * 2.2 / (2 + 1.2 * 1.09375) = 4.4 / 3.3125 = 1.3283018867924528
+    /// apple/d2  tf=1: 1 * 2.2 / (1 + 1.2 * 0.8125)  = 2.2 / 1.975  = 1.113924050632911
+    /// banana/d1 tf=1: 2.2 / (1 + 1.2 * 1.09375)     = 2.2 / 2.3125 = 0.9513513513513514
+    /// banana/d3 tf=1: same as banana/d1                             = 0.9513513513513514
+    ///
+    /// score(d1) = ln(1.6) * (1.3283018867924528 + 0.9513513513513514) = 1.0714452953493814
+    /// score(d2) = ln(1.6) * 1.113924050632911                         = 0.5235483465015789
+    /// score(d3) = ln(1.6) * 0.9513513513513514                        = 0.4471385878229701
+    /// ```
+    #[test]
+    fn scores_match_hand_computation() {
+        let index = corpus();
+        let bm25 = Bm25::new(&index, Bm25Params::default());
+
+        let results = bm25.search(&terms(&["apple", "banana"]), 10);
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].doc_id, 1);
+        assert_close(results[0].score, 1.071_445_3);
+        assert_eq!(results[1].doc_id, 2);
+        assert_close(results[1].score, 0.523_548_35);
+        assert_eq!(results[2].doc_id, 3);
+        assert_close(results[2].score, 0.447_138_6);
+    }
+
+    /// Hand computation with `lucene_default()`: `k1 = 0.9`, `b = 0.4`.
+    ///
+    /// ```text
+    /// norm(d1) = norm(d3) = 0.6 + 0.4 * 9/8 = 1.05
+    /// norm(d2)            = 0.6 + 0.4 * 6/8 = 0.9
+    ///
+    /// apple/d1  tf=2: 2 * 1.9 / (2 + 0.9 * 1.05) = 3.8 / 2.945
+    /// apple/d2  tf=1: 1 * 1.9 / (1 + 0.9 * 0.9)  = 1.9 / 1.81
+    /// banana/d1 tf=1: 1.9 / (1 + 0.9 * 1.05)     = 1.9 / 1.945
+    /// banana/d3 tf=1: 1.9 / 1.945
+    ///
+    /// score(d1) = ln(1.6) * (3.8/2.945 + 1.9/1.945) = 1.0655858050898424
+    /// score(d2) = ln(1.6) * 1.9/1.81                = 0.49337397545132466
+    /// score(d3) = ln(1.6) * 1.9/1.945               = 0.45912950928889334
+    /// ```
+    #[test]
+    fn lucene_parameters_change_scores() {
+        let index = corpus();
+        let bm25 = Bm25::new(&index, Bm25Params::lucene_default());
+
+        let results = bm25.search(&terms(&["apple", "banana"]), 10);
+        let ids: Vec<u32> = results.iter().map(|result| result.doc_id).collect();
+        assert_eq!(ids, vec![1, 2, 3]);
+        assert_close(results[0].score, 1.065_585_8);
+        assert_close(results[1].score, 0.493_374);
+        assert_close(results[2].score, 0.459_129_5);
+    }
+
+    #[test]
+    fn ties_break_by_document_id() {
+        let mut index = InMemoryIndex::new();
+        index.add_document(7, "tie term");
+        index.add_document(3, "tie term");
+        let bm25 = Bm25::new(&index, Bm25Params::default());
+
+        let top_one = bm25.search(&terms(&["tie"]), 1);
+        assert_eq!(top_one.len(), 1);
+        assert_eq!(top_one[0].doc_id, 3);
+
+        let both = bm25.search(&terms(&["tie"]), 2);
+        let ids: Vec<u32> = both.iter().map(|result| result.doc_id).collect();
+        assert_eq!(ids, vec![3, 7]);
+        assert_close(both[0].score, both[1].score);
+    }
+
+    #[test]
+    fn empty_query_returns_nothing() {
+        let index = corpus();
+        let bm25 = Bm25::new(&index, Bm25Params::default());
+
+        assert!(bm25.search(&[], 5).is_empty());
+    }
+
+    #[test]
+    fn unknown_terms_are_ignored() {
+        let index = corpus();
+        let bm25 = Bm25::new(&index, Bm25Params::default());
+
+        assert!(bm25.score_term("zebra").is_empty());
+        assert!(bm25.search(&terms(&["zebra"]), 5).is_empty());
+        assert_eq!(bm25.search(&terms(&["zebra", "apple"]), 5).len(), 2);
+    }
+
+    #[test]
+    fn k_larger_than_corpus_returns_all_matches() {
+        let index = corpus();
+        let bm25 = Bm25::new(&index, Bm25Params::default());
+
+        let results = bm25.search(&terms(&["apple"]), 100);
+        let ids: Vec<u32> = results.iter().map(|result| result.doc_id).collect();
+        assert_eq!(ids, vec![1, 2]);
+
+        assert!(bm25.search(&terms(&["apple"]), 0).is_empty());
+    }
+
+    #[test]
+    fn repeated_query_terms_double_their_contribution() {
+        let index = corpus();
+        let bm25 = Bm25::new(&index, Bm25Params::default());
+
+        let single = bm25.search(&terms(&["apple"]), 10);
+        let doubled = bm25.search(&terms(&["apple", "apple"]), 10);
+        assert_eq!(single.len(), doubled.len());
+        for (one, two) in single.iter().zip(&doubled) {
+            assert_eq!(one.doc_id, two.doc_id);
+            assert_close(two.score, 2.0 * one.score);
+        }
+    }
+
+    #[test]
+    fn search_sums_term_contributions() {
+        let index = corpus();
+        let bm25 = Bm25::new(&index, Bm25Params::default());
+
+        let score = bm25
+            .search(&terms(&["apple", "banana"]), 10)
+            .into_iter()
+            .find(|doc| doc.doc_id == 1)
+            .map(|doc| doc.score)
+            .expect("document 1 contains both terms");
+        let contributions: f32 = bm25
+            .score_term("apple")
+            .into_iter()
+            .chain(bm25.score_term("banana"))
+            .filter(|(doc_id, _)| *doc_id == 1)
+            .map(|(_, contribution)| contribution)
+            .sum();
+        assert_close(score, contributions);
+    }
+}

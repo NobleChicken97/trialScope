@@ -409,7 +409,7 @@ mod tests {
     #[test]
     fn empty_posting_list_roundtrips() {
         let bytes = encode_postings(&[]);
-        assert!(bytes.is_empty());
+        assert_eq!(bytes, Vec::new());
         assert_eq!(decode_postings(&bytes), Ok(Vec::new()));
     }
 
