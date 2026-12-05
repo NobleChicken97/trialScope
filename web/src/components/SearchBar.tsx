@@ -1,0 +1,65 @@
+import { useEffect, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
+
+interface SearchBarProps {
+  /** Called with the trimmed query, from Enter or the debounced input. */
+  onSearch: (query: string) => void
+  /** True while a search is in flight. */
+  busy?: boolean
+}
+
+/** Delay before the typed query is searched automatically. */
+const DEBOUNCE_MS = 400
+
+/** Query input with a debounced live search and Enter-to-submit. */
+export function SearchBar({ onSearch, busy = false }: SearchBarProps) {
+  const [value, setValue] = useState('')
+  const lastSearched = useRef('')
+
+  useEffect(() => {
+    const query = value.trim()
+    if (query.length < 2 || query === lastSearched.current) return
+    const timer = window.setTimeout(() => {
+      // Enter (or another debounce) may have submitted this query already.
+      if (query === lastSearched.current) return
+      lastSearched.current = query
+      onSearch(query)
+    }, DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }, [value, onSearch])
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const query = value.trim()
+    if (query === '') return
+    lastSearched.current = query
+    onSearch(query)
+  }
+
+  return (
+    <form className="search-bar" role="search" onSubmit={handleSubmit}>
+      <label className="field-label" htmlFor="trial-search">
+        Search clinical trials
+      </label>
+      <div className="search-row">
+        <input
+          id="trial-search"
+          type="search"
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+          placeholder="e.g. breast cancer, diabetes, NCT01234567"
+          autoComplete="off"
+          maxLength={512}
+          enterKeyHint="search"
+          aria-describedby="search-hint"
+        />
+        <button type="submit" disabled={busy || value.trim() === ''}>
+          {busy ? 'Searching…' : 'Search'}
+        </button>
+      </div>
+      <p id="search-hint" className="hint">
+        Searches run automatically as you type. Press Enter to search now.
+      </p>
+    </form>
+  )
+}

@@ -1,0 +1,186 @@
+/**
+ * Typed client for the browsPriv public API v1.
+ *
+ * Contract (crates/server/src/routes.rs):
+ * - GET /api/v1/search?q=&k=
+ * - GET /api/v1/trial/{nct_id}
+ * - GET /api/v1/stats
+ *
+ * Every JSON response carries a safety statement field. The base URL comes
+ * from VITE_API_BASE and defaults to the local development server.
+ */
+
+/** Base URL of the API, without a trailing slash. */
+const API_BASE = (import.meta.env.VITE_API_BASE ?? 'http://localhost:8080').replace(
+  /\/+$/,
+  '',
+)
+
+/** One query term's contribution to a result's ranking score. */
+export interface TermExplanation {
+  /** The normalized query term. */
+  term: string
+  /** Inverse document frequency of the term over the whole index. */
+  idf: number
+  /** BM25 contribution of the term to this document's score. */
+  contribution: number
+}
+
+/** Per-term ranking explanation of one result. */
+export interface Explanation {
+  terms: TermExplanation[]
+}
+
+/** One ranked search hit. */
+export interface SearchResult {
+  /** ClinicalTrials.gov identifier. */
+  nct_id: string
+  /** Brief registry title. */
+  title: string
+  /** Recruitment status, when known. */
+  status: string | null
+  /** Phase string, when known. */
+  phase: string | null
+  /** Condition names. */
+  conditions: string[]
+  /** Best-window snippet with `<mark>` highlights. */
+  snippet: string
+  /** BM25F-lite score. */
+  score: number
+  /** Per-term ranking explanation. */
+  explanation: Explanation
+}
+
+/** Body of GET /api/v1/search. */
+export interface SearchResponse {
+  results: SearchResult[]
+  /** Wall-clock time spent on the request. */
+  took_ms: number
+  /** Safety statement. */
+  safety: string
+}
+
+/** Body of GET /api/v1/stats. */
+export interface StatsResponse {
+  /** Number of indexed documents. */
+  documents: number
+  /** Index version from the manifest. */
+  index_version: string
+  /** Registry snapshot date. */
+  snapshot_date: string
+  /** Dictionary entries, summed over segments. */
+  terms: number
+  /** Number of segments. */
+  segments: number
+  /** Safety statement. */
+  safety: string
+}
+
+/** Error body returned by the API for 4xx/5xx responses. */
+export interface ErrorResponse {
+  error: string
+  safety: string
+}
+
+/**
+ * Full normalized trial record returned by GET /api/v1/trial/{nct_id}.
+ *
+ * The server returns the stored record as-is (plus `safety`), so unknown
+ * fields are allowed and most fields are optional here.
+ */
+export interface TrialRecord {
+  nct_id: string
+  brief_title?: string
+  official_title?: string
+  status?: string | null
+  phase?: string | null
+  conditions?: string[]
+  countries?: string[]
+  summary?: string
+  description?: string
+  eligibility_text?: string
+  /** Minimum age in days, as stored by the registry. */
+  min_age?: number | null
+  /** Maximum age in days, as stored by the registry. */
+  max_age?: number | null
+  sex?: string
+  study_type?: string
+  enrollment?: number
+  healthy_volunteers?: boolean
+  last_update_date?: string
+  snapshot_date?: string
+  interventions?: Array<{
+    name?: string
+    type?: string
+    description?: string
+  }>
+  /** Safety statement added by the server. */
+  safety?: string
+  [field: string]: unknown
+}
+
+/** Error raised for non-2xx API responses. */
+export class ApiError extends Error {
+  /** HTTP status code. */
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+/** True when `error` is the abort error of a cancelled request. */
+export function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    (error as { name: unknown }).name === 'AbortError'
+  )
+}
+
+async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, {
+    headers: { Accept: 'application/json' },
+    signal,
+  })
+  if (!response.ok) {
+    let message = `Request failed with status ${response.status}`
+    try {
+      const body = (await response.json()) as Partial<ErrorResponse>
+      if (body.error) message = body.error
+    } catch {
+      // Keep the status-based message when the body is not JSON.
+    }
+    throw new ApiError(message, response.status)
+  }
+  return (await response.json()) as T
+}
+
+/** Searches trials. `k` is capped at 100 by the server. */
+export function searchTrials(
+  query: string,
+  k = 10,
+  signal?: AbortSignal,
+): Promise<SearchResponse> {
+  const params = new URLSearchParams({ q: query, k: String(k) })
+  return getJson<SearchResponse>(`/api/v1/search?${params.toString()}`, signal)
+}
+
+/** Fetches the full record of one trial. */
+export function getTrial(
+  nctId: string,
+  signal?: AbortSignal,
+): Promise<TrialRecord> {
+  return getJson<TrialRecord>(
+    `/api/v1/trial/${encodeURIComponent(nctId)}`,
+    signal,
+  )
+}
+
+/** Fetches index statistics. */
+export function getStats(signal?: AbortSignal): Promise<StatsResponse> {
+  return getJson<StatsResponse>('/api/v1/stats', signal)
+}
