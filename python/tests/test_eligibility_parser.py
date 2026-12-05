@@ -1,0 +1,565 @@
+"""Tests for the rule-based eligibility parser (CP14-16 v1).
+
+The case table is hand-written: each entry is one criterion string with the
+expected kind, polarity and slots. The remaining tests cover segmentation
+(header variants, spans, coverage), negation scope, unit normalization,
+confidence levels, the Rust-shaped JSON output and the CLI store writer.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+
+import pytest
+import zstandard as zstd
+
+from eligibility_parser.classify import KINDS, OTHER, classify
+from eligibility_parser.cli import MANIFEST_FILE, RULES_FILE, parse_store
+from eligibility_parser.parser import (
+    CONFIDENCE_FULL,
+    CONFIDENCE_PARTIAL,
+    CONFIDENCE_UNSTRUCTURED,
+    parse_trial,
+    to_json_line,
+)
+from eligibility_parser.segment import (
+    _MARKER,
+    _SEMICOLON,
+    EXCLUSION,
+    INCLUSION,
+    _find_headers,
+    segment,
+)
+from eligibility_parser.slots import extract_slots
+
+
+@dataclass(frozen=True)
+class Case:
+    """One hand-written criterion string and its expected parse."""
+
+    text: str
+    kind: str
+    polarity: str = INCLUSION
+    lab: tuple[str, str, float, str] | None = None
+    time_window: str | None = None
+    negated: bool = False
+    conditions: tuple[str, ...] = ()
+    drugs: tuple[str, ...] = ()
+
+
+CASES: tuple[Case, ...] = (
+    # Age
+    Case("Age 18 to 65 years.", "age"),
+    Case("Participants must be at least 18 years old.", "age"),
+    Case("Age >= 18 years", "age"),
+    Case("Aged 65 years or older", "age"),
+    Case("Between 18 and 55 years of age", "age"),
+    # Sex
+    Case("Males only", "sex"),
+    Case("Sex: female", "sex"),
+    Case("No females will be enrolled", "sex", negated=True),
+    # Pregnancy and contraception
+    Case("Participants who are pregnant", "pregnancy"),
+    Case("Females of childbearing potential", "pregnancy"),
+    Case("Willing to use contraception", "pregnancy"),
+    Case("Breastfeeding women are excluded", "pregnancy", polarity=EXCLUSION),
+    # Performance status
+    Case("ECOG performance status 0-2", "performance_status"),
+    Case("Karnofsky performance status >= 70", "performance_status"),
+    Case("ECOG 0 or 1", "performance_status"),
+    # Lab values
+    Case("Creatinine < 1.5 mg/dL", "lab_value", lab=("creatinine", "<", 1.5, "mg/dL")),
+    Case("Hemoglobin >= 9 g/dL", "lab_value", lab=("hemoglobin", ">=", 9.0, "g/dL")),
+    Case("eGFR above 60", "lab_value", lab=("egfr", ">", 60.0, "")),
+    Case(
+        "Platelet count greater than 100,000/uL",
+        "lab_value",
+        polarity=EXCLUSION,
+        lab=("platelet count", ">", 100000.0, "cells/uL"),
+    ),
+    Case(
+        "Absolute neutrophil count >= 1.5 x10^3/uL",
+        "lab_value",
+        lab=("absolute neutrophil count", ">=", 1500.0, "cells/uL"),
+    ),
+    Case("AST/ALT <= 2.5 x ULN", "lab_value", lab=("ast/alt", "<=", 2.5, "x ULN")),
+    Case(
+        "Total bilirubin <= 2.0 mg/dL",
+        "lab_value",
+        lab=("total bilirubin", "<=", 2.0, "mg/dL"),
+    ),
+    Case("INR <= 1.5", "lab_value", lab=("inr", "<=", 1.5, "")),
+    Case("Serum creatinine within normal limits", "lab_value"),
+    # Stage
+    Case("Stage II breast cancer", "stage", conditions=("breast cancer",)),
+    Case("Histological grade 3 disease", "stage"),
+    # Prior treatment
+    Case(
+        "Prior chemotherapy within 6 months",
+        "prior_treatment",
+        polarity=EXCLUSION,
+        time_window="within 6 months",
+    ),
+    Case(
+        "No prior treatment with warfarin",
+        "prior_treatment",
+        negated=True,
+        drugs=("warfarin",),
+    ),
+    Case(
+        "Received an investigational drug within 30 days",
+        "prior_treatment",
+        time_window="within 30 days",
+        drugs=("investigational drug",),
+    ),
+    # Medication
+    Case("Current medication: aspirin", "medication", drugs=("aspirin",)),
+    Case("Taking systemic glucocorticoids", "medication", drugs=("glucocorticoids",)),
+    # Condition and diagnosis
+    Case(
+        "Diagnosis of chronic plaque-type psoriasis",
+        "condition",
+        conditions=("chronic plaque-type psoriasis",),
+    ),
+    Case("History of diabetes", "condition", conditions=("diabetes",)),
+    Case("Patients with breast cancer", "condition", conditions=("breast cancer",)),
+    # Comorbidity
+    Case(
+        "History of clinically significant cardiovascular disease",
+        "comorbidity",
+        conditions=("cardiovascular disease",),
+    ),
+    Case("Uncontrolled hypertension", "comorbidity", conditions=("hypertension",)),
+    Case("Active infection", "comorbidity"),
+    # Procedure
+    Case("Prior surgery within 4 weeks", "prior_treatment", time_window="within 4 weeks"),
+    Case("Participants must undergo multiple venapunctures", "procedure"),
+    Case("Planned surgical procedure", "procedure"),
+    # Lifestyle
+    Case("Current smokers", "lifestyle"),
+    Case(
+        "History of alcohol abuse within 5 years",
+        "lifestyle",
+        time_window="within 5 years",
+    ),
+    # Consent and logistics
+    Case("Provide written informed consent", "consent"),
+    Case("Willing and able to comply with the protocol", "consent"),
+    Case("Able to communicate and participate in the whole study", "consent"),
+    # Negation
+    Case(
+        "No history of cancer within 5 years",
+        "condition",
+        time_window="within 5 years",
+        negated=True,
+        conditions=("cancer",),
+    ),
+    Case("Without hypertension", "condition", negated=True, conditions=("hypertension",)),
+    Case("Negative for HIV", "condition", negated=True, conditions=("HIV",)),
+    Case("No evidence of hepatitis", "condition", negated=True, conditions=("hepatitis",)),
+    Case(
+        "No history of diabetes unless controlled",
+        "condition",
+        negated=True,
+        conditions=("diabetes",),
+    ),
+    Case(
+        "No evidence of disease, but cancer is allowed",
+        "condition",
+        conditions=("cancer",),
+    ),
+    Case(
+        "Must not have received any other investigational drug",
+        "prior_treatment",
+        negated=True,
+        drugs=("investigational drug",),
+    ),
+    # Time windows and medication
+    Case(
+        "Treatment with warfarin within 14 days",
+        "prior_treatment",
+        time_window="within 14 days",
+        drugs=("warfarin",),
+    ),
+    Case(
+        "Use of aspirin within 7 days",
+        "medication",
+        time_window="within 7 days",
+        drugs=("aspirin",),
+    ),
+    Case("Known HIV infection", "condition", conditions=("HIV",)),
+    Case("Chronic kidney disease", "condition", conditions=("kidney disease",)),
+    # Malformed and unstructured
+    Case("Body mass index 18-30 kg/m2", "other"),
+    Case("Weight <= 102 kg", "other"),
+    Case("Participants must be willing to fast for 8 hours", "consent"),
+    Case("Negative pregnancy test", "pregnancy"),
+    Case("Has a history of smoking within 1 year", "lifestyle", time_window="within 1 year"),
+    Case("Currently receiving chemotherapy", "prior_treatment"),
+    Case("History of organ transplant", "procedure"),
+    Case("Subjects with severe renal impairment", "comorbidity"),
+    Case("Life expectancy less than 12 weeks", "other"),
+    Case("Must be able to swallow oral medication", "medication"),
+    Case("Platelets < 75,000/mm3", "lab_value", lab=("platelets", "<", 75000.0, "cells/uL")),
+    Case("eGFR below 30 mL/min", "lab_value", lab=("egfr", "<", 30.0, "mL/min")),
+    Case("Serum potassium between 3.5 and 5.0 mmol/L", "lab_value"),
+    Case(
+        "No history of seizure disorder",
+        "condition",
+        negated=True,
+        conditions=("seizure",),
+    ),
+    Case(
+        "Any malignancy within the past 3 years",
+        "condition",
+        time_window="within the past 3 years",
+        conditions=("malignancy",),
+    ),
+)
+
+
+def _source(case: Case) -> str:
+    header = "Inclusion Criteria:\n" if case.polarity == INCLUSION else "Exclusion Criteria:\n"
+    return header + "* " + case.text + "\n"
+
+
+@pytest.mark.parametrize("case", CASES, ids=[case.text for case in CASES])
+def test_case(case: Case) -> None:
+    segments = segment(_source(case))
+    assert len(segments) == 1
+    candidate = segments[0]
+    assert candidate.polarity == case.polarity
+    assert candidate.text == case.text
+    assert classify(candidate.text) == case.kind
+    slots = extract_slots(candidate.text)
+    if case.lab is None:
+        assert slots["lab"] is None
+    else:
+        lab = slots["lab"]
+        assert lab is not None
+        assert (
+            lab["name"],
+            lab["comparator"],
+            lab["threshold"],
+            lab["unit"],
+        ) == case.lab
+    assert slots["time_window"] == case.time_window
+    assert slots["negated"] is case.negated
+    assert tuple(slots["conditions"]) == case.conditions
+    assert tuple(slots["drugs"]) == case.drugs
+
+
+HEADER_VARIANTS = (
+    ("Inclusion Criteria:", INCLUSION),
+    ("INCLUSION CRITERIA", INCLUSION),
+    ("**Inclusion Criteria:**", INCLUSION),
+    ("Key Inclusion Criteria:", INCLUSION),
+    ("* Inclusion Criteria:", INCLUSION),
+    ("Inclusion:", INCLUSION),
+    ("Main inclusion criteria", INCLUSION),
+    ("The patient must meet the following inclusion criteria:", INCLUSION),
+    ("Exclusion Criteria:", EXCLUSION),
+    ("Key Exclusion Criteria:", EXCLUSION),
+    ("EXCLUSION CRITERIA:", EXCLUSION),
+)
+
+
+@pytest.mark.parametrize(("header", "polarity"), HEADER_VARIANTS)
+def test_header_variants(header: str, polarity: str) -> None:
+    segments = segment(header + "\n* Age 18 to 65 years.\n")
+    assert len(segments) == 1
+    assert segments[0].polarity == polarity
+    assert segments[0].text == "Age 18 to 65 years."
+
+
+def test_inline_header_body_starts_after_colon() -> None:
+    segments = segment("Inclusion Criteria: Age 18 to 65 years.\n")
+    assert len(segments) == 1
+    assert segments[0].text == "Age 18 to 65 years."
+    assert segments[0].polarity == INCLUSION
+
+
+def test_polarity_alternates_between_sections() -> None:
+    text = (
+        "Inclusion Criteria:\n"
+        "* Age 18 to 65 years.\n"
+        "Exclusion Criteria:\n"
+        "* Pregnant women.\n"
+        "* Creatinine > 2 mg/dL\n"
+    )
+    segments = segment(text)
+    assert [candidate.polarity for candidate in segments] == [
+        INCLUSION,
+        EXCLUSION,
+        EXCLUSION,
+    ]
+
+
+def test_spans_index_the_original_text() -> None:
+    text = (
+        "Inclusion Criteria:\r\n"
+        "1. Age 18 to 65 years.\r\n"
+        "2. No history of cancer.\r\n"
+        "\r\n"
+        "Exclusion Criteria:\r\n"
+        "- Pregnant women.\r\n"
+        "- Creatinine > 2 mg/dL\r\n"
+    )
+    segments = segment(text)
+    assert len(segments) == 4
+    for candidate in segments:
+        assert text[candidate.start : candidate.end] == candidate.text
+
+
+def test_no_non_whitespace_text_is_dropped() -> None:
+    text = (
+        "Some preamble that is not a criterion.\n"
+        "Inclusion Criteria:\n"
+        "* Age 18 to 65 years.\n"
+        "* Creatinine < 1.5 mg/dL; hemoglobin >= 9 g/dL\n"
+        "Exclusion Criteria:\n"
+        "1. Pregnant women.\n"
+        "2. Prior chemotherapy within 6 months\n"
+        "Trailing prose after the last item.\n"
+    )
+    covered = [False] * len(text)
+    for candidate in segment(text):
+        for index in range(candidate.start, candidate.end):
+            covered[index] = True
+    for header in _find_headers(text):
+        for index in range(header.line_start, header.body_start):
+            covered[index] = True
+    # Bullet markers and semicolons are structure, not criterion text.
+    position = 0
+    for line in text.splitlines(keepends=True):
+        marker = _MARKER.match(line)
+        if marker:
+            for index in range(position, position + marker.end()):
+                covered[index] = True
+        position += len(line)
+    for match in _SEMICOLON.finditer(text):
+        covered[match.start()] = True
+    missing = [
+        index for index, char in enumerate(text) if not char.isspace() and not covered[index]
+    ]
+    assert missing == []
+
+
+def test_preamble_is_kept() -> None:
+    text = "All participants must be adults.\nInclusion Criteria:\n* Age 18 to 65 years.\n"
+    segments = segment(text)
+    assert segments[0].text == "All participants must be adults."
+    assert segments[0].polarity == INCLUSION
+
+
+def test_no_header_splits_sentences() -> None:
+    segments = segment("Age 18 to 65 years. ECOG performance status 0-2.")
+    assert [candidate.text for candidate in segments] == [
+        "Age 18 to 65 years.",
+        "ECOG performance status 0-2.",
+    ]
+
+
+def test_semicolon_splitting() -> None:
+    segments = segment("Inclusion Criteria:\n* Age >= 18; ECOG 0-2; creatinine < 1.5 mg/dL\n")
+    assert [candidate.text for candidate in segments] == [
+        "Age >= 18",
+        "ECOG 0-2",
+        "creatinine < 1.5 mg/dL",
+    ]
+
+
+def test_numbered_and_bulleted_items() -> None:
+    text = (
+        "Inclusion Criteria:\n"
+        "1. Age 18 to 65 years.\n"
+        "2. ECOG 0-2\n"
+        "Exclusion Criteria:\n"
+        "* Pregnant women.\n"
+        "* Prior chemotherapy within 6 months\n"
+    )
+    assert [candidate.text for candidate in segment(text)] == [
+        "Age 18 to 65 years.",
+        "ECOG 0-2",
+        "Pregnant women.",
+        "Prior chemotherapy within 6 months",
+    ]
+
+
+def test_continuation_lines_join_the_previous_item() -> None:
+    text = (
+        "Inclusion Criteria:\n"
+        "* Participants must have a clinical or histological diagnosis of chronic\n"
+        "  plaque-type psoriasis\n"
+        "* Age 18 to 65 years.\n"
+    )
+    segments = segment(text)
+    assert len(segments) == 2
+    assert "chronic" in segments[0].text
+    assert "plaque-type psoriasis" in segments[0].text
+
+
+def test_abbreviations_do_not_split_sentences() -> None:
+    segments = segment(
+        "Inclusion Criteria:\n"
+        "* Prior treatment with warfarin (e.g. Coumadin) is allowed.\n"
+    )
+    assert len(segments) == 1
+
+
+def test_empty_and_header_only_text() -> None:
+    assert segment("") == []
+    assert segment("   \n\t\n") == []
+    assert segment("Inclusion Criteria:\nExclusion Criteria:\n") == []
+
+
+@pytest.mark.parametrize(
+    ("text", "unit", "threshold"),
+    (
+        ("Hemoglobin >= 9 g/dL", "g/dL", 9.0),
+        ("Creatinine < 1.5 mg/dl", "mg/dL", 1.5),
+        ("Glucose <= 10 mmol/L", "mmol/L", 10.0),
+        ("ALT <= 40 IU/L", "IU/L", 40.0),
+        ("ANC >= 1.5 K/uL", "cells/uL", 1500.0),
+        ("Platelets >= 100 x 10^3/uL", "cells/uL", 100000.0),
+        ("Lymphocytes >= 1.0 x 10^9/L", "cells/uL", 1000.0),
+    ),
+)
+def test_unit_normalization(text: str, unit: str, threshold: float) -> None:
+    lab = extract_slots(text)["lab"]
+    assert lab is not None
+    assert lab["unit"] == unit
+    assert lab["threshold"] == threshold
+
+
+def test_negation_requires_an_anchor() -> None:
+    assert extract_slots("Not specified")["negated"] is False
+
+
+def test_negation_scope_ends_at_termination_and_clause() -> None:
+    assert extract_slots("Without hypertension or diabetes")["negated"] is True
+    assert extract_slots("No history of diabetes unless controlled")["negated"] is True
+    assert extract_slots("No evidence of disease, but cancer is allowed")["negated"] is False
+    assert extract_slots("No history of anything. Cancer is allowed")["negated"] is False
+    assert extract_slots("History of cancer")["negated"] is False
+
+
+def test_negation_ignores_quantity_bounds() -> None:
+    assert extract_slots("No more than 5 mg of warfarin")["negated"] is False
+
+
+def test_range_comparator_is_not_a_lab_check() -> None:
+    assert extract_slots("Serum potassium between 3.5 and 5.0 mmol/L")["lab"] is None
+
+
+def test_time_window_variants() -> None:
+    assert extract_slots("Donated blood within the previous 3 months")["time_window"] == (
+        "within the previous 3 months"
+    )
+    assert extract_slots("In the past 2 weeks")["time_window"] == "In the past 2 weeks"
+    assert extract_slots("5 years ago")["time_window"] == "5 years ago"
+    assert extract_slots("Age 18 to 65 years")["time_window"] is None
+
+
+def test_classify_returns_known_kinds() -> None:
+    for case in CASES:
+        assert case.kind in KINDS
+    assert classify("") == OTHER
+
+
+def test_confidence_levels() -> None:
+    text = (
+        "Inclusion Criteria:\n"
+        "* Creatinine < 1.5 mg/dL\n"
+        "* Age 18 to 65 years.\n"
+        "* Blah blah\n"
+        "* Within 6 months\n"
+    )
+    rules = parse_trial({"nct_id": "NCT00000001", "eligibility_text": text})
+    assert [criterion["confidence"] for criterion in rules["criteria"]] == [
+        CONFIDENCE_FULL,
+        CONFIDENCE_PARTIAL,
+        CONFIDENCE_UNSTRUCTURED,
+        CONFIDENCE_PARTIAL,
+    ]
+
+
+def test_parse_trial_mirrors_the_rust_rule_model() -> None:
+    record = {
+        "nct_id": "NCT01234567",
+        "eligibility_text": (
+            "Inclusion Criteria:\n"
+            "* Age 18 to 65 years.\n"
+            "* Creatinine < 1.5 mg/dL\n"
+            "Exclusion Criteria:\n"
+            "* Pregnant women.\n"
+        ),
+    }
+    rules = parse_trial(record)
+    assert list(rules) == ["trial_nct", "criteria"]
+    assert rules["trial_nct"] == "NCT01234567"
+    assert [criterion["id"] for criterion in rules["criteria"]] == [0, 1, 2]
+    assert rules["criteria"][1]["confidence"] == CONFIDENCE_FULL
+    assert rules["criteria"][2]["polarity"] == EXCLUSION
+    first = rules["criteria"][0]
+    assert list(first) == ["id", "polarity", "kind", "slots", "confidence", "span", "text"]
+    assert list(first["slots"]) == ["conditions", "drugs", "lab", "time_window", "negated"]
+    assert first["span"] == [22, 41]
+    assert json.loads(to_json_line(rules)) == rules
+
+
+@pytest.mark.parametrize("text", (None, "", "   \n  "))
+def test_parse_trial_without_eligibility_text(text: str | None) -> None:
+    rules = parse_trial({"nct_id": "NCT00000002", "eligibility_text": text})
+    assert rules == {"trial_nct": "NCT00000002", "criteria": []}
+
+
+def test_cli_parse_store(tmp_path) -> None:
+    records = [
+        {"nct_id": "NCT1", "eligibility_text": "Inclusion Criteria:\n* Age 18 to 65 years.\n"},
+        {"nct_id": "NCT2", "eligibility_text": None},
+        {
+            "nct_id": "NCT3",
+            "eligibility_text": "Exclusion Criteria:\n* Creatinine < 1.5 mg/dL\n",
+        },
+    ]
+    input_dir = tmp_path / "in"
+    input_dir.mkdir()
+    payload = "".join(json.dumps(record) + "\n" for record in records)
+    (input_dir / "docs.jsonl.zst").write_bytes(zstd.ZstdCompressor().compress(payload.encode()))
+    out_dir = tmp_path / "out"
+    manifest = parse_store(input_dir, out_dir)
+    assert manifest["counts"] == {
+        "records": 3,
+        "records_with_text": 2,
+        "records_without_text": 1,
+        "trials_with_criteria": 2,
+        "criteria": 2,
+    }
+    assert manifest["kind_distribution"] == {"age": 1, "lab_value": 1}
+    assert manifest["polarity_distribution"] == {"exclusion": 1, "inclusion": 1}
+    assert manifest["unstructured"]["rate"] == 0.0
+    assert (out_dir / MANIFEST_FILE).is_file()
+    with (out_dir / RULES_FILE).open("rb") as handle:
+        raw = zstd.ZstdDecompressor().stream_reader(handle).read()
+    lines = raw.decode("utf-8").splitlines()
+    assert len(lines) == 2
+    assert json.loads(lines[0])["trial_nct"] == "NCT1"
+
+
+def test_cli_limit(tmp_path) -> None:
+    records = [
+        {
+            "nct_id": f"NCT{index}",
+            "eligibility_text": "Inclusion Criteria:\n* Age 18 to 65 years.\n",
+        }
+        for index in range(5)
+    ]
+    input_dir = tmp_path / "in"
+    input_dir.mkdir()
+    payload = "".join(json.dumps(record) + "\n" for record in records)
+    (input_dir / "docs.jsonl.zst").write_bytes(zstd.ZstdCompressor().compress(payload.encode()))
+    manifest = parse_store(input_dir, tmp_path / "out", limit=2)
+    assert manifest["counts"]["records"] == 2
+    assert manifest["counts"]["criteria"] == 2
