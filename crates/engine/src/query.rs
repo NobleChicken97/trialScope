@@ -299,7 +299,7 @@ impl<'a> Cursor<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, Clause, Field};
+    use super::{Clause, Field, parse};
     use crate::test_support::Rng;
 
     fn term(text: &str) -> Clause {

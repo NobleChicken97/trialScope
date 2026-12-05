@@ -153,7 +153,7 @@ fn is_cjk(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{tokenize, Token};
+    use super::{Token, tokenize};
     use crate::test_support::Rng;
 
     fn terms(input: &str) -> Vec<String> {
@@ -195,7 +195,10 @@ mod tests {
         assert_eq!(terms("糖尿病患者"), ["糖尿病患者"]);
         assert_eq!(terms("患者CD4+ count"), ["患者", "cd4+", "count"]);
         assert_eq!(terms("2型糖尿病"), ["2型糖尿病"]);
-        assert_eq!(terms("糖尿病 diabetes 患者"), ["糖尿病", "diabetes", "患者"]);
+        assert_eq!(
+            terms("糖尿病 diabetes 患者"),
+            ["糖尿病", "diabetes", "患者"]
+        );
     }
 
     #[test]
@@ -222,7 +225,10 @@ mod tests {
     #[test]
     fn drops_unattached_punctuation() {
         assert_eq!(terms("--placebo--"), ["placebo"]);
-        assert_eq!(terms("(diabetes), hypertension."), ["diabetes", "hypertension"]);
+        assert_eq!(
+            terms("(diabetes), hypertension."),
+            ["diabetes", "hypertension"]
+        );
         assert_eq!(terms("e.g. 5mg/dL)"), ["e.g", "5mg/dl"]);
         assert_eq!(terms("C++"), ["c++"]);
     }
@@ -241,8 +247,14 @@ mod tests {
                     input.is_char_boundary(token.start),
                     "start is not a char boundary"
                 );
-                assert!(input.is_char_boundary(token.end), "end is not a char boundary");
-                assert!(token.start >= previous_end, "tokens overlap or are unordered");
+                assert!(
+                    input.is_char_boundary(token.end),
+                    "end is not a char boundary"
+                );
+                assert!(
+                    token.start >= previous_end,
+                    "tokens overlap or are unordered"
+                );
                 assert!(!token.term.is_empty(), "empty term");
                 previous_end = token.end;
             }
