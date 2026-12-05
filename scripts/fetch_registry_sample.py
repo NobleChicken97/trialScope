@@ -10,6 +10,8 @@ Writes JSONL, one study per line, plus a manifest with the fetch date.
 import argparse
 import json
 import pathlib
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -33,8 +35,18 @@ def main() -> None:
             if token:
                 params["pageToken"] = token
             url = BASE + "?" + urllib.parse.urlencode(params)
-            with urllib.request.urlopen(url, timeout=60) as resp:
-                data = json.load(resp)
+            data = None
+            for attempt in range(5):
+                try:
+                    with urllib.request.urlopen(url, timeout=60) as resp:
+                        data = json.load(resp)
+                    break
+                except urllib.error.HTTPError as exc:
+                    if exc.code < 500 or attempt == 4:
+                        raise
+                    wait = 2 ** attempt
+                    print(f"HTTP {exc.code}; retrying in {wait}s", flush=True)
+                    time.sleep(wait)
             if total is None:
                 total = data.get("totalCount")
             for study in data.get("studies", []):
