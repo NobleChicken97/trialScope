@@ -1,0 +1,106 @@
+//! Binary entry point: loads the index and document store, then serves the
+//! HTTP API on `0.0.0.0:8080`.
+//!
+//! Arguments (all optional, environment variables in brackets):
+//! `--index DIR` (`BROWS_PRIV_INDEX_DIR`), `--store DIR`
+//! (`BROWS_PRIV_STORE_DIR`) and `--addr HOST:PORT` (`BROWS_PRIV_ADDR`).
+
+use std::env;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use browspriv_server::routes;
+use browspriv_server::state::{AppState, DEFAULT_INDEX_DIR, DEFAULT_STORE_DIR};
+
+/// Default listen address.
+const DEFAULT_ADDR: &str = "0.0.0.0:8080";
+
+/// Command-line configuration.
+struct Config {
+    /// Index root.
+    index_dir: PathBuf,
+    /// Document store directory.
+    store_dir: PathBuf,
+    /// Listen address.
+    addr: SocketAddr,
+}
+
+/// Loads the state and serves until interrupted.
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Parses the configuration, loads the state and serves the router.
+async fn run() -> Result<(), String> {
+    let config = parse_config()?;
+    let state = AppState::load(&config.index_dir, &config.store_dir)
+        .map_err(|error| format!("cannot load server state: {error}"))?;
+    println!(
+        "loaded {} documents, {} segments, index version {}, snapshot {}",
+        state.document_count(),
+        state.segments.len(),
+        state.index_version,
+        state.snapshot_date
+    );
+
+    let listener = tokio::net::TcpListener::bind(config.addr)
+        .await
+        .map_err(|error| format!("cannot bind {}: {error}", config.addr))?;
+    println!("listening on http://{}", config.addr);
+
+    axum::serve(listener, routes::router(Arc::new(state)))
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+        .map_err(|error| format!("server error: {error}"))
+}
+
+/// Parses `--flag value` arguments, falling back to environment variables and
+/// then to the repository defaults.
+fn parse_config() -> Result<Config, String> {
+    let mut index_dir = None;
+    let mut store_dir = None;
+    let mut addr = None;
+
+    let mut arguments = env::args().skip(1);
+    while let Some(flag) = arguments.next() {
+        let value = arguments
+            .next()
+            .ok_or_else(|| format!("missing value for {flag}"))?;
+        match flag.as_str() {
+            "--index" => index_dir = Some(PathBuf::from(value)),
+            "--store" => store_dir = Some(PathBuf::from(value)),
+            "--addr" => addr = Some(value),
+            other => return Err(format!("unknown argument: {other}")),
+        }
+    }
+
+    let index_dir = index_dir
+        .or_else(|| env::var_os("BROWS_PRIV_INDEX_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_INDEX_DIR));
+    let store_dir = store_dir
+        .or_else(|| env::var_os("BROWS_PRIV_STORE_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_STORE_DIR));
+    let addr = addr
+        .or_else(|| env::var("BROWS_PRIV_ADDR").ok())
+        .unwrap_or_else(|| DEFAULT_ADDR.to_owned());
+    let addr = addr
+        .parse()
+        .map_err(|error| format!("invalid address {addr}: {error}"))?;
+
+    Ok(Config {
+        index_dir,
+        store_dir,
+        addr,
+    })
+}

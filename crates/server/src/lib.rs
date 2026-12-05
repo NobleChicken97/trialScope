@@ -8,3 +8,23 @@
 //! - query result caching tied to the index version;
 //! - atomic index version swap with instant rollback;
 //! - best-window snippet generation with highlighting.
+//!
+//! Implemented so far (checkpoint 13): read-only search over the on-disk
+//! index with per-term ranking explanations, best-window snippets, trial
+//! detail from the document store, stats and health endpoints, an input cap, a
+//! global request timeout and a query cache tied to the index version.
+
+pub mod routes;
+pub mod search;
+pub mod snippet;
+pub mod state;
+
+#[cfg(test)]
+pub(crate) mod fixtures;
+
+/// Safety statement returned in every JSON response.
+///
+/// The project is informational only: it is not a medical device and never
+/// gives medical advice.
+pub const SAFETY_STATEMENT: &str =
+    "Informational and educational project. Not a medical device and not medical advice.";

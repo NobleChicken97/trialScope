@@ -6,5 +6,20 @@ version.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[dependencies]
+axum = "0.8"
+browspriv-eligibility = { path = "../eligibility" }
+browspriv-engine = { path = "../engine" }
+browspriv-indexer = { path = "../indexer" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+zstd = "0.13"
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+
 [lints]
 workspace = true
