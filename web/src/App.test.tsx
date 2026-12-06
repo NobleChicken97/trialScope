@@ -2,6 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
 import App from './App'
+import { expectNoA11yViolations } from './test/a11y'
 import { mockApi } from './test/helpers'
 
 beforeEach(() => {
@@ -65,6 +66,72 @@ describe('App', () => {
     expect(
       await screen.findByText(/Inclusion Criteria: adults with breast cancer/),
     ).toBeInTheDocument()
+  })
+
+  it('passes axe on the full page with search results', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    const { container } = render(<App />)
+
+    await user.type(
+      screen.getByLabelText('Search clinical trials'),
+      'breast cancer{Enter}',
+    )
+    await screen.findByRole('heading', { name: /example therapy/i })
+
+    await expectNoA11yViolations(container)
+  })
+
+  it('passes axe with the trial detail dialog open', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    const { container } = render(<App />)
+
+    await user.type(
+      screen.getByLabelText('Search clinical trials'),
+      'breast cancer{Enter}',
+    )
+    await user.click(
+      await screen.findByRole('button', { name: 'View trial details' }),
+    )
+    await screen.findByText(/Inclusion Criteria: adults with breast cancer/)
+
+    await expectNoA11yViolations(container)
+  })
+
+  it('makes the skip link the first tab stop', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.tab()
+
+    const skip = screen.getByRole('link', { name: 'Skip to main content' })
+    expect(skip).toHaveFocus()
+    expect(skip).toHaveAttribute('href', '#main')
+    expect(document.getElementById('main')).toHaveAttribute('tabindex', '-1')
+  })
+
+  it('closes the dialog on Escape and returns focus to the trigger', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.type(
+      screen.getByLabelText('Search clinical trials'),
+      'breast cancer{Enter}',
+    )
+    const trigger = await screen.findByRole('button', {
+      name: 'View trial details',
+    })
+    await user.click(trigger)
+    await screen.findByRole('dialog')
+    await screen.findByText(/Inclusion Criteria: adults with breast cancer/)
+
+    await user.keyboard('{Escape}')
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(trigger).toHaveFocus()
   })
 
   it('navigates between search, match and about', async () => {

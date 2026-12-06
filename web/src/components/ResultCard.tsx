@@ -18,9 +18,9 @@ export function ResultCard({ result, onOpenTrial }: ResultCardProps) {
 
   return (
     <article className="result-card" aria-labelledby={titleId}>
-      <h3 id={titleId} className="result-title">
+      <h2 id={titleId} className="result-title">
         {result.title}
-      </h3>
+      </h2>
 
       <p className="result-meta">
         <span className="nct-id">{result.nct_id}</span>
@@ -48,7 +48,7 @@ export function ResultCard({ result, onOpenTrial }: ResultCardProps) {
         <button
           type="button"
           aria-expanded={showWhy}
-          aria-controls={whyId}
+          aria-controls={showWhy ? whyId : undefined}
           onClick={() => setShowWhy((open) => !open)}
         >
           {showWhy ? 'Hide why this result' : 'Why this result'}
@@ -57,7 +57,7 @@ export function ResultCard({ result, onOpenTrial }: ResultCardProps) {
 
       {showWhy && (
         <section id={whyId} className="why-panel" aria-label="Ranking explanation">
-          <h4>Why this result</h4>
+          <h3>Why this result</h3>
           {result.explanation.terms.length === 0 ? (
             <p>No term contributions were returned for this result.</p>
           ) : (

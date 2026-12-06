@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
+import { expectNoA11yViolations } from '../test/a11y'
 import { AboutPage } from './AboutPage'
 
 describe('AboutPage', () => {
@@ -27,6 +28,16 @@ describe('AboutPage', () => {
     expect(
       screen.getByText(/U\.S\. National Library of Medicine/),
     ).toBeInTheDocument()
+  })
+
+  it('passes axe', async () => {
+    const { container } = render(
+      <main>
+        <AboutPage />
+      </main>,
+    )
+
+    await expectNoA11yViolations(container)
   })
 
   it('summarizes the limitations', () => {

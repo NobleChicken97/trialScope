@@ -66,7 +66,7 @@ export function MatchResultCard({ entry }: { entry: MatchEntry }) {
         type="button"
         className="criteria-toggle"
         aria-expanded={open}
-        aria-controls={panelId}
+        aria-controls={open ? panelId : undefined}
         onClick={() => setOpen((value) => !value)}
       >
         {open ? 'Hide criteria' : 'Show criteria'}

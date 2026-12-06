@@ -2,6 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { MatchPage } from './MatchPage'
+import { expectNoA11yViolations } from '../test/a11y'
 import { MATCH_WORDING, mockApi } from '../test/helpers'
 
 /** Fills the minimum profile needed for a valid submit. */
@@ -21,6 +22,16 @@ describe('MatchPage', () => {
     expect(warning).toHaveTextContent(
       'Not medical advice. Do not enter names or identifying information. Profiles are processed in memory and never stored.',
     )
+  })
+
+  it('passes axe on the initial form', async () => {
+    const { container } = render(
+      <main>
+        <MatchPage />
+      </main>,
+    )
+
+    await expectNoA11yViolations(container)
   })
 
   it('submits the profile to POST /api/v1/match with the right body', async () => {

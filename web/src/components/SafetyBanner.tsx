@@ -4,7 +4,7 @@
  */
 export function SafetyBanner() {
   return (
-    <aside className="safety-banner" role="note" aria-label="Safety notice">
+    <div className="safety-banner" role="note" aria-label="Safety notice">
       <span className="safety-icon" aria-hidden="true">
         !
       </span>
@@ -12,6 +12,6 @@ export function SafetyBanner() {
         <strong>Informational and educational project.</strong> Not a medical
         device and not medical advice.
       </p>
-    </aside>
+    </div>
   )
 }

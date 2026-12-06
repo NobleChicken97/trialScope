@@ -41,7 +41,7 @@ export default function App() {
 
       <SafetyBanner />
 
-      <main id="main">
+      <main id="main" tabIndex={-1}>
         {route === 'search' && <SearchPage onOpenTrial={openTrial} />}
         {route === 'match' && <MatchPage />}
         {route === 'about' && <AboutPage />}

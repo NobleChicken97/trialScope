@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { SearchResult } from '../api'
+import { expectNoA11yViolations } from '../test/a11y'
 import { ResultCard } from './ResultCard'
 
 const result: SearchResult = {
@@ -50,6 +51,19 @@ describe('ResultCard', () => {
     expect(container.querySelector('.snippet')?.textContent).toContain(
       '<img src=x onerror="alert(1)">',
     )
+  })
+
+  it('passes axe, including the expanded ranking explanation', async () => {
+    const user = userEvent.setup()
+    const { container } = render(
+      <main>
+        <ResultCard result={result} onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await expectNoA11yViolations(container)
+
+    await user.click(screen.getByRole('button', { name: 'Why this result' }))
+    await expectNoA11yViolations(container)
   })
 
   it('toggles the per-term ranking explanation', async () => {

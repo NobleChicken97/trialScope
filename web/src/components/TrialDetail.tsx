@@ -49,7 +49,13 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
     document.body.style.overflow = 'hidden'
     return () => {
       document.body.style.overflow = previousOverflow
-      previouslyFocused?.focus()
+      // Restore focus to the trigger; if it is gone, fall back to main so
+      // focus never lands on <body>.
+      if (previouslyFocused?.isConnected) {
+        previouslyFocused.focus()
+      } else {
+        document.getElementById('main')?.focus()
+      }
     }
   }, [])
 

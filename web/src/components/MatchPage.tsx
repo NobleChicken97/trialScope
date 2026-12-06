@@ -130,7 +130,7 @@ function validate(form: FormValues, body: MatchRequest): string[] {
 /** Content warning shown before any profile field (docs/safety.md section 3). */
 function ContentWarning() {
   return (
-    <aside
+    <div
       className="content-warning"
       role="note"
       aria-label="Before you enter a profile"
@@ -150,7 +150,7 @@ function ContentWarning() {
           authority.
         </p>
       </div>
-    </aside>
+    </div>
   )
 }
 
@@ -489,7 +489,7 @@ export function MatchPage() {
           <p className="result-count" role="status" aria-live="polite">
             {loading
               ? 'Matching…'
-              : `Showing ${total} matched trial${total === 1 ? '' : 's'} in ${response.took_ms} ms, at most ${MATCH_K} per group.`}
+              : `Showing ${total} matched trial${total === 1 ? '' : 's'} in ${response.took_ms} ms, at most ${MATCH_K} per group: ${response.likely_eligible.length} likely eligible, ${response.possibly_eligible.length} possibly eligible, ${response.likely_ineligible.length} likely ineligible.`}
           </p>
 
           <MatchGroup
