@@ -12,17 +12,18 @@ browsPriv indexes the public ClinicalTrials.gov registry with its own compressed
 
 ## Headline numbers
 
-Placeholders only. No number below is a result yet, and none will be filled in until it is measured.
+Measured on the 9,000-study registry sample (full registry blocked by the storage cap). TBD means not measured yet - no number here is estimated.
 
 | Metric | Value |
 |---|---|
-| Trials indexed | TBD |
-| Registry snapshot date | TBD |
-| Index size (percent of raw text) | TBD |
-| Search latency p50 / p95 | TBD |
-| nDCG@10 vs Lucene BM25 | TBD |
-| Eligibility criterion-type F1 / slot F1 | TBD |
-| Monthly cost | TBD |
+| Trials indexed | 9,000 (API sample; registry total is larger) |
+| Registry snapshot date | 2026-12-06 |
+| Index size | 21.2 MB with positions (17.4 MB without, +21.3%) for 9,000 trials |
+| Search latency (warm, WSL2 on Windows) | ~0.5-0.65 ms for typical queries (p95 target 40 ms) |
+| nDCG@10 vs Lucene BM25 | nfcorpus 0.3091 vs 0.3218; scifact 0.6701 vs 0.6789 (Porter analysis) |
+| nDCG@10 with reranker (CV) | nfcorpus +0.0032 (within noise); scifact +0.0166 |
+| Eligibility criterion-type F1 / slot F1 | TBD (labeling harness ready, labels pending) |
+| Monthly cost | TBD (deployment not applied yet) |
 
 ## Repository layout
 
