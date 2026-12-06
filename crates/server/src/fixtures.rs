@@ -182,6 +182,12 @@ pub(crate) fn state_from_docs(docs: &[Value]) -> (TempDir, Arc<AppState>) {
     )
     .expect("manifest");
 
-    let state = AppState::load(&index_dir, &store_dir, &rules_dir).expect("server state");
+    let state = AppState::load_with_ranking(
+        &index_dir,
+        &store_dir,
+        &rules_dir,
+        crate::ranking::RankingConfig::default(),
+    )
+    .expect("server state");
     (dir, Arc::new(state))
 }

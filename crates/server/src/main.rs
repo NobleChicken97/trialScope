@@ -6,7 +6,9 @@
 //! (`BROWS_PRIV_STORE_DIR`), `--rules DIR` (`BROWS_PRIV_RULES_DIR`) and
 //! `--addr HOST:PORT` (`BROWS_PRIV_ADDR`). Rate limits come from
 //! `BROWS_PRIV_RATE_LIMIT_RPS` / `BROWS_PRIV_RATE_LIMIT_BURST` (see
-//! [`browspriv_server::rate_limit`]).
+//! [`browspriv_server::rate_limit`]). BM25F field weights come from
+//! `ranking.json` in the index directory and `BROWS_PRIV_FIELD_WEIGHTS`
+//! (see [`browspriv_server::ranking`]).
 
 use std::env;
 use std::net::SocketAddr;
@@ -57,6 +59,7 @@ async fn run() -> Result<(), String> {
         state.index_version,
         state.snapshot_date
     );
+    println!("BM25F field weights: {}", state.ranking);
 
     let listener = tokio::net::TcpListener::bind(config.addr)
         .await

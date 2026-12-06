@@ -19,6 +19,7 @@
 pub mod logging;
 pub mod matching;
 pub mod metrics;
+pub mod ranking;
 pub mod rate_limit;
 pub mod routes;
 pub mod rules;

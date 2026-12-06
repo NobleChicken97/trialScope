@@ -196,3 +196,169 @@ validates the run pipeline before the tuning runs.
   measurements here are independent of that weighting.
 - The CV driver is a temp script; if the team wants reproducible tuning, it
   belongs in `scripts/` (owned elsewhere) with the run files.
+
+## Server BM25F field weighting
+
+Status: the trial-index search path now scores per field with the engine's
+BM25F formula (the follow-up noted above); `data/indexes/v2` was re-measured
+with equal vs default field weights.
+
+### What changed
+
+- `crates/server/src/ranking.rs` (new): `RankingConfig`, one weight per
+  `Field` id. Sources, later layers winning entry by entry: built-in default
+  (both title fields 2.0, eligibility text 1.5, everything else 1.0) ->
+  `ranking.json` in the index directory -> `BROWS_PRIV_FIELD_WEIGHTS`
+  (comma-separated `field=weight`). Names are canonical `Field::name` values
+  or the aliases `title` (both title fields), `eligibility` and `mesh`.
+  Unknown names, non-finite and negative weights are startup errors.
+- `crates/server/src/state.rs`: `AppState` keeps per-field token lengths per
+  document (`field_lengths`, 8 x u32 per doc, 288 KB for 9000 trials), per-field
+  averages over the documents that carry the field (`field_avgdl`, the same
+  definition as `InMemoryIndex::average_field_length`) and the resolved
+  `ranking`. `AppState::load` resolves the weights; `load_with_ranking` takes
+  them explicitly (the fixtures use it so tests ignore the environment).
+- `crates/server/src/search.rs`: the BM25F-lite merge (one tf per document,
+  one length norm) is replaced by per-field scoring: for every query term and
+  field,
+  `w_f * idf * tf_f * (k1 + 1) / (tf_f + k1 * (1 - b + b * |D_f| / avgdl_f))`,
+  summed over fields, with the IDF computed once per term over the unfiltered
+  union of documents (Lucene form, `k1 = 1.2`, `b = 0.75`). The explanation
+  now reports one entry per (term, field) as
+  `{term, field, idf, tf, contribution}`; a document's entries sum to its
+  score. Phrase entries carry the phrase count and the best matched field.
+  `rank_with_ranking` takes an explicit config; `rank`, `rank_with_pool`,
+  `search` and the match endpoint keep their signatures and use the startup
+  weights.
+- Why the server does not call `Bm25f` directly: `Bm25f` scores an
+  `InMemoryIndex` built by tokenizing field text, while the server reads
+  postings from immutable on-disk segments, so scoring through it would
+  retokenize the corpus on every query. The server implements the same
+  formula, and a test ranks a fixture with both paths, asserting equal
+  document order and scores within 1e-5.
+
+### Four-query comparison on the trial index
+
+Setup: `data/indexes/v2` (9000 trials), k = 10, 200 timed runs after 10
+warmup runs, release build, WSL2 Ubuntu. Configurations: **equal** (all
+weights 1, the old BM25F-lite weighting), **title2** (title 2, everything
+else 1) and **default** (title 2, eligibility text 1.5, everything else 1).
+
+Latency in ms (one clean run):
+
+| Query | equal p50 | equal p95 | title2 p50 | title2 p95 | default p50 | default p95 |
+| --- | --- | --- | --- | --- | --- | --- |
+| cancer | 2.264 | 4.289 | 2.284 | 4.396 | 2.364 | 4.484 |
+| diabetes | 1.117 | 2.107 | 1.342 | 2.728 | 1.343 | 2.890 |
+| breast cancer | 4.137 | 7.818 | 4.520 | 7.984 | 3.792 | 7.393 |
+| asthma | 0.299 | 0.623 | 0.294 | 0.531 | 0.314 | 0.559 |
+
+Noise note: four runs of the same binary gave, for example, p50 3.85 / 15.27
+/ 3.05 / 4.14 ms for "breast cancer"/equal (the 15 ms run hit external load,
+p95 27.0 ms). With no zero weights every configuration scores the same
+postings, so the per-config differences above are noise, not a weight cost;
+only the absolute range is meaningful.
+
+Top-10 overlap (common documents of 10):
+
+| Query | equal vs title2 | equal vs default |
+| --- | --- | --- |
+| cancer | 9 | 8 |
+| diabetes | 7 | 6 |
+| breast cancer | 9 | 9 |
+| asthma | 9 | 9 |
+
+Top-10 ranks per configuration (`equal / title2 / default`, `-` = outside
+the top 10). The rank tables were identical across runs:
+
+```
+"cancer"
+NCT03356808       1      1      1
+NCT06109805       2      3      4
+NCT00002644       3      2      2
+NCT00354497       4      8      9
+NCT07014553       5      5      3
+NCT04915274       6      7      5
+NCT01222481       7      9      8
+NCT02333279       8      4      7
+NCT04281511       9      -      -
+NCT04998760      10     10      -
+NCT02966509       -      6      6
+NCT02162823       -      -     10
+```
+
+```
+"diabetes"
+NCT02362607       1      1      1
+NCT01495975       2      2      3
+NCT01920256       3      5      4
+NCT04164030       4      4      2
+NCT05580536       5      3      5
+NCT06176495       6      -      -
+NCT07812623       7      -      -
+NCT03022721       8      6      7
+NCT03908021       9      8      8
+NCT05019508      10      -      -
+NCT03503942       -      7      6
+NCT03042936       -      9     10
+NCT01890954       -     10      -
+NCT04868851       -      -      9
+```
+
+```
+"breast cancer"
+NCT00002644       1      1      1
+NCT07014553       2      2      2
+NCT00072501       3      4      3
+NCT03400215       4      5      7
+NCT06011824       5      6      5
+NCT00937989       6     10      8
+NCT02574546       7      9     10
+NCT04261244       8      7      6
+NCT00610467       9      8      9
+NCT02831439      10      -      -
+NCT00584753       -      3      4
+```
+
+```
+"asthma"
+NCT07959120       1      1      1
+NCT01070095       2      3      3
+NCT03065920       3      2      2
+NCT00148408       4      4      4
+NCT06331897       5      6      6
+NCT00682669       6      5      5
+NCT04463836       7      7      7
+NCT01073410       8      8      8
+NCT00204672       9      9      9
+NCT01397760      10      -      -
+NCT03455959       -     10     10
+```
+
+Reading: doubling the title weight alone already reshuffles every query -
+cancer 8 of 10 documents change position (NCT04281511 leaves, NCT02966509
+enters), diabetes 10 (three leave, three enter), breast cancer 9
+(NCT02831439 leaves, NCT00584753 enters at 3) and asthma 6 (NCT01397760
+leaves, NCT03455959 enters). The default adds the eligibility weight and
+moves the ranking further: cancer drops 2 of the old top 10, diabetes 4.
+
+### Verification
+
+`cargo fmt --all --check` clean; `cargo clippy -p browspriv-server
+--all-targets -- -D warnings` clean; `cargo test -p browspriv-server`: 62
+tests pass, 0 failures. New tests cover weight parsing (valid, aliases,
+override order, unknown name, malformed and invalid values, JSON shape,
+file/env layering), per-field explanation sums equal to the score within
+1e-4, deterministic score/id ordering under weights, a title-weight flip on a
+crafted pair, zero-weight fields, and fixture ranking equality with the
+engine's `Bm25f`.
+
+Benchmark: `cargo run --release -p browspriv-server --bin weight_bench`.
+
+### Notes
+
+- `data/indexes/v2/ranking.json` is not committed (this change is scoped to
+  `crates/server/**`); the built-in default is the measured default. To pin
+  weights with the index, add e.g.
+  `{"field_weights": {"title": 2.0, "eligibility_text": 1.5}}`.
+- Phrase scoring is unchanged and still unweighted (`pf * sum(idf)`).

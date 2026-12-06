@@ -2,14 +2,16 @@
 //!
 //! Query terms come from the engine's query parser, then are re-normalized to
 //! the index analyzer (the checkpoint-5 builder lowercases and splits on
-//! non-alphanumerics). For every term the segment posting lists of all eight
-//! field namespaces are merged into one document-frequency table, and a
-//! BM25F-lite score is accumulated: one field set with weight `1.0` per field,
-//! the Lucene IDF form and `k1 = 1.2`, `b = 0.75`. Quoted phrases are matched
-//! exactly from the segment token positions (format v2) instead of being
-//! treated as an AND of their terms; see [`exact_phrase_matches`]. The top `k`
-//! documents keep the engine's deterministic tie-break: score descending, then
-//! document id ascending.
+//! non-alphanumerics). For every term the segment posting lists of the
+//! requested field namespaces are collected per field, and a BM25F score is
+//! accumulated with the engine's formula: each field saturates independently
+//! with its own length norm and is scaled by its configured weight (see
+//! [`crate::ranking`]), the IDF is shared across fields (a document counts
+//! once even when the term occurs in several), and `k1 = 1.2`, `b = 0.75`.
+//! Quoted phrases are matched exactly from the segment token positions
+//! (format v2) instead of being treated as an AND of their terms; see
+//! [`exact_phrase_matches`]. The top `k` documents keep the engine's
+//! deterministic tie-break: score descending, then document id ascending.
 
 // The public names repeat the module name (`search::SearchResult`), which is
 // the crate API, so the module-name prefix is intentional.
@@ -21,11 +23,12 @@ use std::fmt;
 use browspriv_engine::InMemoryIndex;
 use browspriv_engine::query::{Clause, Field as QueryField};
 use browspriv_indexer::SegmentError;
-use browspriv_indexer::fields::Field;
+use browspriv_indexer::fields::{FIELD_COUNT, Field};
 use browspriv_indexer::for_each_token;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::ranking::RankingConfig;
 use crate::snippet::{SNIPPET_MAX_CHARS, make_snippet};
 use crate::state::AppState;
 
@@ -59,19 +62,27 @@ const SNIPPET_ORDER: [Field; 8] = [
     Field::Description,
 ];
 
-/// One term's contribution to one document's score.
+/// One term's contribution to one document's score in one field.
 ///
-/// For a quoted phrase the entry reports the phrase as a unit: `term` is the
-/// phrase terms joined by spaces, `idf` is the sum of the terms' IDF, and
-/// `contribution` is the phrase score `pf * sum(idf(t))` (phrase frequency
-/// times summed IDF, the engine formula from CP7), not a per-term BM25 sum.
+/// A free-text term produces one entry per field it occurs in (fields with
+/// weight `0` produce none), so the entries for a document sum to its score
+/// contribution for that term. For a quoted phrase the entry reports the
+/// phrase as a unit: `term` is the phrase terms joined by spaces, `field` is
+/// the best field the phrase matched in, `tf` is the number of occurrences,
+/// `idf` is the sum of the terms' IDF, and `contribution` is the phrase score
+/// `pf * sum(idf(t))` (phrase frequency times summed IDF, the engine formula
+/// from CP7), not a per-term BM25 sum.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TermExplanation {
-    /// The normalized query term.
+    /// The normalized query term (phrase terms joined by spaces for a phrase).
     pub term: String,
+    /// Indexed field the contribution was scored in.
+    pub field: String,
     /// Inverse document frequency of the term over the whole index.
     pub idf: f32,
-    /// BM25 contribution of the term to this document's score.
+    /// Term frequency in `field` (phrase occurrences for a phrase entry).
+    pub tf: u32,
+    /// Weighted BM25F contribution of the term in this field.
     pub contribution: f32,
 }
 
@@ -97,7 +108,7 @@ pub struct SearchResult {
     pub conditions: Vec<String>,
     /// Best-window snippet with `<mark>` highlights.
     pub snippet: String,
-    /// BM25F-lite score.
+    /// BM25F score.
     pub score: f32,
     /// Per-term ranking explanation.
     pub explanation: Explanation,
@@ -264,7 +275,7 @@ pub fn search(state: &AppState, query: &str, k: usize) -> Result<Vec<SearchResul
         candidates,
         mut explanations,
         matched_fields,
-    } = rank_candidates(state, &parsed, k, None, POST_FILTER_POOL)?;
+    } = rank_candidates(state, &parsed, k, None, POST_FILTER_POOL, &state.ranking)?;
 
     let snippet_terms = snippet_terms(&parsed);
     let mut results = Vec::with_capacity(candidates.len());
@@ -326,8 +337,25 @@ pub fn rank_with_pool(
     attribute_filter: Option<(AttributeFilter, FilterMode)>,
     post_pool: usize,
 ) -> Result<Vec<(u32, f32)>, SearchError> {
+    rank_with_ranking(state, query, k, attribute_filter, post_pool, &state.ranking)
+}
+
+/// Like [`rank_with_pool`], scoring with explicit field weights instead of the
+/// ones resolved at startup.
+///
+/// # Errors
+///
+/// Returns [`SearchError`] when a segment posting list is malformed.
+pub fn rank_with_ranking(
+    state: &AppState,
+    query: &str,
+    k: usize,
+    attribute_filter: Option<(AttributeFilter, FilterMode)>,
+    post_pool: usize,
+    ranking: &RankingConfig,
+) -> Result<Vec<(u32, f32)>, SearchError> {
     let parsed = browspriv_engine::parse_query(query);
-    Ok(rank_candidates(state, &parsed, k, attribute_filter, post_pool)?.candidates)
+    Ok(rank_candidates(state, &parsed, k, attribute_filter, post_pool, ranking)?.candidates)
 }
 
 /// Expands `parsed` and ranks its clauses, optionally filtering attributes.
@@ -337,6 +365,7 @@ fn rank_candidates(
     k: usize,
     attribute_filter: Option<(AttributeFilter, FilterMode)>,
     post_pool: usize,
+    ranking: &RankingConfig,
 ) -> Result<Ranked, SearchError> {
     if k == 0 {
         return Ok(Ranked {
@@ -405,7 +434,7 @@ fn rank_candidates(
         matched_fields,
         required_sets,
         excluded,
-    } = score_specs(state, &specs, &phrases, pre_filter)?;
+    } = score_specs(state, &specs, &phrases, pre_filter, ranking)?;
 
     let mut candidates: Vec<(u32, f32)> = scores
         .into_iter()
@@ -442,7 +471,7 @@ fn rank_candidates(
 
 /// Accumulated scoring state over every query term.
 struct Scored {
-    /// BM25F-lite score per document.
+    /// BM25F score per document.
     scores: HashMap<u32, f32>,
     /// Per-term contributions per document, in query order.
     explanations: HashMap<u32, Vec<TermExplanation>>,
@@ -460,6 +489,7 @@ fn score_specs(
     specs: &[TermSpec],
     phrases: &[PhraseSpec],
     pre_filter: Option<AttributeFilter>,
+    ranking: &RankingConfig,
 ) -> Result<Scored, SearchError> {
     let mut scored = Scored {
         scores: HashMap::new(),
@@ -474,64 +504,53 @@ fn score_specs(
     let document_count = state.document_count() as f32;
 
     for spec in specs {
-        let mut frequencies: BTreeMap<u32, u32> = BTreeMap::new();
-        let mut field_hits: HashMap<u32, Field> = HashMap::new();
+        // Per-field postings of the term, indexed by field id.
+        let mut field_frequencies: [BTreeMap<u32, u32>; FIELD_COUNT] =
+            std::array::from_fn(|_| BTreeMap::new());
         for segment in &state.segments {
             for field in spec.fields {
                 let key = field.term_key(&spec.term);
                 for (doc_id, frequency) in segment.postings(&key)? {
-                    *frequencies.entry(doc_id).or_insert(0) += frequency;
-                    field_hits.entry(doc_id).or_insert(*field);
+                    *field_frequencies[usize::from(field.id())]
+                        .entry(doc_id)
+                        .or_insert(0) += frequency;
                 }
             }
         }
 
+        // A document containing the term in any field counts once for the
+        // IDF, whatever fields the term sits in.
+        let mut matched_docs: BTreeSet<u32> = BTreeSet::new();
+        for frequencies in &field_frequencies {
+            matched_docs.extend(frequencies.keys().copied());
+        }
+
         if spec.negated {
-            scored.excluded.extend(frequencies.keys().copied());
+            scored.excluded.extend(matched_docs);
             continue;
         }
         if spec.required {
-            scored
-                .required_sets
-                .push(frequencies.keys().copied().collect());
+            scored.required_sets.push(matched_docs.clone());
         }
-        if frequencies.is_empty() || !seen_terms.insert(spec.term.clone()) {
+        if matched_docs.is_empty() || !seen_terms.insert(spec.term.clone()) {
             continue;
         }
 
         // IDF comes from the unfiltered document frequency, so pre- and
         // post-filtering rank with the same scoring function; the attribute
         // filter only decides which documents get scored.
-        let idf = inverse_document_frequency(document_count, frequencies.len());
-        for (doc_id, frequency) in frequencies {
-            if pre_filter.is_some_and(|filter| !filter.matches(&state.attributes, doc_id)) {
+        let idf = inverse_document_frequency(document_count, matched_docs.len());
+        for field in spec.fields {
+            let frequency_map = &field_frequencies[usize::from(field.id())];
+            if frequency_map.is_empty() {
                 continue;
             }
-            let index = doc_index(doc_id);
-            let length = state.doc_lengths.get(index).copied().unwrap_or(0);
-            #[allow(clippy::cast_precision_loss)] // Token counts stay far below 2^24.
-            let term_frequency = frequency as f32;
-            #[allow(clippy::cast_precision_loss)] // Token counts stay far below 2^24.
-            let length_f32 = length as f32;
-            let length_norm = if state.avgdl > 0.0 {
-                1.0 - B + B * (length_f32 / state.avgdl)
-            } else {
-                1.0
-            };
-            let contribution =
-                idf * term_frequency * (K1 + 1.0) / (term_frequency + K1 * length_norm);
-
-            *scored.scores.entry(doc_id).or_insert(0.0) += contribution;
-            scored
-                .explanations
-                .entry(doc_id)
-                .or_default()
-                .push(TermExplanation {
-                    term: spec.term.clone(),
-                    idf,
-                    contribution,
-                });
-            if let Some(field) = field_hits.get(&doc_id) {
+            let weight = ranking.weight(*field);
+            let average_length = state.field_avgdl[usize::from(field.id())];
+            for (&doc_id, &frequency) in frequency_map {
+                if pre_filter.is_some_and(|filter| !filter.matches(&state.attributes, doc_id)) {
+                    continue;
+                }
                 scored
                     .matched_fields
                     .entry(doc_id)
@@ -541,6 +560,37 @@ fn score_specs(
                         }
                     })
                     .or_insert(*field);
+                if weight == 0.0 {
+                    continue;
+                }
+                let length = state
+                    .field_lengths
+                    .get(doc_index(doc_id))
+                    .map_or(0, |lengths| lengths[usize::from(field.id())]);
+                #[allow(clippy::cast_precision_loss)] // Token counts stay far below 2^24.
+                let term_frequency = frequency as f32;
+                #[allow(clippy::cast_precision_loss)] // Token counts stay far below 2^24.
+                let length_f32 = length as f32;
+                let length_norm = if average_length > 0.0 {
+                    1.0 - B + B * (length_f32 / average_length)
+                } else {
+                    1.0
+                };
+                let contribution = weight * idf * term_frequency * (K1 + 1.0)
+                    / (term_frequency + K1 * length_norm);
+
+                *scored.scores.entry(doc_id).or_insert(0.0) += contribution;
+                scored
+                    .explanations
+                    .entry(doc_id)
+                    .or_default()
+                    .push(TermExplanation {
+                        term: spec.term.clone(),
+                        field: field.name().to_owned(),
+                        idf,
+                        tf: frequency,
+                        contribution,
+                    });
             }
         }
     }
@@ -587,7 +637,9 @@ fn score_phrases(
                 .or_default()
                 .push(TermExplanation {
                     term: phrase.terms.join(" "),
+                    field: hit.field.name().to_owned(),
                     idf: idf_sum,
+                    tf: hit.count,
                     contribution,
                 });
             scored
@@ -881,10 +933,13 @@ fn filler_token(terms: &[String]) -> String {
 #[cfg(test)]
 #[allow(clippy::assert_is_empty)] // `is_empty` reads better than comparing lengths in tests.
 mod tests {
+    use browspriv_engine::{Bm25Params, Bm25f, InMemoryIndex};
+    use browspriv_indexer::fields::Field;
     use serde_json::json;
 
-    use super::{AttributeFilter, FilterMode, rank, search};
+    use super::{AttributeFilter, FilterMode, POST_FILTER_POOL, rank, rank_with_ranking, search};
     use crate::fixtures::{state_from_docs, test_state};
+    use crate::ranking::RankingConfig;
 
     #[test]
     fn ranking_is_deterministic_and_score_ordered() {
@@ -1076,5 +1131,185 @@ mod tests {
             rank(&state, "diabetes", 10, Some((filter, FilterMode::Post))).expect("rank");
         assert_eq!(unfiltered.len(), 1, "the completed diabetes trial matches");
         assert!(filtered.is_empty(), "but it is not recruiting");
+    }
+
+    #[test]
+    fn per_field_contributions_sum_to_the_score() {
+        let (_dir, state) = test_state();
+        for query in ["breast cancer", "breast", "cancer"] {
+            let results = search(&state, query, 10).expect("search");
+            assert!(!results.is_empty(), "no results for {query}");
+            for result in &results {
+                let sum: f32 = result
+                    .explanation
+                    .terms
+                    .iter()
+                    .map(|term| term.contribution)
+                    .sum();
+                assert!(
+                    (sum - result.score).abs() < 1e-4,
+                    "{query}: explanation {sum} vs score {}",
+                    result.score
+                );
+                for term in &result.explanation.terms {
+                    assert!(term.tf > 0, "{query}: zero term frequency");
+                    assert!(
+                        Field::ALL.iter().any(|field| field.name() == term.field),
+                        "{query}: unknown field {:?}",
+                        term.field
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn weighted_ranking_is_deterministic() {
+        let (_dir, state) = test_state();
+        let config = RankingConfig::default();
+        let first = rank_with_ranking(&state, "breast cancer", 10, None, POST_FILTER_POOL, &config)
+            .expect("rank");
+        let second =
+            rank_with_ranking(&state, "breast cancer", 10, None, POST_FILTER_POOL, &config)
+                .expect("rank");
+        assert_eq!(first, second);
+        for pair in first.windows(2) {
+            match pair[0].1.total_cmp(&pair[1].1) {
+                std::cmp::Ordering::Greater => {}
+                std::cmp::Ordering::Equal => {
+                    assert!(pair[0].0 < pair[1].0, "ties break by document id");
+                }
+                std::cmp::Ordering::Less => panic!("ranking is not score-ordered: {pair:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn higher_title_weight_changes_the_ranking() {
+        // Doc 0 carries the term once in the title, doc 1 twice in the
+        // summary. Equal weights favour doc 1 (tf 2 saturates above tf 1),
+        // title weight 2 flips the pair.
+        let docs = vec![
+            json!({"nct_id": "NCT00000001", "brief_title": "asthma"}),
+            json!({"nct_id": "NCT00000002", "summary": "asthma asthma"}),
+        ];
+        let (_dir, state) = state_from_docs(&docs);
+        let ids = |config: &RankingConfig| -> Vec<u32> {
+            rank_with_ranking(&state, "asthma", 10, None, POST_FILTER_POOL, config)
+                .expect("rank")
+                .into_iter()
+                .map(|(doc_id, _)| doc_id)
+                .collect()
+        };
+        assert_eq!(
+            ids(&RankingConfig::uniform()),
+            vec![1, 0],
+            "at equal weight the summary term frequency wins"
+        );
+        assert_eq!(
+            ids(&RankingConfig::parse("title=2").expect("weights")),
+            vec![0, 1],
+            "title weight 2 flips the pair"
+        );
+    }
+
+    #[test]
+    fn ranking_matches_the_engine_bm25f_reference() {
+        let docs = vec![
+            json!({
+                "nct_id": "NCT00000001",
+                "brief_title": "breast cancer screening",
+                "summary": "breast imaging study",
+            }),
+            json!({
+                "nct_id": "NCT00000002",
+                "brief_title": "diabetes metformin",
+                "summary": "breast cancer prevention",
+            }),
+            json!({
+                "nct_id": "NCT00000003",
+                "brief_title": "asthma care",
+                "summary": "asthma and breast cancer",
+            }),
+        ];
+        let (_dir, state) = state_from_docs(&docs);
+        let config = RankingConfig::default();
+        let got = rank_with_ranking(&state, "breast cancer", 10, None, POST_FILTER_POOL, &config)
+            .expect("rank");
+
+        // Brute force: the engine's Bm25f over the same field texts.
+        let mut index = InMemoryIndex::new();
+        for (doc_id, doc) in docs.iter().enumerate() {
+            let texts: Vec<(u8, String)> = Field::ALL
+                .iter()
+                .filter_map(|field| field.extract(doc).map(|text| (field.id(), text)))
+                .collect();
+            let fields: Vec<(u8, &str)> = texts
+                .iter()
+                .map(|(field, text)| (*field, text.as_str()))
+                .collect();
+            index.add_document_fields(u32::try_from(doc_id).expect("document id"), &fields);
+        }
+        let weights: Vec<f32> = Field::ALL
+            .iter()
+            .map(|field| config.weight(*field))
+            .collect();
+        let reference = Bm25f::new(&index, Bm25Params::default(), weights)
+            .search(&["breast".to_owned(), "cancer".to_owned()], 10);
+
+        let got_ids: Vec<u32> = got.iter().map(|(doc_id, _)| *doc_id).collect();
+        let reference_ids: Vec<u32> = reference.iter().map(|doc| doc.doc_id).collect();
+        assert_eq!(got_ids, reference_ids, "ranking order");
+        for ((_, score), expected) in got.iter().zip(&reference) {
+            assert!(
+                (score - expected.score).abs() < 1e-5,
+                "score {score} vs reference {}",
+                expected.score
+            );
+        }
+    }
+
+    #[test]
+    fn zero_weight_field_scores_nothing() {
+        let (_dir, state) = test_state();
+        let weighted = rank_with_ranking(
+            &state,
+            "breast",
+            10,
+            None,
+            POST_FILTER_POOL,
+            &RankingConfig::default(),
+        )
+        .expect("rank");
+        let config = RankingConfig::parse("summary=0").expect("weights");
+        let summary_off =
+            rank_with_ranking(&state, "breast", 10, None, POST_FILTER_POOL, &config).expect("rank");
+        let scores = |ranking: &[(u32, f32)]| -> Vec<f32> {
+            ranking.iter().map(|(_, score)| *score).collect()
+        };
+        assert_ne!(
+            scores(&weighted),
+            scores(&summary_off),
+            "disabling a field must change the score"
+        );
+
+        let explained = super::rank_candidates(
+            &state,
+            &browspriv_engine::parse_query("breast"),
+            10,
+            None,
+            POST_FILTER_POOL,
+            &config,
+        )
+        .expect("rank");
+        let entries: Vec<&super::TermExplanation> =
+            explained.explanations.values().flatten().collect();
+        assert!(!entries.is_empty());
+        assert!(
+            entries
+                .iter()
+                .all(|entry| entry.field != Field::Summary.name()),
+            "summary entries must be gone"
+        );
     }
 }

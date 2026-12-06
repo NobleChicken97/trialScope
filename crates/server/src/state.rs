@@ -19,11 +19,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use browspriv_eligibility::RuleSet;
 use browspriv_indexer::SegmentError;
 use browspriv_indexer::attributes::{Attributes, AttributesError};
-use browspriv_indexer::fields::{Field, for_each_token};
+use browspriv_indexer::fields::{FIELD_COUNT, Field, for_each_token};
 use browspriv_indexer::segment_reader::SegmentReader;
 use serde_json::Value;
 
 use crate::metrics::Metrics;
+use crate::ranking::{RankingConfig, RankingError};
 use crate::rules::{self, RulesError};
 use crate::search::SearchResult;
 
@@ -117,6 +118,14 @@ pub struct AppState {
     pub doc_lengths: Vec<u32>,
     /// Average document length in tokens.
     pub avgdl: f32,
+    /// Token length per document and field, indexed by document id then
+    /// field id.
+    pub field_lengths: Vec<[u32; FIELD_COUNT]>,
+    /// Average token length per field over the documents carrying it.
+    pub field_avgdl: [f32; FIELD_COUNT],
+    /// BM25F field weights, resolved from the defaults, `ranking.json` and
+    /// `BROWS_PRIV_FIELD_WEIGHTS` at startup.
+    pub ranking: RankingConfig,
     /// Attribute columns (filter and ranking inputs).
     pub attributes: Attributes,
     /// Index version from the manifest.
@@ -160,6 +169,8 @@ pub enum StateError {
     Attributes(AttributesError),
     /// The parsed eligibility rules could not be loaded.
     Rules(RulesError),
+    /// The BM25F field weights are invalid.
+    Ranking(RankingError),
     /// The manifest is missing a value or disagrees with the data on disk.
     Manifest(String),
 }
@@ -172,6 +183,7 @@ impl fmt::Display for StateError {
             Self::Segment(error) => write!(formatter, "segment error: {error}"),
             Self::Attributes(error) => write!(formatter, "attributes error: {error}"),
             Self::Rules(error) => write!(formatter, "rules error: {error}"),
+            Self::Ranking(error) => write!(formatter, "ranking error: {error}"),
             Self::Manifest(message) => write!(formatter, "manifest error: {message}"),
         }
     }
@@ -185,6 +197,7 @@ impl std::error::Error for StateError {
             Self::Segment(error) => Some(error),
             Self::Attributes(error) => Some(error),
             Self::Rules(error) => Some(error),
+            Self::Ranking(error) => Some(error),
             Self::Manifest(_) => None,
         }
     }
@@ -220,6 +233,12 @@ impl From<RulesError> for StateError {
     }
 }
 
+impl From<RankingError> for StateError {
+    fn from(error: RankingError) -> Self {
+        Self::Ranking(error)
+    }
+}
+
 impl AppState {
     /// Opens the index at `index_dir`, streams the document store at
     /// `store_dir` into memory and loads the parsed eligibility rules from
@@ -233,6 +252,24 @@ impl AppState {
         index_dir: impl AsRef<Path>,
         store_dir: impl AsRef<Path>,
         rules_dir: impl AsRef<Path>,
+    ) -> Result<Self, StateError> {
+        let index_dir = index_dir.as_ref().to_path_buf();
+        let ranking = RankingConfig::load(&index_dir)?;
+        Self::load_with_ranking(index_dir, store_dir, rules_dir, ranking)
+    }
+
+    /// Like [`AppState::load`], with field weights supplied by the caller
+    /// instead of resolved from `ranking.json` and the environment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError`] when the manifest, a segment, the attributes,
+    /// the document store or the rules file is missing or inconsistent.
+    pub fn load_with_ranking(
+        index_dir: impl AsRef<Path>,
+        store_dir: impl AsRef<Path>,
+        rules_dir: impl AsRef<Path>,
+        ranking: RankingConfig,
     ) -> Result<Self, StateError> {
         let index_dir = index_dir.as_ref().to_path_buf();
         let store_dir = store_dir.as_ref();
@@ -259,6 +296,9 @@ impl AppState {
             docs,
             raw_docs,
             doc_lengths,
+            field_lengths,
+            field_totals,
+            field_doc_counts,
             snapshot_date,
         } = load_documents(store_dir)?;
         let doc_count = u32::try_from(docs.len())
@@ -297,6 +337,18 @@ impl AppState {
             total_length as f32 / docs.len() as f32
         };
 
+        // Average over the documents that carry the field, matching the
+        // engine's `InMemoryIndex::average_field_length`.
+        #[allow(clippy::cast_precision_loss)] // Field token counts stay exact in f32.
+        let field_avgdl: [f32; FIELD_COUNT] = std::array::from_fn(|field| {
+            let count = field_doc_counts[field];
+            if count == 0 {
+                0.0
+            } else {
+                field_totals[field] as f32 / count as f32
+            }
+        });
+
         let term_count = manifest
             .get("term_count")
             .and_then(|value| value.parse::<usize>().ok())
@@ -316,6 +368,9 @@ impl AppState {
             doc_ids,
             doc_lengths,
             avgdl,
+            field_lengths,
+            field_avgdl,
+            ranking,
             attributes,
             index_version,
             snapshot_date,
@@ -379,6 +434,12 @@ struct DocumentStore {
     raw_docs: Vec<String>,
     /// Token length per document, summed over every indexed field.
     doc_lengths: Vec<u32>,
+    /// Token length per document and field.
+    field_lengths: Vec<[u32; FIELD_COUNT]>,
+    /// Total tokens per field over the documents carrying it.
+    field_totals: [u64; FIELD_COUNT],
+    /// Number of documents carrying each field.
+    field_doc_counts: [u32; FIELD_COUNT],
     /// Snapshot date of the first record.
     snapshot_date: String,
 }
@@ -391,6 +452,9 @@ fn load_documents(store_dir: &Path) -> Result<DocumentStore, StateError> {
     let mut docs = Vec::new();
     let mut raw_docs = Vec::new();
     let mut doc_lengths = Vec::new();
+    let mut field_lengths = Vec::new();
+    let mut field_totals = [0_u64; FIELD_COUNT];
+    let mut field_doc_counts = [0_u32; FIELD_COUNT];
     let mut snapshot_date = String::new();
 
     for line in reader.lines() {
@@ -401,9 +465,18 @@ fn load_documents(store_dir: &Path) -> Result<DocumentStore, StateError> {
         let value: Value = serde_json::from_str(&line)?;
 
         let mut length = 0_u32;
+        let mut lengths = [0_u32; FIELD_COUNT];
         for field in Field::ALL {
+            let mut field_length = 0_u32;
             if let Some(text) = field.extract(&value) {
-                for_each_token(&text, |_| length = length.saturating_add(1));
+                for_each_token(&text, |_| field_length = field_length.saturating_add(1));
+            }
+            let slot = usize::from(field.id());
+            lengths[slot] = field_length;
+            length = length.saturating_add(field_length);
+            if field_length > 0 {
+                field_totals[slot] = field_totals[slot].saturating_add(u64::from(field_length));
+                field_doc_counts[slot] = field_doc_counts[slot].saturating_add(1);
             }
         }
 
@@ -436,12 +509,16 @@ fn load_documents(store_dir: &Path) -> Result<DocumentStore, StateError> {
         });
         raw_docs.push(line);
         doc_lengths.push(length);
+        field_lengths.push(lengths);
     }
 
     Ok(DocumentStore {
         docs,
         raw_docs,
         doc_lengths,
+        field_lengths,
+        field_totals,
+        field_doc_counts,
         snapshot_date,
     })
 }
