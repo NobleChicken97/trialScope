@@ -8,3 +8,4 @@ crash.*.log
 terraform.tfvars
 
 # .terraform.lock.hcl is intentionally committed: it pins provider versions.
+tfplann

@@ -1,0 +1,50 @@
+#!/bin/bash
+# First-boot bootstrap for the browsPriv API instance (staging).
+# Rendered by Terraform: ${artifacts_bucket} is the index-artifact bucket.
+# It installs the SSM agent (so the box is managed without SSH), creates the
+# service unit, and leaves it enabled. Artifacts are synced from S3 with an
+# SSM command after the stack is applied; the service starts then.
+set -euxo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+apt-get update -y
+apt-get install -y curl unzip
+if ! command -v aws >/dev/null 2>&1; then
+  snap install aws-cli --classic
+fi
+
+# Session Manager access without a key pair or port 22.
+snap install amazon-ssm-agent --classic || true
+systemctl enable --now snap.amazon-ssm-agent.amazon-ssm-agent.service || true
+
+install -d -m 0755 /srv/browspriv/bin /srv/browspriv/data /srv/browspriv/logs
+
+cat > /etc/systemd/system/browspriv.service <<'UNIT'
+[Unit]
+Description=browsPriv API server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStartPre=/bin/sh -c 'test -x /srv/browspriv/bin/browspriv-server'
+ExecStart=/srv/browspriv/bin/browspriv-server --index /srv/browspriv/data/indexes/v2 --store /srv/browspriv/data/parsed/v1 --rules /srv/browspriv/data/eligibility/v1 --addr 0.0.0.0:8080
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable browspriv.service
+
+# Convenience for the operator (SSM session):
+cat > /usr/local/bin/browspriv-sync <<SYNC
+#!/bin/bash
+set -euo pipefail
+aws s3 sync s3://${artifacts_bucket}/artifacts /srv/browspriv/data
+aws s3 cp s3://${artifacts_bucket}/bin/browspriv-server /srv/browspriv/bin/browspriv-server
+chmod +x /srv/browspriv/bin/browspriv-server
+systemctl restart browspriv.service
+SYNC
+chmod +x /usr/local/bin/browspriv-sync

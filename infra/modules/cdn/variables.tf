@@ -25,3 +25,9 @@ variable "price_class" {
   type        = string
   default     = "PriceClass_100"
 }
+
+variable "api_origin_domain" {
+  description = "Public DNS of the API instance. When non-empty, /api/* is routed to it over HTTP:8080 (CloudFront terminates TLS, so the browser stays same-origin and no CORS is needed)."
+  type        = string
+  default     = ""
+}

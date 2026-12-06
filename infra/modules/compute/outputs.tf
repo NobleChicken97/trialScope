@@ -8,6 +8,11 @@ output "public_ip" {
   value       = aws_instance.server.public_ip
 }
 
+output "public_dns" {
+  description = "Public DNS name of the API instance (CloudFront API origin)."
+  value       = aws_instance.server.public_dns
+}
+
 output "private_ip" {
   description = "Private IPv4 of the API instance."
   value       = aws_instance.server.private_ip

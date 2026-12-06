@@ -60,6 +60,9 @@ module "compute" {
   api_ingress_cidrs    = var.api_ingress_cidrs
   artifacts_bucket_arn = module.storage.artifacts_bucket_arn
   log_group_arn        = module.monitoring.log_group_arn
+  user_data = templatefile("${path.module}/user_data.sh.tftpl", {
+    artifacts_bucket = module.storage.artifacts_bucket_id
+  })
 }
 
 module "cdn" {
@@ -69,4 +72,5 @@ module "cdn" {
   s3_bucket_id                  = module.storage.site_bucket_id
   s3_bucket_arn                 = module.storage.site_bucket_arn
   s3_bucket_regional_domain_name = module.storage.site_bucket_regional_domain_name
+  api_origin_domain             = module.compute.public_dns
 }
