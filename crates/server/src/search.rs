@@ -177,6 +177,75 @@ enum MetaFilter {
     },
 }
 
+/// A structured filter over the index attribute columns.
+///
+/// The trial index stores age window, sex, status, phase, start date and
+/// enrollment as columnar attributes per document; this filter keeps the
+/// documents that match every set criterion.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AttributeFilter {
+    /// Allowed recruitment status codes as a bitmask (`1 << code`); `None`
+    /// accepts every status.
+    pub status_mask: Option<u16>,
+    /// Required phase bits, any of which must be set; `None` accepts every
+    /// phase.
+    pub phase_mask: Option<u16>,
+    /// Patient age in days; a trial matches when its age window contains it
+    /// (a missing bound is open).
+    pub age_days: Option<u32>,
+}
+
+impl AttributeFilter {
+    /// Whether `doc_id` satisfies every set criterion.
+    #[must_use]
+    pub fn matches(&self, attributes: &browspriv_indexer::Attributes, doc_id: u32) -> bool {
+        let Some(row) = attributes.row(doc_id) else {
+            return false;
+        };
+        if let Some(mask) = self.status_mask
+            && mask & (1u16 << row.status) == 0
+        {
+            return false;
+        }
+        if let Some(mask) = self.phase_mask
+            && row.phase & mask == 0
+        {
+            return false;
+        }
+        if let Some(age) = self.age_days
+            && (row.age_min_days.is_some_and(|minimum| age < minimum)
+                || row.age_max_days.is_some_and(|maximum| age > maximum))
+        {
+            return false;
+        }
+        true
+    }
+}
+
+/// Where the attribute filter is applied during retrieval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterMode {
+    /// Apply the filter after posting collection and before scoring, so
+    /// filtered documents are never scored or sorted.
+    Pre,
+    /// Score the whole collection, take the top [`POST_FILTER_POOL`], then
+    /// filter.
+    Post,
+}
+
+/// Number of documents the post-filter mode retrieves before filtering.
+pub const POST_FILTER_POOL: usize = 1000;
+
+/// Ranking output before result payloads are built.
+struct Ranked {
+    /// Candidate documents, best first.
+    candidates: Vec<(u32, f32)>,
+    /// Per-term contributions per document, in query order.
+    explanations: HashMap<u32, Vec<TermExplanation>>,
+    /// Best (highest-priority) matched field per document.
+    matched_fields: HashMap<u32, Field>,
+}
+
 /// Runs `query` against the on-disk index and returns at most `k` results.
 ///
 /// Free-text terms are scored BM25-style; quoted phrases are matched exactly
@@ -190,10 +259,92 @@ enum MetaFilter {
 ///
 /// Returns [`SearchError`] when a segment posting list is malformed.
 pub fn search(state: &AppState, query: &str, k: usize) -> Result<Vec<SearchResult>, SearchError> {
-    if k == 0 {
-        return Ok(Vec::new());
-    }
     let parsed = browspriv_engine::parse_query(query);
+    let Ranked {
+        candidates,
+        mut explanations,
+        matched_fields,
+    } = rank_candidates(state, &parsed, k, None, POST_FILTER_POOL)?;
+
+    let snippet_terms = snippet_terms(&parsed);
+    let mut results = Vec::with_capacity(candidates.len());
+    for (doc_id, score) in candidates {
+        let index = doc_index(doc_id);
+        let meta = &state.docs[index];
+        let explanation = Explanation {
+            terms: explanations.remove(&doc_id).unwrap_or_default(),
+        };
+        let field = matched_fields
+            .get(&doc_id)
+            .copied()
+            .unwrap_or(Field::Summary);
+        results.push(SearchResult {
+            nct_id: meta.nct_id.clone(),
+            title: meta.brief_title.clone().unwrap_or_default(),
+            status: meta.status.clone(),
+            phase: meta.phase.clone(),
+            conditions: meta.conditions.clone(),
+            snippet: build_snippet(state, doc_id, field, &snippet_terms),
+            score,
+            explanation,
+        });
+    }
+    Ok(results)
+}
+
+/// Ranks `query` and returns `(doc_id, score)` pairs, applying an attribute
+/// filter in [`FilterMode::Pre`] or [`FilterMode::Post`] mode when given.
+///
+/// This is the measurement entry point for filter integration: it shares the
+/// scoring path with [`search`] but skips the result payloads (snippets,
+/// metadata, explanations).
+///
+/// # Errors
+///
+/// Returns [`SearchError`] when a segment posting list is malformed.
+pub fn rank(
+    state: &AppState,
+    query: &str,
+    k: usize,
+    attribute_filter: Option<(AttributeFilter, FilterMode)>,
+) -> Result<Vec<(u32, f32)>, SearchError> {
+    rank_with_pool(state, query, k, attribute_filter, POST_FILTER_POOL)
+}
+
+/// Like [`rank`], with an explicit post-filter pool size.
+///
+/// [`FilterMode::Post`] retrieves the best `post_pool` documents before
+/// filtering, so a smaller pool trades recall for a smaller sort.
+///
+/// # Errors
+///
+/// Returns [`SearchError`] when a segment posting list is malformed.
+pub fn rank_with_pool(
+    state: &AppState,
+    query: &str,
+    k: usize,
+    attribute_filter: Option<(AttributeFilter, FilterMode)>,
+    post_pool: usize,
+) -> Result<Vec<(u32, f32)>, SearchError> {
+    let parsed = browspriv_engine::parse_query(query);
+    Ok(rank_candidates(state, &parsed, k, attribute_filter, post_pool)?.candidates)
+}
+
+/// Expands `parsed` and ranks its clauses, optionally filtering attributes.
+fn rank_candidates(
+    state: &AppState,
+    parsed: &browspriv_engine::Query,
+    k: usize,
+    attribute_filter: Option<(AttributeFilter, FilterMode)>,
+    post_pool: usize,
+) -> Result<Ranked, SearchError> {
+    if k == 0 {
+        return Ok(Ranked {
+            candidates: Vec::new(),
+            explanations: HashMap::new(),
+            matched_fields: HashMap::new(),
+        });
+    }
     let mut specs: Vec<TermSpec> = Vec::new();
     let mut phrases: Vec<PhraseSpec> = Vec::new();
     let mut filters: Vec<MetaFilter> = Vec::new();
@@ -244,13 +395,17 @@ pub fn search(state: &AppState, query: &str, k: usize) -> Result<Vec<SearchResul
         }
     }
 
+    let pre_filter = match attribute_filter {
+        Some((filter, FilterMode::Pre)) => Some(filter),
+        _ => None,
+    };
     let Scored {
         scores,
-        mut explanations,
+        explanations,
         matched_fields,
         required_sets,
         excluded,
-    } = score_specs(state, &specs, &phrases)?;
+    } = score_specs(state, &specs, &phrases, pre_filter)?;
 
     let mut candidates: Vec<(u32, f32)> = scores
         .into_iter()
@@ -268,32 +423,21 @@ pub fn search(state: &AppState, query: &str, k: usize) -> Result<Vec<SearchResul
             .total_cmp(left_score)
             .then_with(|| left_id.cmp(right_id))
     });
-    candidates.truncate(k);
 
-    let snippet_terms = snippet_terms(&parsed);
-    let mut results = Vec::with_capacity(candidates.len());
-    for (doc_id, score) in candidates {
-        let index = doc_index(doc_id);
-        let meta = &state.docs[index];
-        let explanation = Explanation {
-            terms: explanations.remove(&doc_id).unwrap_or_default(),
-        };
-        let field = matched_fields
-            .get(&doc_id)
-            .copied()
-            .unwrap_or(Field::Summary);
-        results.push(SearchResult {
-            nct_id: meta.nct_id.clone(),
-            title: meta.brief_title.clone().unwrap_or_default(),
-            status: meta.status.clone(),
-            phase: meta.phase.clone(),
-            conditions: meta.conditions.clone(),
-            snippet: build_snippet(state, doc_id, field, &snippet_terms),
-            score,
-            explanation,
-        });
+    match attribute_filter {
+        Some((filter, FilterMode::Post)) => {
+            candidates.truncate(post_pool.max(k));
+            candidates.retain(|(doc_id, _)| filter.matches(&state.attributes, *doc_id));
+            candidates.truncate(k);
+        }
+        _ => candidates.truncate(k),
     }
-    Ok(results)
+
+    Ok(Ranked {
+        candidates,
+        explanations,
+        matched_fields,
+    })
 }
 
 /// Accumulated scoring state over every query term.
@@ -315,6 +459,7 @@ fn score_specs(
     state: &AppState,
     specs: &[TermSpec],
     phrases: &[PhraseSpec],
+    pre_filter: Option<AttributeFilter>,
 ) -> Result<Scored, SearchError> {
     let mut scored = Scored {
         scores: HashMap::new(),
@@ -354,8 +499,14 @@ fn score_specs(
             continue;
         }
 
+        // IDF comes from the unfiltered document frequency, so pre- and
+        // post-filtering rank with the same scoring function; the attribute
+        // filter only decides which documents get scored.
         let idf = inverse_document_frequency(document_count, frequencies.len());
         for (doc_id, frequency) in frequencies {
+            if pre_filter.is_some_and(|filter| !filter.matches(&state.attributes, doc_id)) {
+                continue;
+            }
             let index = doc_index(doc_id);
             let length = state.doc_lengths.get(index).copied().unwrap_or(0);
             #[allow(clippy::cast_precision_loss)] // Token counts stay far below 2^24.
@@ -394,7 +545,7 @@ fn score_specs(
         }
     }
 
-    score_phrases(state, phrases, document_count, &mut scored)?;
+    score_phrases(state, phrases, document_count, &mut scored, pre_filter)?;
     Ok(scored)
 }
 
@@ -404,6 +555,7 @@ fn score_phrases(
     phrases: &[PhraseSpec],
     document_count: f32,
     scored: &mut Scored,
+    pre_filter: Option<AttributeFilter>,
 ) -> Result<(), SearchError> {
     for phrase in phrases {
         let hits = exact_phrase_matches(state, &phrase.terms)?;
@@ -423,6 +575,9 @@ fn score_phrases(
         }
 
         for (doc_id, hit) in hits {
+            if pre_filter.is_some_and(|filter| !filter.matches(&state.attributes, doc_id)) {
+                continue;
+            }
             #[allow(clippy::cast_precision_loss)] // Phrase counts stay far below 2^24.
             let contribution = hit.count as f32 * idf_sum;
             *scored.scores.entry(doc_id).or_insert(0.0) += contribution;
@@ -728,7 +883,7 @@ fn filler_token(terms: &[String]) -> String {
 mod tests {
     use serde_json::json;
 
-    use super::search;
+    use super::{AttributeFilter, FilterMode, rank, search};
     use crate::fixtures::{state_from_docs, test_state};
 
     #[test]
@@ -851,5 +1006,75 @@ mod tests {
     fn zero_k_returns_nothing() {
         let (_dir, state) = test_state();
         assert!(search(&state, "breast", 0).expect("search").is_empty());
+    }
+
+    #[test]
+    fn attribute_filter_checks_status_phase_and_age() {
+        use browspriv_indexer::attributes::{PHASE_2, STATUS_RECRUITING};
+
+        let (_dir, state) = test_state();
+        let recruiting = AttributeFilter {
+            status_mask: Some(1 << STATUS_RECRUITING),
+            ..AttributeFilter::default()
+        };
+        assert!(recruiting.matches(&state.attributes, 0));
+        assert!(!recruiting.matches(&state.attributes, 1));
+        assert!(recruiting.matches(&state.attributes, 2));
+        assert!(!recruiting.matches(&state.attributes, 99), "out of range");
+
+        let phase2 = AttributeFilter {
+            phase_mask: Some(PHASE_2),
+            ..AttributeFilter::default()
+        };
+        assert!(phase2.matches(&state.attributes, 0));
+        assert!(!phase2.matches(&state.attributes, 1));
+
+        let docs = vec![
+            json!({"nct_id": "NCT00000001", "brief_title": "young", "min_age": 18 * 365}),
+            json!({"nct_id": "NCT00000002", "brief_title": "old", "min_age": 65 * 365, "max_age": 80 * 365}),
+        ];
+        let (_dir, state) = state_from_docs(&docs);
+        let age_40 = AttributeFilter {
+            age_days: Some(40 * 365),
+            ..AttributeFilter::default()
+        };
+        assert!(age_40.matches(&state.attributes, 0));
+        assert!(!age_40.matches(&state.attributes, 1));
+        let age_70 = AttributeFilter {
+            age_days: Some(70 * 365),
+            ..AttributeFilter::default()
+        };
+        assert!(age_70.matches(&state.attributes, 0), "missing max is open");
+        assert!(age_70.matches(&state.attributes, 1));
+        let age_10 = AttributeFilter {
+            age_days: Some(10 * 365),
+            ..AttributeFilter::default()
+        };
+        assert!(!age_10.matches(&state.attributes, 0));
+    }
+
+    #[test]
+    fn pre_and_post_attribute_filters_agree_on_a_small_corpus() {
+        use browspriv_indexer::attributes::STATUS_RECRUITING;
+
+        let (_dir, state) = test_state();
+        let filter = AttributeFilter {
+            status_mask: Some(1 << STATUS_RECRUITING),
+            phase_mask: None,
+            age_days: None,
+        };
+        for query in ["breast cancer", "diabetes", "breast"] {
+            let pre = rank(&state, query, 10, Some((filter, FilterMode::Pre))).expect("rank");
+            let post = rank(&state, query, 10, Some((filter, FilterMode::Post))).expect("rank");
+            assert_eq!(pre, post, "query {query}");
+            for (doc_id, _) in &pre {
+                assert!(filter.matches(&state.attributes, *doc_id));
+            }
+        }
+        let unfiltered = rank(&state, "diabetes", 10, None).expect("rank");
+        let filtered =
+            rank(&state, "diabetes", 10, Some((filter, FilterMode::Post))).expect("rank");
+        assert_eq!(unfiltered.len(), 1, "the completed diabetes trial matches");
+        assert!(filtered.is_empty(), "but it is not recruiting");
     }
 }

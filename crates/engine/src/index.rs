@@ -12,7 +12,8 @@
 //! [`InMemoryIndex::phrase_matches`] uses to verify that phrase terms are
 //! consecutive (`pos + 1`, `pos + 2`, ...).
 
-use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::tokenize;
 
@@ -41,6 +42,17 @@ pub struct InMemoryIndex {
     doc_lengths: BTreeMap<u32, u32>,
     /// Total number of indexed term occurrences.
     term_count: u64,
+    /// Per-field term postings for BM25F, keyed by `(field id, term)`.
+    ///
+    /// Only documents added with [`InMemoryIndex::add_document_fields`]
+    /// populate this map; single-field documents leave it empty.
+    field_postings: BTreeMap<(u8, String), Vec<Posting>>,
+    /// Per-field token length of each document, keyed by `(field id, doc ID)`.
+    field_lengths: BTreeMap<(u8, u32), u32>,
+    /// Total number of tokens per field.
+    field_term_counts: BTreeMap<u8, u64>,
+    /// Number of documents carrying each field.
+    field_doc_counts: BTreeMap<u8, u32>,
 }
 
 impl InMemoryIndex {
@@ -101,6 +113,137 @@ impl InMemoryIndex {
     #[must_use]
     pub fn postings(&self, term: &str) -> &[Posting] {
         self.postings.get(term).map_or(&[], Vec::as_slice)
+    }
+
+    /// Tokenizes each `(field id, text)` pair of document `doc_id` and adds it
+    /// as a field-aware document, for BM25F scoring.
+    ///
+    /// The combined term statistics ([`postings`](Self::postings),
+    /// [`doc_length`](Self::doc_length),
+    /// [`average_document_length`](Self::average_document_length)) are also
+    /// updated, as if the field texts were concatenated in the given order, so
+    /// plain BM25 keeps working over the same index. Field-local postings keep
+    /// field-local token positions; the combined postings keep positions in
+    /// the concatenation.
+    ///
+    /// Field ids must be unique within one call and every field must be
+    /// provided at most once per document.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `doc_id` is already present or a field id repeats.
+    pub fn add_document_fields(&mut self, doc_id: u32, fields: &[(u8, &str)]) {
+        assert!(
+            !self.doc_lengths.contains_key(&doc_id),
+            "document ID {doc_id} was added twice"
+        );
+        let mut seen_fields: BTreeSet<u8> = BTreeSet::new();
+        for &(field, _) in fields {
+            assert!(
+                seen_fields.insert(field),
+                "field {field} was added twice for document {doc_id}"
+            );
+        }
+
+        let mut combined: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+        let mut total_length = 0u32;
+        for &(field, text) in fields {
+            let mut occurrences: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+            let mut length = 0u32;
+            for token in tokenize(text) {
+                occurrences
+                    .entry(token.term.into_owned())
+                    .or_default()
+                    .push(length);
+                length += 1;
+            }
+
+            match self.field_lengths.entry((field, doc_id)) {
+                Entry::Vacant(entry) => {
+                    entry.insert(length);
+                    *self.field_doc_counts.entry(field).or_insert(0) += 1;
+                }
+                Entry::Occupied(mut entry) => *entry.get_mut() += length,
+            }
+            *self.field_term_counts.entry(field).or_insert(0) += u64::from(length);
+
+            for (term, positions) in occurrences {
+                let tf = u32::try_from(positions.len()).expect("token count fits u32");
+                let list = self
+                    .field_postings
+                    .entry((field, term.clone()))
+                    .or_default();
+                let index = list.partition_point(|posting| posting.doc_id < doc_id);
+                list.insert(
+                    index,
+                    Posting {
+                        doc_id,
+                        tf,
+                        positions: positions.clone(),
+                    },
+                );
+                let combined_positions = combined.entry(term).or_default();
+                combined_positions.extend(
+                    positions
+                        .into_iter()
+                        .map(|position| total_length + position),
+                );
+            }
+            total_length += length;
+        }
+
+        self.doc_lengths.insert(doc_id, total_length);
+        self.term_count += u64::from(total_length);
+        for (term, positions) in combined {
+            let tf = u32::try_from(positions.len()).expect("token count fits u32");
+            let list = self.postings.entry(term).or_default();
+            let index = list.partition_point(|posting| posting.doc_id < doc_id);
+            list.insert(
+                index,
+                Posting {
+                    doc_id,
+                    tf,
+                    positions,
+                },
+            );
+        }
+    }
+
+    /// Posting list of `term` inside `field`, sorted by document ID.
+    ///
+    /// Empty when the field or term is unknown or the index was built from
+    /// single-field documents only.
+    #[must_use]
+    pub fn field_postings(&self, field: u8, term: &str) -> &[Posting] {
+        self.field_postings
+            .get(&(field, term.to_owned()))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Token length of `doc_id` inside `field`, or `None` when the document
+    /// does not carry that field.
+    #[must_use]
+    pub fn field_length(&self, field: u8, doc_id: u32) -> Option<u32> {
+        self.field_lengths.get(&(field, doc_id)).copied()
+    }
+
+    /// Average token length of `field` over the documents that carry it, or
+    /// `0.0` when no document does.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // Token counts stay far below 2^24; f32 is the scoring type.
+    pub fn average_field_length(&self, field: u8) -> f32 {
+        let docs = self.field_doc_counts.get(&field).copied().unwrap_or(0);
+        if docs == 0 {
+            return 0.0;
+        }
+        let total = self.field_term_counts.get(&field).copied().unwrap_or(0);
+        total as f32 / docs as f32
+    }
+
+    /// Number of documents carrying `field`.
+    #[must_use]
+    pub fn field_doc_count(&self, field: u8) -> u32 {
+        self.field_doc_counts.get(&field).copied().unwrap_or(0)
     }
 
     /// Number of documents in the index.
@@ -260,6 +403,57 @@ mod tests {
         assert_eq!(alpha.tf, 2);
         assert_eq!(alpha.positions, vec![0, 2]);
         assert_eq!(index.postings("beta")[0].positions, vec![1]);
+    }
+
+    #[test]
+    fn field_documents_track_field_statistics_and_combined_index() {
+        let mut index = InMemoryIndex::new();
+        index.add_document_fields(0, &[(0, "alpha beta"), (1, "beta gamma gamma")]);
+
+        assert_eq!(index.doc_count(), 1);
+        assert_eq!(index.doc_length(0), Some(5));
+        assert_eq!(index.term_count(), 5);
+        assert_eq!(index.field_length(0, 0), Some(2));
+        assert_eq!(index.field_length(1, 0), Some(3));
+        assert_eq!(index.field_length(2, 0), None);
+        assert_close(index.average_field_length(0), 2.0);
+        assert_close(index.average_field_length(1), 3.0);
+        assert_close(index.average_field_length(2), 0.0);
+        assert_eq!(index.field_doc_count(0), 1);
+        assert_eq!(index.field_doc_count(2), 0);
+
+        // Field postings keep field-local positions...
+        assert_eq!(index.field_postings(0, "beta")[0].positions, vec![1]);
+        assert_eq!(index.field_postings(1, "beta")[0].positions, vec![0]);
+        assert_eq!(index.field_postings(1, "gamma")[0].tf, 2);
+        assert!(index.field_postings(2, "beta").is_empty());
+
+        // ... while the combined index concatenates them.
+        assert_eq!(index.postings("beta")[0].tf, 2);
+        assert_eq!(index.postings("beta")[0].positions, vec![1, 2]);
+        assert_eq!(index.postings("gamma")[0].positions, vec![3, 4]);
+        assert_eq!(index.document_frequency("beta"), 1);
+    }
+
+    #[test]
+    fn field_documents_match_concatenated_single_field_documents() {
+        let mut fields = InMemoryIndex::new();
+        fields.add_document_fields(0, &[(0, "alpha beta"), (1, "beta gamma")]);
+        let mut plain = InMemoryIndex::new();
+        plain.add_document(0, "alpha beta beta gamma");
+
+        assert_eq!(fields.doc_length(0), plain.doc_length(0));
+        assert_eq!(fields.term_count(), plain.term_count());
+        for term in ["alpha", "beta", "gamma"] {
+            assert_eq!(fields.postings(term), plain.postings(term), "term {term}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "field 1 was added twice for document 3")]
+    fn duplicate_field_id_panics() {
+        let mut index = InMemoryIndex::new();
+        index.add_document_fields(3, &[(1, "alpha"), (1, "beta")]);
     }
 
     #[test]

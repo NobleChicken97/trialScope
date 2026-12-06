@@ -221,7 +221,7 @@ impl<'a> Bm25<'a> {
 }
 
 /// Selects the `k` best documents from accumulated `scores`.
-fn top_k(scores: &BTreeMap<u32, f32>, k: usize) -> Vec<ScoredDoc> {
+pub(crate) fn top_k(scores: &BTreeMap<u32, f32>, k: usize) -> Vec<ScoredDoc> {
     let mut heap: BinaryHeap<Reverse<RankKey>> = BinaryHeap::with_capacity(k.min(scores.len()));
     for (&doc_id, &score) in scores {
         let candidate = RankKey { score, doc_id };

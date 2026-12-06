@@ -6,6 +6,10 @@
 //! qrels. The tokenizer is `browspriv_engine::tokenize`; `--analysis`
 //! optionally adds stopword removal and/or stemming (default `none`, which
 //! applies neither).
+//!
+//! With `--bm25f` the title and text are indexed as two fields and scored by
+//! [`Bm25f`] instead, with `--title-weight` and `--body-weight` (both
+//! default `1.0`); run lines are tagged `bm25f`.
 
 use std::collections::HashMap;
 use std::env;
@@ -14,7 +18,15 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use browspriv_engine::{AnalyzerConfig, Bm25, Bm25Params, InMemoryIndex, Stemmer, tokenize_with};
+use browspriv_engine::{
+    AnalyzerConfig, Bm25, Bm25Params, Bm25f, InMemoryIndex, Stemmer, tokenize_with,
+};
+
+/// Field id of the title field in a BM25F run.
+const TITLE_FIELD: u8 = 0;
+
+/// Field id of the body (text) field in a BM25F run.
+const BODY_FIELD: u8 = 1;
 
 /// Parsed command-line arguments.
 struct Args {
@@ -25,6 +37,9 @@ struct Args {
     b: f32,
     hits: usize,
     analysis: AnalyzerConfig,
+    bm25f: bool,
+    title_weight: f32,
+    body_weight: f32,
 }
 
 /// Parses the `--analysis` flag.
@@ -61,7 +76,8 @@ fn parse_analysis(value: &str) -> Result<AnalyzerConfig, String> {
 }
 
 /// Parses `--flag value` pairs; every flag is required except `--k1`,
-/// `--b`, `--hits` and `--analysis`.
+/// `--b`, `--hits`, `--analysis`, `--bm25f`, `--title-weight` and
+/// `--body-weight`.
 fn parse_args() -> Result<Args, String> {
     let mut corpus = None;
     let mut queries = None;
@@ -70,9 +86,16 @@ fn parse_args() -> Result<Args, String> {
     let mut b = Bm25Params::default().b;
     let mut hits = 1000_usize;
     let mut analysis = AnalyzerConfig::NONE;
+    let mut bm25f = false;
+    let mut title_weight = 1.0_f32;
+    let mut body_weight = 1.0_f32;
 
     let mut it = env::args().skip(1);
     while let Some(flag) = it.next() {
+        if flag == "--bm25f" {
+            bm25f = true;
+            continue;
+        }
         let value = it
             .next()
             .ok_or_else(|| format!("missing value for {flag}"))?;
@@ -94,6 +117,16 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|_| format!("invalid --hits: {value}"))?;
             }
             "--analysis" => analysis = parse_analysis(&value)?,
+            "--title-weight" => {
+                title_weight = value
+                    .parse()
+                    .map_err(|_| format!("invalid --title-weight: {value}"))?;
+            }
+            "--body-weight" => {
+                body_weight = value
+                    .parse()
+                    .map_err(|_| format!("invalid --body-weight: {value}"))?;
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -107,6 +140,16 @@ fn parse_args() -> Result<Args, String> {
     if hits == 0 {
         return Err("--hits must be positive".to_owned());
     }
+    for (flag, weight) in [
+        ("--title-weight", title_weight),
+        ("--body-weight", body_weight),
+    ] {
+        if !weight.is_finite() || weight < 0.0 {
+            return Err(format!(
+                "{flag} must be finite and non-negative, got {weight}"
+            ));
+        }
+    }
 
     Ok(Args {
         corpus: corpus.ok_or("missing --corpus")?,
@@ -116,6 +159,9 @@ fn parse_args() -> Result<Args, String> {
         b,
         hits,
         analysis,
+        bm25f,
+        title_weight,
+        body_weight,
     })
 }
 
@@ -168,13 +214,29 @@ fn read_queries(path: &Path) -> Result<Vec<Query>, Box<dyn Error>> {
 /// tokenizer, so analysis is applied here first and the terms are joined
 /// with single spaces. Terms never contain whitespace, so re-tokenizing the
 /// joined text yields exactly the analyzed terms.
+///
+/// With `fields`, the title and the text are indexed as two separate fields
+/// (field 0 and 1) for BM25F instead of one concatenated field; empty fields
+/// are skipped so they do not count towards the field average length.
 fn build_index(
     path: &Path,
     analysis: AnalyzerConfig,
+    fields: bool,
 ) -> Result<(InMemoryIndex, Vec<String>), Box<dyn Error>> {
     let mut index = InMemoryIndex::new();
     let mut ids: Vec<String> = Vec::new();
     let mut seen: HashMap<String, u32> = HashMap::new();
+    let analyze = |input: &str| -> String {
+        if analysis == AnalyzerConfig::NONE {
+            input.to_owned()
+        } else {
+            tokenize_with(input, &analysis)
+                .into_iter()
+                .map(|token| token.term.into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+    };
 
     for_each_json_line(path, |value| {
         let id = value["_id"]
@@ -188,22 +250,25 @@ fn build_index(
 
         let title = value["title"].as_str().unwrap_or_default();
         let text = value["text"].as_str().unwrap_or_default();
-        let combined = if title.is_empty() {
-            text.to_owned()
+        if fields {
+            let title = analyze(title);
+            let text = analyze(text);
+            let mut parts: Vec<(u8, &str)> = Vec::new();
+            if !title.is_empty() {
+                parts.push((TITLE_FIELD, &title));
+            }
+            if !text.is_empty() {
+                parts.push((BODY_FIELD, &text));
+            }
+            index.add_document_fields(doc_id, &parts);
         } else {
-            format!("{title}. {text}")
-        };
-        let document = if analysis == AnalyzerConfig::NONE {
-            combined
-        } else {
-            tokenize_with(&combined, &analysis)
-                .into_iter()
-                .map(|token| token.term.into_owned())
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-
-        index.add_document(doc_id, &document);
+            let combined = if title.is_empty() {
+                text.to_owned()
+            } else {
+                format!("{title}. {text}")
+            };
+            index.add_document(doc_id, &analyze(&combined));
+        }
         ids.push(id);
         Ok(())
     })?;
@@ -214,19 +279,20 @@ fn build_index(
 fn main() -> Result<(), Box<dyn Error>> {
     let args = parse_args().map_err(|message| {
         format!(
-            "{message}\nusage: beir_eval --corpus FILE --queries FILE --out FILE [--k1 F] [--b F] [--hits N] [--analysis none|stop|light|porter|stop+light|stop+porter]"
+            "{message}\nusage: beir_eval --corpus FILE --queries FILE --out FILE [--k1 F] [--b F] [--hits N] [--analysis none|stop|light|porter|stop+light|stop+porter] [--bm25f] [--title-weight F] [--body-weight F]"
         )
     })?;
 
-    let (index, corpus_ids) = build_index(&args.corpus, args.analysis)?;
+    let (index, corpus_ids) = build_index(&args.corpus, args.analysis, args.bm25f)?;
     let queries = read_queries(&args.queries)?;
-    let bm25 = Bm25::new(
-        &index,
-        Bm25Params {
-            k1: args.k1,
-            b: args.b,
-        },
-    );
+    let params = Bm25Params {
+        k1: args.k1,
+        b: args.b,
+    };
+    let bm25 = Bm25::new(&index, params);
+    let bm25f = args
+        .bm25f
+        .then(|| Bm25f::new(&index, params, vec![args.title_weight, args.body_weight]));
 
     let mut out = BufWriter::new(File::create(&args.out)?);
     let mut run_lines = 0_usize;
@@ -241,19 +307,24 @@ fn main() -> Result<(), Box<dyn Error>> {
             empty_queries += 1;
             continue;
         }
-        let results = bm25.search(&terms, args.hits);
+        let results = match &bm25f {
+            Some(scorer) => scorer.search(&terms, args.hits),
+            None => bm25.search(&terms, args.hits),
+        };
         if results.is_empty() {
             empty_queries += 1;
         }
+        let tag = if args.bm25f { "bm25f" } else { "bm25" };
         for (rank, hit) in results.iter().enumerate() {
             let doc_id = hit.doc_id as usize;
             writeln!(
                 out,
-                "{} Q0 {} {} {:.6} bm25",
+                "{} Q0 {} {} {:.6} {}",
                 query.id,
                 corpus_ids[doc_id],
                 rank + 1,
-                hit.score
+                hit.score,
+                tag
             )?;
             run_lines += 1;
         }
@@ -261,7 +332,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     out.flush()?;
 
     eprintln!(
-        "{}: {} docs, {} queries ({} with no hits), {} run lines, k1={} b={} analysis={:?}",
+        "{}: {} docs, {} queries ({} with no hits), {} run lines, k1={} b={} analysis={:?}{}",
         args.out.display(),
         index.doc_count(),
         queries.len(),
@@ -269,7 +340,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         run_lines,
         args.k1,
         args.b,
-        args.analysis
+        args.analysis,
+        if args.bm25f {
+            format!(
+                " bm25f title_weight={} body_weight={}",
+                args.title_weight, args.body_weight
+            )
+        } else {
+            String::new()
+        }
     );
     Ok(())
 }

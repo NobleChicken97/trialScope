@@ -16,12 +16,13 @@
 //! Implemented so far: the biomedical tokenizer ([`tokenizer`]), optional
 //! stopword removal and stemming ([`analysis`]), the query parser
 //! ([`query`]), the in-memory inverted index with token positions and phrase
-//! matching ([`index`]), the BM25 scorer with phrase scoring ([`bm25`]) and
-//! the dynamic pruning retrievers ([`pruning`]), all re-exported at the crate
-//! root.
+//! matching ([`index`]), the BM25 scorer with phrase scoring ([`bm25`]), the
+//! field-weighted BM25F scorer ([`bm25f`]) and the dynamic pruning retrievers
+//! ([`pruning`]), all re-exported at the crate root.
 
 pub mod analysis;
 pub mod bm25;
+pub mod bm25f;
 pub mod index;
 pub mod pruning;
 pub mod query;
@@ -35,6 +36,12 @@ mod test_support;
 /// See [`bm25`] for the formula, the parameters and the deterministic
 /// top-k ordering.
 pub use bm25::{Bm25, Bm25Params, ScoredDoc};
+
+/// BM25F scoring over the field-aware in-memory index.
+///
+/// See [`bm25f`] for the per-field formula, the field weights and the
+/// collection-wide IDF.
+pub use bm25f::Bm25f;
 
 /// The in-memory inverted index used as the exhaustive reference.
 ///
