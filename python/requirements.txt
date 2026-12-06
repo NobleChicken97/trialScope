@@ -1,0 +1,4 @@
+# Python tooling dependencies (runtime + tests), installed by CI and the venv.
+# The reranker's own pinned deps live in ranker/requirements.txt.
+zstandard==0.26.0
+-r ranker/requirements.txt
