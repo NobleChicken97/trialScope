@@ -476,6 +476,64 @@
   padding: 0.6rem 0.7rem;
 }
 
+/* Extracted-fields panel (match mode) */
+
+.extracted-panel {
+  background: #f7faf7;
+}
+
+.extracted-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+  margin-top: 0.5rem;
+}
+
+.extracted-table caption {
+  text-align: left;
+  margin-bottom: 0.4rem;
+}
+
+.extracted-table th,
+.extracted-table td {
+  text-align: left;
+  vertical-align: middle;
+  padding: 0.4rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.extracted-table thead th {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted, #556);
+}
+
+.extracted-table tbody th {
+  font-weight: 600;
+}
+
+.extracted-table input,
+.extracted-table select {
+  width: 100%;
+  min-width: 7rem;
+  padding: 0.35rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+
+.extracted-table code {
+  font-size: 0.85rem;
+}
+
+.extracted-table .secondary-button {
+  padding: 0.3rem 0.55rem;
+  font-size: 0.82rem;
+}
+
 .lab-row .field {
   margin: 0;
 }

@@ -94,6 +94,7 @@ export const matchResponse: MatchResponse = {
       safety: SAFETY,
     },
   ],
+  extracted: [],
   wording: MATCH_WORDING,
   safety: SAFETY,
   took_ms: 12,
@@ -121,6 +122,7 @@ export const trialResponse: TrialRecord = {
 interface ApiOverrides {
   search?: unknown
   match?: unknown
+  extract?: unknown
   trial?: unknown
   stats?: unknown
 }
@@ -136,6 +138,9 @@ export function mockApi(overrides: ApiOverrides = {}) {
       const method = init?.method ?? 'GET'
       if (url.includes('/api/v1/search')) {
         return jsonResponse(overrides.search ?? searchResponse)
+      }
+      if (url.includes('/api/v1/profile/extract')) {
+        return jsonResponse(overrides.extract ?? { extracted: [], safety: SAFETY })
       }
       if (url.includes('/api/v1/match')) {
         return method === 'POST'

@@ -1352,6 +1352,16 @@ fn expand_dictionary() -> Option<&'static ConceptDictionary> {
     DICTIONARY.get_or_init(load_concept_dictionary).as_ref()
 }
 
+/// The concept dictionary for profile extraction.
+///
+/// Extraction is a separate consumer of the same MeSH/RxNorm dictionaries as
+/// query expansion, so the dictionary is loaded on first use even when
+/// expansion is switched off. A missing or unreadable artifact yields `None`
+/// and the extractor falls back to its lexicon.
+pub fn extraction_dictionary() -> Option<&'static ConceptDictionary> {
+    DICTIONARY.get_or_init(load_concept_dictionary).as_ref()
+}
+
 /// Loads the zstd-compressed dictionaries from `BROWS_PRIV_ONTOLOGY_DIR`
 /// (default [`DEFAULT_ONTOLOGY_DIR`]).
 fn load_concept_dictionary() -> Option<ConceptDictionary> {

@@ -155,10 +155,40 @@ export interface MatchRequest {
   performance_status?: number
   /** Pregnancy status. */
   pregnant?: boolean
-  /** Free-text notes. Used for candidate search only, never for matching. */
+  /** Free-text notes: search text and the source of the extracted fields. */
   notes?: string
   /** Results per group. The server defaults to 50 and caps at 200. */
   k?: number
+}
+
+/** Kind of one extracted profile field. */
+export type ExtractedFieldKind =
+  | 'age'
+  | 'sex'
+  | 'condition'
+  | 'medication'
+  | 'lab'
+  | 'performance_status'
+  | 'pregnant'
+
+/** One field the server recognised in the free-text notes. */
+export interface ExtractedField {
+  /** Which profile field was recognised. */
+  field: ExtractedFieldKind
+  /** Human-readable value (`45`, `female`, `creatinine 1.2 mg/dL`). */
+  value: string
+  /** Half-open byte span `[start, end)` of the source text in the notes. */
+  span: [number, number]
+  /** Extractor confidence, 0 to 1. */
+  confidence: number
+}
+
+/** Response of POST /api/v1/profile/extract. */
+export interface ExtractResponse {
+  /** Fields recognised in the notes, ordered by source span. */
+  extracted: ExtractedField[]
+  /** Safety statement. */
+  safety: string
 }
 
 /** Verdict of one matched trial. */
@@ -196,6 +226,8 @@ export interface MatchResponse {
   possibly_eligible: MatchEntry[]
   /** At least one criterion counted against the trial. */
   likely_ineligible: MatchEntry[]
+  /** Fields recognised in the notes, with source span and confidence. */
+  extracted: ExtractedField[]
   /** The only affirmative sentence the API may produce. */
   wording: string
   /** Safety statement. */
@@ -299,4 +331,18 @@ export function matchTrials(
   signal?: AbortSignal,
 ): Promise<MatchResponse> {
   return postJson<MatchResponse>('/api/v1/match', request, signal)
+}
+
+/**
+ * Extracts structured profile fields from free-text notes.
+ *
+ * The extractor runs on the server so the concept dictionary and the pattern
+ * rules have a single implementation; the client only displays and edits the
+ * result. The notes are processed in memory and never stored.
+ */
+export function extractProfile(
+  notes: string,
+  signal?: AbortSignal,
+): Promise<ExtractResponse> {
+  return postJson<ExtractResponse>('/api/v1/profile/extract', { notes }, signal)
 }

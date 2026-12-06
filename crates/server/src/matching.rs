@@ -18,6 +18,7 @@ use browspriv_eligibility::{
 use serde::{Deserialize, Serialize};
 
 use crate::SAFETY_STATEMENT;
+use crate::profile::{self, ExtractedField};
 use crate::search::{self, SearchError};
 use crate::state::AppState;
 
@@ -97,7 +98,8 @@ pub struct MatchRequest {
     pub performance_status: Option<u8>,
     /// Pregnancy status.
     pub pregnant: Option<bool>,
-    /// Free-text notes. Used for candidate search only, never for matching.
+    /// Free-text notes. They are the candidate-search text and the source of
+    /// the extracted profile fields, never logged.
     #[serde(default)]
     pub notes: String,
     /// Trials to evaluate instead of searching. Defaults to every trial with
@@ -134,7 +136,11 @@ impl fmt::Debug for MatchRequest {
 }
 
 impl MatchRequest {
-    /// Builds the matcher profile. Everything stays in memory.
+    /// Builds the profile from the explicit request fields only.
+    ///
+    /// The extracted fields are merged on top by
+    /// [`ExtractedProfile::merge`](crate::profile::ExtractedProfile::merge):
+    /// explicit values win on conflict. Everything stays in memory.
     fn profile(&self) -> PatientProfile {
         PatientProfile {
             age_days: self.age_years.map(|years| u32::from(years) * 365),
@@ -189,6 +195,8 @@ pub struct MatchResponse {
     pub possibly_eligible: Vec<MatchEntry>,
     /// At least one criterion counted against the trial.
     pub likely_ineligible: Vec<MatchEntry>,
+    /// Fields recognised in `notes`, with source span and confidence.
+    pub extracted: Vec<ExtractedField>,
     /// The only affirmative sentence the API may produce.
     pub wording: &'static str,
     /// Safety statement.
@@ -215,6 +223,7 @@ impl MatchOutcome {
                 likely_eligible: Vec::new(),
                 possibly_eligible: Vec::new(),
                 likely_ineligible: Vec::new(),
+                extracted: Vec::new(),
                 wording: MAY_BE_ELIGIBLE_WORDING,
                 safety: SAFETY_STATEMENT,
                 took_ms: 0,
@@ -312,11 +321,10 @@ fn candidates(
 /// NCT id ascending.
 fn ranked(
     state: &AppState,
-    request: &MatchRequest,
+    profile: &PatientProfile,
     scores: &HashMap<String, f32>,
     candidates: Vec<String>,
 ) -> Vec<(Verdict, f32, MatchEntry)> {
-    let profile = request.profile();
     let config = MatchConfig::default();
     let mut ranked = Vec::with_capacity(candidates.len());
     for nct_id in candidates {
@@ -326,7 +334,7 @@ fn ranked(
         let Some(meta) = state.trial_meta(&nct_id) else {
             continue;
         };
-        let trial = evaluate_ruleset(rules, &profile, &config);
+        let trial = evaluate_ruleset(rules, profile, &config);
         ranked.push((
             trial.verdict,
             scores.get(&nct_id).copied().unwrap_or(0.0),
@@ -374,6 +382,11 @@ fn group(
 
 /// Matches `request` against the rules loaded in `state`.
 ///
+/// The profile is the explicit request fields with the fields extracted from
+/// `notes` merged underneath (explicit wins on conflict, see
+/// [`ExtractedProfile::merge`](crate::profile::ExtractedProfile::merge)); the
+/// response reports what was extracted so the UI can show and correct it.
+///
 /// # Errors
 ///
 /// Returns [`SearchError`] when a segment posting list is malformed while
@@ -381,11 +394,14 @@ fn group(
 pub fn run_match(state: &AppState, request: &MatchRequest) -> Result<MatchOutcome, SearchError> {
     let started = Instant::now();
     let k = request.k.unwrap_or(DEFAULT_MATCH_K).min(MAX_MATCH_K);
+    let extracted = profile::extract(&request.notes);
+    let merged = extracted.merge(&request.profile());
     let mut outcome = MatchOutcome::empty(k);
+    outcome.response.extracted = extracted.fields();
     if k > 0 {
         let query = request.query_text();
         let (candidate_ids, scores) = candidates(state, request, &query, k)?;
-        let ranked = ranked(state, request, &scores, candidate_ids);
+        let ranked = ranked(state, &merged, &scores, candidate_ids);
         outcome.evaluated = ranked.len();
         let (likely, possibly, ineligible) = group(ranked, k);
         outcome.response.likely_eligible = likely;
@@ -456,6 +472,78 @@ mod tests {
             .map(|entry| entry.nct_id.as_str())
             .collect();
         assert_eq!(all, vec!["NCT00000002"]);
+    }
+
+    #[test]
+    fn notes_are_extracted_into_the_profile_before_matching() {
+        let (_dir, state) = test_state();
+        let request = request(serde_json::json!({
+            "nct_ids": ["NCT00000001"],
+            "notes": "45 year old",
+        }));
+        let outcome = run_match(&state, &request).expect("match");
+
+        let extracted = serde_json::to_value(&outcome.response.extracted).expect("extracted json");
+        assert_eq!(extracted[0]["field"], "age");
+        assert_eq!(extracted[0]["value"], "45");
+        assert_eq!(extracted[0]["span"], serde_json::json!([0, 11]));
+        assert!(extracted[0]["confidence"].as_f64().unwrap_or_default() > 0.0);
+
+        let entry = outcome
+            .response
+            .likely_eligible
+            .iter()
+            .chain(&outcome.response.possibly_eligible)
+            .find(|entry| entry.nct_id == "NCT00000001")
+            .expect("NCT00000001 evaluated");
+        assert!(
+            entry
+                .explanation
+                .iter()
+                .any(|line| line.contains("[Age] Satisfied") && line.contains("age_days")),
+            "{:?}",
+            entry.explanation
+        );
+    }
+
+    #[test]
+    fn explicit_fields_win_over_extracted_ones() {
+        let (_dir, state) = test_state();
+        let notes_only = request(serde_json::json!({
+            "nct_ids": ["NCT00000001"],
+            "notes": "pregnant",
+        }));
+        let outcome = run_match(&state, &notes_only).expect("match");
+        assert!(
+            outcome
+                .response
+                .likely_ineligible
+                .iter()
+                .any(|entry| entry.nct_id == "NCT00000001"),
+            "the pregnancy exclusion should exclude when notes say pregnant"
+        );
+
+        let explicit = request(serde_json::json!({
+            "nct_ids": ["NCT00000001"],
+            "notes": "pregnant",
+            "pregnant": false,
+        }));
+        let outcome = run_match(&state, &explicit).expect("match");
+        assert!(
+            !outcome
+                .response
+                .likely_ineligible
+                .iter()
+                .any(|entry| entry.nct_id == "NCT00000001"),
+            "the explicit value must win over the extracted one"
+        );
+        // The extraction is still reported even when the explicit value wins.
+        let extracted = serde_json::to_value(&outcome.response.extracted).expect("json");
+        assert!(extracted.as_array().is_some_and(|fields| {
+            fields
+                .iter()
+                .any(|field| field["field"] == "pregnant" && field["value"] == "true")
+        }));
     }
 
     #[test]

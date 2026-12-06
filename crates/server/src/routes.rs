@@ -1,12 +1,12 @@
 //! axum routes and handlers for the public API v1.
 //!
 //! Endpoints: `/healthz`, `/api/v1/search`, `/api/v1/trial/{nct_id}`,
-//! `/api/v1/stats`, `POST /api/v1/match` and the authenticated
-//! `POST /admin/reload` hot-swap hook. Every JSON response carries the safety
-//! statement. The search query is capped at [`MAX_QUERY_CHARS`] characters,
-//! `k` at [`MAX_K`], the match body at
-//! [`crate::matching::MAX_MATCH_BODY_BYTES`] bytes, and every request runs
-//! under a global [`REQUEST_TIMEOUT`] (the admin reload gets
+//! `/api/v1/stats`, `POST /api/v1/match`, `POST /api/v1/profile/extract` and
+//! the authenticated `POST /admin/reload` hot-swap hook. Every JSON response
+//! carries the safety statement. The search query is capped at
+//! [`MAX_QUERY_CHARS`] characters, `k` at [`MAX_K`], the match and extract
+//! bodies at [`crate::matching::MAX_MATCH_BODY_BYTES`] bytes, and every request
+//! runs under a global [`REQUEST_TIMEOUT`] (the admin reload gets
 //! [`ADMIN_RELOAD_TIMEOUT`] because it reopens the whole index).
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -27,6 +27,7 @@ use serde_json::Value;
 use crate::SAFETY_STATEMENT;
 use crate::logging::{LogEvent, Logger, RequestContext};
 use crate::matching;
+use crate::profile;
 use crate::rate_limit::{self, RateDecision, RateLimiter};
 use crate::search::{self, SearchResult};
 use crate::state::CacheKey;
@@ -176,6 +177,7 @@ pub fn router_with_config(state: Arc<ServerState>, config: ServerConfig) -> Rout
         .route("/metrics", get(metrics_handler))
         .route("/api/v1/search", get(search_handler))
         .route("/api/v1/match", post(match_handler))
+        .route("/api/v1/profile/extract", post(extract_handler))
         .route("/api/v1/trial/{nct_id}", get(trial_handler))
         .route("/api/v1/stats", get(stats_handler))
         .route("/admin/reload", post(reload_handler))
@@ -309,6 +311,24 @@ async fn match_handler(
         }
         Err(error) => server_error(&error.to_string()),
     }
+}
+
+/// Extraction handler: caps the body size and returns the fields recognised
+/// in the notes.
+///
+/// The body is parsed and dropped within the request: notes are never logged
+/// or stored, and the request type redacts them in `Debug` output.
+async fn extract_handler(body: Bytes) -> Response {
+    if body.len() > matching::MAX_MATCH_BODY_BYTES {
+        return bad_request(&format!(
+            "request body must be at most {} bytes",
+            matching::MAX_MATCH_BODY_BYTES
+        ));
+    }
+    let Ok(request) = serde_json::from_slice::<profile::ExtractRequest>(&body) else {
+        return bad_request("request body must be JSON with a notes field");
+    };
+    Json(profile::ExtractResponse::new(&request.notes)).into_response()
 }
 
 /// Trial detail handler: the full normalized record plus the safety field.
@@ -978,6 +998,82 @@ mod tests {
         }
 
         // Match results are not cached, so no profile-derived data is either.
+        assert_eq!(state.cache_len(), 0);
+    }
+
+    #[tokio::test]
+    async fn extract_returns_fields_with_spans() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+        let notes = "45 year old female, creatinine 1.2 mg/dL, ECOG 1";
+        let body = serde_json::json!({ "notes": notes }).to_string();
+
+        let (status, body) = post_json(&app, "/api/v1/profile/extract", &body).await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_str(&body).expect("extract JSON");
+        assert_eq!(value["safety"], crate::SAFETY_STATEMENT);
+        let fields = value["extracted"].as_array().expect("extracted array");
+        let pairs: Vec<(&str, &str)> = fields
+            .iter()
+            .map(|field| {
+                (
+                    field["field"].as_str().expect("field"),
+                    field["value"].as_str().expect("value"),
+                )
+            })
+            .collect();
+        assert!(pairs.contains(&("age", "45")), "{pairs:?}");
+        assert!(pairs.contains(&("sex", "female")), "{pairs:?}");
+        assert!(
+            pairs.contains(&("lab", "creatinine 1.2 mg/dL")),
+            "{pairs:?}"
+        );
+        assert!(pairs.contains(&("performance_status", "1")), "{pairs:?}");
+
+        for field in fields {
+            let span = field["span"].as_array().expect("span");
+            let start = usize::try_from(span[0].as_u64().expect("start")).expect("start");
+            let end = usize::try_from(span[1].as_u64().expect("end")).expect("end");
+            assert!(start < end && end <= notes.len(), "{field}");
+            let source = &notes[start..end];
+            assert!(
+                source.contains(field["value"].as_str().expect("value")),
+                "{field} vs {source:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn extract_rejects_bad_and_oversized_bodies() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+
+        let (status, _) = post_json(&app, "/api/v1/profile/extract", "{not json").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let body =
+            serde_json::json!({ "notes": "a".repeat(matching::MAX_MATCH_BODY_BYTES) }).to_string();
+        let (status, _) = post_json(&app, "/api/v1/profile/extract", &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn extract_never_leaks_the_notes() {
+        const MARKER: &str = "PRIVACY_MARKER_7f3a";
+        let (dir, state) = test_state();
+        let app = router(server(Arc::clone(&state)));
+        let body = serde_json::json!({ "notes": format!("45 year old {MARKER}") }).to_string();
+
+        let before = files_under(dir.path());
+        let (status, response) = post_json(&app, "/api/v1/profile/extract", &body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!response.contains(MARKER), "{response}");
+
+        let request: crate::profile::ExtractRequest = serde_json::from_str(&body).expect("request");
+        assert!(!format!("{request:?}").contains(MARKER));
+
+        let after = files_under(dir.path());
+        assert_eq!(before, after);
         assert_eq!(state.cache_len(), 0);
     }
 

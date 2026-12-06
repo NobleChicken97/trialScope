@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { MatchPage } from './MatchPage'
 import { expectNoA11yViolations } from '../test/a11y'
-import { MATCH_WORDING, jsonResponse, matchResponse, mockApi } from '../test/helpers'
+import { MATCH_WORDING, SAFETY, jsonResponse, matchResponse, mockApi } from '../test/helpers'
 
 /** Fills the minimum profile needed for a valid submit. */
 async function fillMinimalProfile(user: ReturnType<typeof userEvent.setup>) {
@@ -255,5 +255,156 @@ describe('MatchPage', () => {
       'Enter at least one detail',
     )
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('shows the fields extracted from the notes, editable and removable', async () => {
+    mockApi({
+      extract: {
+        extracted: [
+          { field: 'age', value: '45', span: [0, 11], confidence: 0.9 },
+          {
+            field: 'condition',
+            value: 'breast cancer',
+            span: [17, 30],
+            confidence: 0.5,
+          },
+        ],
+        safety: SAFETY,
+      },
+    })
+    const user = userEvent.setup()
+    render(<MatchPage />)
+
+    await user.type(
+      screen.getByLabelText('Free-text notes'),
+      '45 year old with breast cancer',
+    )
+    await user.tab()
+
+    expect(await screen.findByLabelText('Extracted Age')).toHaveValue(45)
+    expect(screen.getByLabelText('Extracted Condition')).toHaveValue(
+      'breast cancer',
+    )
+    // The source column slices the notes at the reported byte span.
+    expect(screen.getByText('45 year old')).toBeInTheDocument()
+    expect(screen.getByText('breast cancer', { selector: 'code' })).toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole('button', { name: 'Remove extracted Condition' }),
+    )
+    expect(screen.queryByLabelText('Extracted Condition')).not.toBeInTheDocument()
+  })
+
+  it('editing an extracted field changes the submitted body', async () => {
+    const fetchMock = mockApi({
+      extract: {
+        extracted: [{ field: 'age', value: '45', span: [0, 11], confidence: 0.9 }],
+        safety: SAFETY,
+      },
+    })
+    const user = userEvent.setup()
+    render(<MatchPage />)
+
+    await user.type(screen.getByLabelText('Free-text notes'), '45 year old')
+    await user.tab()
+    const age = await screen.findByLabelText('Extracted Age')
+    await user.clear(age)
+    await user.type(age, '50')
+
+    await user.click(screen.getByRole('button', { name: 'Match trials' }))
+    await screen.findByRole('heading', { name: /likely eligible \(1\)/i })
+
+    const call = fetchMock.mock.calls.find(([input]) =>
+      String(input).includes('/api/v1/match'),
+    )
+    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({
+      age_years: 50,
+      notes: '45 year old',
+    })
+  })
+
+  it('removing an extracted field drops it from the submitted body', async () => {
+    const fetchMock = mockApi({
+      extract: {
+        extracted: [
+          {
+            field: 'condition',
+            value: 'breast cancer',
+            span: [0, 13],
+            confidence: 0.5,
+          },
+        ],
+        safety: SAFETY,
+      },
+    })
+    const user = userEvent.setup()
+    render(<MatchPage />)
+
+    await user.type(screen.getByLabelText('Free-text notes'), 'breast cancer')
+    await user.tab()
+    await user.click(
+      await screen.findByRole('button', { name: 'Remove extracted Condition' }),
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Match trials' }))
+    await screen.findByRole('heading', { name: /likely eligible \(1\)/i })
+
+    const call = fetchMock.mock.calls.find(([input]) =>
+      String(input).includes('/api/v1/match'),
+    )
+    const body = JSON.parse(String(call?.[1]?.body))
+    expect(body).not.toHaveProperty('conditions')
+    expect(body.notes).toBe('breast cancer')
+  })
+
+  it('keeps explicit form values over extracted ones', async () => {
+    const fetchMock = mockApi({
+      extract: {
+        extracted: [{ field: 'age', value: '45', span: [0, 11], confidence: 0.9 }],
+        safety: SAFETY,
+      },
+    })
+    const user = userEvent.setup()
+    render(<MatchPage />)
+
+    await user.type(screen.getByLabelText('Age (years)'), '30')
+    await user.type(screen.getByLabelText('Free-text notes'), '45 year old')
+    await user.tab()
+    await screen.findByLabelText('Extracted Age')
+
+    await user.click(screen.getByRole('button', { name: 'Match trials' }))
+    await screen.findByRole('heading', { name: /likely eligible \(1\)/i })
+
+    const call = fetchMock.mock.calls.find(([input]) =>
+      String(input).includes('/api/v1/match'),
+    )
+    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ age_years: 30 })
+  })
+
+  it('passes axe with the extracted-fields panel', async () => {
+    mockApi({
+      extract: {
+        extracted: [
+          { field: 'age', value: '45', span: [0, 11], confidence: 0.9 },
+          { field: 'pregnant', value: 'true', span: [12, 20], confidence: 0.8 },
+        ],
+        safety: SAFETY,
+      },
+    })
+    const user = userEvent.setup()
+    const { container } = render(
+      <main>
+        <MatchPage />
+      </main>,
+    )
+
+    await user.type(
+      screen.getByLabelText('Free-text notes'),
+      '45 year old pregnant',
+    )
+    await user.tab()
+    await screen.findByLabelText('Extracted Age')
+
+    await expectNoA11yViolations(container)
   })
 })
