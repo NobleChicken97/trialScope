@@ -1,34 +1,72 @@
-interface FilterField {
-  id: string
-  label: string
-  options: string[]
-}
+import type { ChangeEvent } from 'react'
+import type { FilterValues } from '../lib/filters'
+import { FILTER_FIELDS, activeFilters } from '../lib/filters'
 
-/**
- * The filters the product layer will offer (PRD 7.8). The public API v1 only
- * accepts `q` and `k`, so these controls are rendered disabled instead of
- * sending parameters the server would ignore.
- */
-const FIELDS: FilterField[] = [
-  { id: 'filter-status', label: 'Status', options: ['Any status', 'Recruiting', 'Completed', 'Terminated'] },
-  { id: 'filter-phase', label: 'Phase', options: ['Any phase', 'Phase 1', 'Phase 2', 'Phase 3', 'Phase 4'] },
-  { id: 'filter-country', label: 'Country', options: ['Any country', 'United States', 'Belgium', 'Germany'] },
-  { id: 'filter-age', label: 'Age', options: ['Any age', 'Child', 'Adult', 'Older adult'] },
+/** Explanation shown on controls the search endpoint cannot honor. */
+const MATCH_ONLY_TITLE =
+  'Used by match mode only: the search endpoint does not filter on this.'
+
+/** Placeholder controls kept visible for the match-mode fields. */
+const MATCH_ONLY_FIELDS = [
+  {
+    id: 'filter-age',
+    label: 'Age',
+    options: ['Any age', 'Child', 'Adult', 'Older adult'],
+  },
   { id: 'filter-sex', label: 'Sex', options: ['Any sex', 'Female', 'Male'] },
 ]
 
-const COMING_SOON = 'Coming soon: the API does not support this filter yet.'
+interface FiltersProps {
+  /** Selected filter values. */
+  values: FilterValues
+  /** The exact `q` string the next search sends to the API. */
+  effectiveQuery: string
+  /** Called with the full next selection when one control changes. */
+  onChange: (next: FilterValues) => void
+  /** Resets every filter. */
+  onClear: () => void
+}
 
-/** Disabled placeholder filters, with an explanation that is visible to all users. */
-export function Filters() {
+/** Search filters; status, phase and country are sent as query clauses. */
+export function Filters({ values, effectiveQuery, onChange, onClear }: FiltersProps) {
+  const active = activeFilters(values)
+
+  function handleChange(key: keyof FilterValues) {
+    return (event: ChangeEvent<HTMLSelectElement>) => {
+      onChange({ ...values, [key]: event.target.value })
+    }
+  }
+
   return (
     <fieldset className="filters">
       <legend>Filters</legend>
       <div className="filter-grid">
-        {FIELDS.map((field) => (
+        {FILTER_FIELDS.map((field) => (
           <div className="filter" key={field.id}>
             <label htmlFor={field.id}>{field.label}</label>
-            <select id={field.id} disabled title={COMING_SOON} defaultValue={field.options[0]}>
+            <select
+              id={field.id}
+              value={values[field.key]}
+              onChange={handleChange(field.key)}
+            >
+              <option value="">Any {field.label.toLowerCase()}</option>
+              {field.options.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        ))}
+        {MATCH_ONLY_FIELDS.map((field) => (
+          <div className="filter" key={field.id}>
+            <label htmlFor={field.id}>{field.label}</label>
+            <select
+              id={field.id}
+              disabled
+              title={MATCH_ONLY_TITLE}
+              defaultValue={field.options[0]}
+            >
               {field.options.map((option) => (
                 <option key={option} value={option}>
                   {option}
@@ -38,10 +76,32 @@ export function Filters() {
           </div>
         ))}
       </div>
+
       <p className="hint">
-        Filters are coming soon. The current API supports free-text search
-        only.
+        Status, phase and country are applied to your search. Age and sex are
+        used by match mode only.
       </p>
+
+      {active.length > 0 && (
+        <div className="active-filters">
+          <span className="active-filters-label">Active filters:</span>
+          <ul className="active-filter-list">
+            {active.map((filter) => (
+              <li className="active-filter" key={filter.key}>
+                {filter.label}: {filter.optionLabel}
+              </li>
+            ))}
+          </ul>
+          <button type="button" className="clear-filters" onClick={onClear}>
+            Clear filters
+          </button>
+        </div>
+      )}
+
+      <details className="query-debug">
+        <summary>Search query (API q parameter)</summary>
+        <code>{effectiveQuery === '' ? '(nothing yet)' : effectiveQuery}</code>
+      </details>
     </fieldset>
   )
 }

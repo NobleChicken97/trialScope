@@ -33,7 +33,7 @@ describe('SearchPage', () => {
     )
     await screen.findByText('1,000')
 
-    // First tab stop: the search input. The disabled filters are skipped.
+    // First tab stop: the search input (the filters come after the form).
     await user.tab()
     const input = screen.getByLabelText('Search clinical trials')
     expect(input).toHaveFocus()
@@ -50,5 +50,93 @@ describe('SearchPage', () => {
     expect(
       await screen.findByRole('heading', { name: /example therapy/i }),
     ).toBeInTheDocument()
+  })
+
+  it('composes selected filters into the q sent to the API', async () => {
+    const fetchMock = mockApi()
+    const user = userEvent.setup()
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByText('1,000')
+
+    await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await user.selectOptions(screen.getByLabelText('Status'), 'RECRUITING')
+    await user.selectOptions(screen.getByLabelText('Phase'), 'PHASE3')
+    await user.selectOptions(screen.getByLabelText('Country'), 'United States')
+
+    const searchCalls = fetchMock.mock.calls
+      .map(([input]) => String(input))
+      .filter((url) => url.includes('/api/v1/search'))
+    expect(searchCalls.length).toBeGreaterThanOrEqual(4)
+    const last = new URL(searchCalls[searchCalls.length - 1])
+    expect(last.searchParams.get('q')).toBe(
+      'diabetes status:RECRUITING phase:PHASE3 country:"United States"',
+    )
+  })
+
+  it('waits for a text query before searching with filters alone', async () => {
+    const fetchMock = mockApi()
+    const user = userEvent.setup()
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByText('1,000')
+
+    await user.selectOptions(screen.getByLabelText('Status'), 'RECRUITING')
+
+    const searchCalls = fetchMock.mock.calls
+      .map(([input]) => String(input))
+      .filter((url) => url.includes('/api/v1/search'))
+    // A query made only of field filters returns nothing from the endpoint.
+    expect(searchCalls).toHaveLength(0)
+  })
+
+  it('clears every filter and re-searches with the text query', async () => {
+    const fetchMock = mockApi()
+    const user = userEvent.setup()
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByText('1,000')
+
+    await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await user.selectOptions(screen.getByLabelText('Status'), 'RECRUITING')
+    expect(screen.getByText('Status: Recruiting')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+
+    const searchCalls = fetchMock.mock.calls
+      .map(([input]) => String(input))
+      .filter((url) => url.includes('/api/v1/search'))
+    const last = new URL(searchCalls[searchCalls.length - 1])
+    expect(last.searchParams.get('q')).toBe('diabetes')
+    expect(screen.getByLabelText('Status')).toHaveValue('')
+    expect(screen.queryByText(/Active filters:/)).not.toBeInTheDocument()
+  })
+
+  it('keeps age and sex disabled with an honest explanation', async () => {
+    mockApi()
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByText('1,000')
+
+    const age = screen.getByLabelText('Age')
+    const sex = screen.getByLabelText('Sex')
+    expect(age).toBeDisabled()
+    expect(sex).toBeDisabled()
+    expect(age).toHaveAttribute('title', expect.stringMatching(/match mode only/i))
+    expect(sex).toHaveAttribute('title', expect.stringMatching(/match mode only/i))
   })
 })
