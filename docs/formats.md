@@ -1,7 +1,7 @@
 # Data formats
 
-Version: 0.2 (draft). Trial schema + document store are implemented; the segment
-layout is a draft to be frozen at checkpoint 6 (PRD section 7.3).
+Version: 0.3 (draft). Trial schema, document store, attribute columns and the
+segment format (v2, with optional token positions) are implemented.
 
 Conventions: little-endian everywhere; text is UTF-8; versions are strings
 `MAJOR.MINOR.PATCH`; any reader must refuse unknown versions rather than guess.
@@ -61,29 +61,64 @@ posting lists) so filters evaluate in a tight loop:
 age_min_days u32, age_max_days u32 (0xFFFFFFFF = absent), sex u8, status u8,
 phase u16, start_date_days i32 (days since epoch, 0 = absent), enrollment u32.
 
-## 4. Posting list encoding (v1, in progress)
+## 4. Posting list encoding (v2, implemented)
 
 See `crates/indexer/src/postings.rs`: VByte (LEB128) integers; strictly
-increasing doc ids as deltas interleaved with term frequency; the first delta is
-`doc_id + 1` (delta from the virtual doc id -1), so doc id 0 is representable and
-a zero delta is always invalid; 128-posting blocks with a block index (first doc
-id, byte offset, max-score slot reserved for Block-Max WAND). Decoders must
-reject truncated, non-monotonic or zero-delta input with an error, never panic.
-The exact byte layout is frozen together with the segment format at checkpoint 6.
+increasing doc ids as deltas; the first delta is `doc_id + 1` (delta from the
+virtual doc id -1), so doc id 0 is representable and a zero delta is always
+invalid; 128-posting blocks with a block index (first doc id, byte offset,
+max-score slot reserved for Block-Max WAND).
 
-## 5. Segment layout (draft, freeze at checkpoint 6)
+Two posting modes share that frame:
+
+| Mode | Payload per posting |
+|---|---|
+| frequencies | `doc delta, tf` |
+| positions | `doc delta, tf, position delta...` (`tf` position deltas) |
+
+In position mode the positions are token ordinals inside one field (0-based).
+The first position is stored absolutely, so position 0 is representable; every
+later position is a delta from the previous one and must be at least 1.
+Positions are strictly increasing within a document, and phrase matching
+requires `pos + 1`, `pos + 2`, ... for the terms in order. The mode is chosen
+per term by the dictionary's term flags (section 5), so one segment can carry
+positions for title/summary/eligibility terms and frequencies only for the
+other fields (PRD decision D7).
+
+Decoders must reject truncated, non-monotonic or zero-delta input (doc ids and
+positions) with an error, never panic.
+
+## 5. Segment layout (v2, implemented)
+
+One immutable directory per index version contains `segment.bpvs` and
+`manifest.txt`:
 
 ```
-[header]   magic "BPVS", format version, flags, doc count, checksum
-[dictionary]  term -> (posting offset, posting length, doc frequency) sorted by term bytes
-[postings]    blocks of encoded posting lists (section 4)
-[block meta]  per-block first doc id + max score (Block-Max WAND)
-[field lens]  per doc, per field length tables + per-field averages (BM25F)
-[attributes]  columnar arrays (section 3)
-[positions]   optional, per-field token positions (phrase queries)
-[footer]      offsets of each section, total checksum
+[header]      16 bytes
+  0  magic "BPVS"
+  4  format version u32 = 2
+  8  flags u32 (bit 0: at least one term carries positions)
+ 12  document count u32
+[dictionary]  per term, sorted by term bytes:
+  term length u32, term bytes (UTF-8),
+  posting offset u64, posting length u64, doc frequency u32,
+  term flags u8 (bit 0: this posting list carries positions)
+[postings]    encoded posting lists (section 4), in dictionary order
+[block meta]  per 128-posting block: first doc id u32, byte offset u64
+              (relative to the term's posting list), max score f32
+[footer]      60 bytes
+  0  magic "BPVF"
+  4  dictionary offset u64        12  dictionary length u64
+ 20  postings offset u64          28  postings length u64
+ 36  block meta offset u64        44  block meta length u64
+ 52  term count u32               56  CRC-32 of every byte before the footer u32
 ```
 
-Rules: one immutable directory per index version; the active version is a
-pointer file; readers mmap segments read-only; a corrupted checksum is a hard
-error.
+Attribute columns (section 3) live in a separate file beside the segment, not
+inside it. The manifest records `format_version=2`, `flags`, `positions=1|0`,
+counts, section sizes and the data CRC-32.
+
+Rules: readers mmap segments read-only; a corrupted checksum is a hard error;
+a reader refuses any format version other than 2 (old v1 files and future
+versions alike) with `UnsupportedVersion`, and refuses unknown header or term
+flag bits. The active version is a pointer file.

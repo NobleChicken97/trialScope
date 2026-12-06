@@ -15,9 +15,10 @@
 //!
 //! Implemented so far: the biomedical tokenizer ([`tokenizer`]), optional
 //! stopword removal and stemming ([`analysis`]), the query parser
-//! ([`query`]), the in-memory inverted index ([`index`]), the BM25 scorer
-//! ([`bm25`]) and the dynamic pruning retrievers ([`pruning`]), all
-//! re-exported at the crate root.
+//! ([`query`]), the in-memory inverted index with token positions and phrase
+//! matching ([`index`]), the BM25 scorer with phrase scoring ([`bm25`]) and
+//! the dynamic pruning retrievers ([`pruning`]), all re-exported at the crate
+//! root.
 
 pub mod analysis;
 pub mod bm25;

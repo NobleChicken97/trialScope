@@ -29,13 +29,28 @@ pub const SEGMENTS_DIR: &str = "segments";
 pub struct IndexConfig {
     /// Flush a segment once more than this many postings are pending.
     pub memory_postings: usize,
+    /// Store token positions for fields that select them (see
+    /// [`Field::stores_positions`]).
+    pub positions: bool,
 }
 
 impl IndexConfig {
-    /// Configuration with the given posting budget.
+    /// Configuration with the given posting budget and positions enabled.
     #[must_use]
     pub const fn new(memory_postings: usize) -> Self {
-        Self { memory_postings }
+        Self {
+            memory_postings,
+            positions: true,
+        }
+    }
+
+    /// Configuration with the given posting budget and positions disabled.
+    #[must_use]
+    pub const fn without_positions(memory_postings: usize) -> Self {
+        Self {
+            memory_postings,
+            positions: false,
+        }
     }
 }
 
@@ -43,6 +58,7 @@ impl Default for IndexConfig {
     fn default() -> Self {
         Self {
             memory_postings: 2_000_000,
+            positions: true,
         }
     }
 }
@@ -125,6 +141,19 @@ impl From<std::io::Error> for BuildError {
     }
 }
 
+/// One pending posting: a document, its term frequency and, for
+/// position-aware fields, the token positions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct PendingPosting {
+    /// Document id.
+    doc_id: u32,
+    /// Number of occurrences of the term in the document.
+    tf: u32,
+    /// Token positions of the occurrences, in increasing order (empty when the
+    /// field carries no positions).
+    positions: Vec<u32>,
+}
+
 /// External-memory builder for the browsPriv inverted index.
 ///
 /// Documents must be added with dense, increasing ids (`0, 1, 2, ...`),
@@ -136,7 +165,7 @@ pub struct IndexBuilder {
     /// Memory bound and flush trigger.
     config: IndexConfig,
     /// Pending postings per field and term, in `(field, term)` order.
-    postings: BTreeMap<Field, BTreeMap<String, Vec<(u32, u32)>>>,
+    postings: BTreeMap<Field, BTreeMap<String, Vec<PendingPosting>>>,
     /// Number of pending `(doc, term)` entries.
     pending_postings: usize,
     /// Total `(doc, term)` entries accumulated over the build.
@@ -186,7 +215,9 @@ impl IndexBuilder {
     ///
     /// `doc_id` must equal the number of documents added so far. Text is
     /// extracted per [`Field`], tokenized, and accumulated as term frequencies;
-    /// each document's per-field length is recorded for BM25F statistics.
+    /// each document's per-field length is recorded for BM25F statistics. When
+    /// positions are enabled, fields that select them also record the token
+    /// position of every occurrence.
     ///
     /// # Errors
     ///
@@ -200,6 +231,7 @@ impl IndexBuilder {
             });
         }
 
+        let positions_enabled = self.config.positions;
         {
             let Self {
                 postings,
@@ -210,19 +242,35 @@ impl IndexBuilder {
             } = self;
             for field in Field::ALL {
                 let mut length = 0u32;
+                let store_positions = positions_enabled && field.stores_positions();
                 if let Some(text) = field.extract(doc) {
                     let terms = postings.entry(field).or_default();
+                    let mut position = 0u32;
                     for_each_token(&text, |token| {
                         length += 1;
                         let entry = terms.entry(token.to_owned()).or_default();
                         match entry.last_mut() {
-                            Some(last) if last.0 == doc_id => last.1 += 1,
+                            Some(last) if last.doc_id == doc_id => {
+                                last.tf += 1;
+                                if store_positions {
+                                    last.positions.push(position);
+                                }
+                            }
                             _ => {
-                                entry.push((doc_id, 1));
+                                entry.push(PendingPosting {
+                                    doc_id,
+                                    tf: 1,
+                                    positions: if store_positions {
+                                        vec![position]
+                                    } else {
+                                        Vec::new()
+                                    },
+                                });
                                 *pending_postings += 1;
                                 *total_postings += 1;
                             }
                         }
+                        position += 1;
                     });
                 }
                 field_lengths.entry(field).or_default().push(length);
@@ -285,13 +333,28 @@ impl IndexBuilder {
             .join(SEGMENTS_DIR)
             .join(format!("seg-{:06}", self.segments.len()));
         let mut writer = SegmentWriter::create(dir, SegmentMeta::new(self.docs))?;
+        let positions_enabled = self.config.positions;
         for (field, terms) in &mut self.postings {
+            let store_positions = positions_enabled && field.stores_positions();
             for (term, postings) in terms.iter_mut() {
                 // Documents are added in increasing id order, so this is a
                 // no-op; sorting makes the invariant explicit and keeps the
                 // output deterministic even if that ever changes.
-                postings.sort_unstable_by_key(|&(doc_id, _)| doc_id);
-                writer.add_term(&field.term_key(term), postings);
+                postings.sort_unstable_by_key(|posting| posting.doc_id);
+                let key = field.term_key(term);
+                if store_positions {
+                    let list: Vec<(u32, Vec<u32>)> = std::mem::take(postings)
+                        .into_iter()
+                        .map(|posting| (posting.doc_id, posting.positions))
+                        .collect();
+                    writer.add_term_with_positions(&key, &list);
+                } else {
+                    let list: Vec<(u32, u32)> = std::mem::take(postings)
+                        .into_iter()
+                        .map(|posting| (posting.doc_id, posting.tf))
+                        .collect();
+                    writer.add_term(&key, &list);
+                }
             }
         }
         self.segments.push(writer.finish()?);

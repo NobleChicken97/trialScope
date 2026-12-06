@@ -13,10 +13,12 @@
 use std::fs;
 use std::path::Path;
 
-use crate::postings::{BlockIndex, BlockMeta, POSTINGS_PER_BLOCK, decode_postings};
+use crate::postings::{
+    BlockIndex, BlockMeta, POSTINGS_PER_BLOCK, decode_postings, decode_postings_with_positions,
+};
 use crate::segment::{
-    BLOCK_META_SIZE, FOOTER_MAGIC, FOOTER_SIZE, FORMAT_VERSION, HEADER_SIZE, SEGMENT_FILE,
-    SEGMENT_MAGIC, SegmentError, crc32,
+    BLOCK_META_SIZE, FLAG_POSITIONS, FOOTER_MAGIC, FOOTER_SIZE, FORMAT_VERSION, HEADER_SIZE,
+    SEGMENT_FILE, SEGMENT_MAGIC, SegmentError, TERM_FLAG_POSITIONS, crc32,
 };
 
 /// One entry of the term dictionary.
@@ -30,6 +32,8 @@ pub struct TermEntry {
     pub posting_len: u64,
     /// Number of postings (documents) for the term.
     pub doc_freq: u32,
+    /// Whether the posting list carries token positions.
+    pub has_positions: bool,
 }
 
 /// Bounded cursor over one section of the segment file.
@@ -149,7 +153,7 @@ impl SegmentReader {
         if bytes.len() < HEADER_SIZE + FOOTER_SIZE {
             return Err(SegmentError::Truncated);
         }
-        let doc_count = Self::parse_header(bytes)?;
+        let (doc_count, flags) = Self::parse_header(bytes)?;
         let footer_offset = bytes.len() - FOOTER_SIZE;
         let footer = Self::parse_footer(bytes, footer_offset)?;
         Self::validate_layout(&footer, footer_offset)?;
@@ -167,8 +171,12 @@ impl SegmentReader {
             .ok_or(SegmentError::Corrupt(
                 "dictionary range is outside the file",
             ))?;
-        let terms =
-            Self::parse_dictionary(dictionary_bytes, footer.term_count, footer.postings_len)?;
+        let terms = Self::parse_dictionary(
+            dictionary_bytes,
+            footer.term_count,
+            footer.postings_len,
+            flags,
+        )?;
         let postings = bytes
             .get(footer.postings_offset..footer.block_meta_offset)
             .ok_or(SegmentError::Corrupt("postings range is outside the file"))?
@@ -191,8 +199,8 @@ impl SegmentReader {
         })
     }
 
-    /// Validates the fixed header and returns the document count.
-    fn parse_header(bytes: &[u8]) -> Result<u32, SegmentError> {
+    /// Validates the fixed header and returns the document count and flags.
+    fn parse_header(bytes: &[u8]) -> Result<(u32, u32), SegmentError> {
         let mut header = Cursor::new(&bytes[..HEADER_SIZE]);
         let magic: [u8; 4] = header
             .take(4)?
@@ -209,10 +217,11 @@ impl SegmentReader {
             });
         }
         let flags = header.u32()?;
-        if flags != 0 {
+        if flags & !FLAG_POSITIONS != 0 {
             return Err(SegmentError::UnsupportedFlags(flags));
         }
-        header.u32()
+        let doc_count = header.u32()?;
+        Ok((doc_count, flags))
     }
 
     /// Parses the fixed footer.
@@ -338,6 +347,7 @@ impl SegmentReader {
         bytes: &[u8],
         term_count: u32,
         postings_section_len: usize,
+        header_flags: u32,
     ) -> Result<Vec<TermEntry>, SegmentError> {
         let capacity = usize::try_from(term_count)
             .map_err(|_| SegmentError::Corrupt("term count fits usize"))?;
@@ -352,6 +362,16 @@ impl SegmentReader {
             let posting_offset = cursor.u64()?;
             let posting_len = cursor.u64()?;
             let doc_freq = cursor.u32()?;
+            let term_flags = cursor.take(1)?[0];
+            if term_flags & !TERM_FLAG_POSITIONS != 0 {
+                return Err(SegmentError::Corrupt("unknown term flags"));
+            }
+            let has_positions = term_flags & TERM_FLAG_POSITIONS != 0;
+            if has_positions && header_flags & FLAG_POSITIONS == 0 {
+                return Err(SegmentError::Corrupt(
+                    "term carries positions but the header does not announce them",
+                ));
+            }
             if let Some(previous) = terms.last()
                 && previous.term >= term
             {
@@ -370,6 +390,7 @@ impl SegmentReader {
                 posting_offset,
                 posting_len,
                 doc_freq,
+                has_positions,
             });
         }
         if !cursor.is_empty() {
@@ -443,10 +464,12 @@ impl SegmentReader {
         self.term(term).map_or(0, |entry| entry.doc_freq)
     }
 
-    /// Decodes the posting list of `term`.
+    /// Decodes the posting list of `term` into `(doc_id, tf)` pairs.
     ///
-    /// Returns an empty vector when the term is absent. The result is checked
-    /// against the stored document frequency and the segment's document count.
+    /// Returns an empty vector when the term is absent. Position-aware terms
+    /// yield their term frequency as the number of stored positions. The result
+    /// is checked against the stored document frequency and the segment's
+    /// document count.
     ///
     /// # Errors
     ///
@@ -457,30 +480,98 @@ impl SegmentReader {
         let Some(entry) = self.term(term) else {
             return Ok(Vec::new());
         };
+        let slice = self.posting_slice(entry)?;
+        let decoded = if entry.has_positions {
+            decode_postings_with_positions(slice)?
+                .into_iter()
+                .map(|(doc_id, positions)| {
+                    let tf = u32::try_from(positions.len()).map_err(|_| {
+                        SegmentError::Corrupt("position count is longer than u32::MAX")
+                    })?;
+                    Ok((doc_id, tf))
+                })
+                .collect::<Result<Vec<_>, SegmentError>>()?
+        } else {
+            decode_postings(slice)?
+        };
+        self.validate_postings(
+            entry,
+            decoded.iter().map(|&(doc_id, _)| doc_id),
+            decoded.len(),
+        )?;
+        Ok(decoded)
+    }
+
+    /// Decodes the posting list of `term` including token positions.
+    ///
+    /// Returns an empty vector when the term is absent. Terms stored without
+    /// positions yield one `(doc_id, Vec::new())` pair per document: check
+    /// [`TermEntry::has_positions`] (via [`SegmentReader::term`]) before
+    /// treating the result as phrases.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SegmentError::Decode`] when the posting bytes are malformed
+    /// and [`SegmentError::Corrupt`] when they disagree with the dictionary or
+    /// the header.
+    pub fn postings_with_positions(
+        &self,
+        term: &str,
+    ) -> Result<Vec<(u32, Vec<u32>)>, SegmentError> {
+        let Some(entry) = self.term(term) else {
+            return Ok(Vec::new());
+        };
+        let slice = self.posting_slice(entry)?;
+        let decoded = if entry.has_positions {
+            decode_postings_with_positions(slice)?
+        } else {
+            decode_postings(slice)?
+                .into_iter()
+                .map(|(doc_id, _tf)| (doc_id, Vec::new()))
+                .collect()
+        };
+        self.validate_postings(
+            entry,
+            decoded.iter().map(|(doc_id, _)| *doc_id),
+            decoded.len(),
+        )?;
+        Ok(decoded)
+    }
+
+    /// Bounds-checked byte slice of `entry`'s posting list.
+    fn posting_slice(&self, entry: &TermEntry) -> Result<&[u8], SegmentError> {
         let start = to_usize(entry.posting_offset)?;
         let len = to_usize(entry.posting_len)?;
         let end = start
             .checked_add(len)
             .ok_or(SegmentError::Corrupt("posting range overflows usize"))?;
-        let slice = self.postings.get(start..end).ok_or(SegmentError::Corrupt(
+        self.postings.get(start..end).ok_or(SegmentError::Corrupt(
             "posting range is outside the section",
-        ))?;
-        let decoded = decode_postings(slice)?;
-        let decoded_len = u32::try_from(decoded.len())
+        ))
+    }
+
+    /// Checks a decoded posting list against the dictionary and the header.
+    fn validate_postings(
+        &self,
+        entry: &TermEntry,
+        doc_ids: impl Iterator<Item = u32>,
+        posting_count: usize,
+    ) -> Result<(), SegmentError> {
+        let decoded_len = u32::try_from(posting_count)
             .map_err(|_| SegmentError::Corrupt("posting list is longer than u32::MAX"))?;
         if decoded_len != entry.doc_freq {
             return Err(SegmentError::Corrupt(
                 "document frequency does not match the posting list",
             ));
         }
-        for &(doc_id, _tf) in &decoded {
+        for doc_id in doc_ids {
             if doc_id >= self.doc_count {
                 return Err(SegmentError::Corrupt(
                     "posting doc id is not below the document count",
                 ));
             }
         }
-        Ok(decoded)
+        Ok(())
     }
 
     /// Block index of `term`, or an empty index when it is absent.

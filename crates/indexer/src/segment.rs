@@ -1,4 +1,4 @@
-//! Immutable segment format v1: the writer, the checksum and the manifest.
+//! Immutable segment format v2: the writer, the checksum and the manifest.
 //!
 //! A segment is one directory containing [`SEGMENT_FILE`] (the immutable data
 //! file) and [`MANIFEST_FILE`] (deterministic metadata). The data file is a
@@ -7,15 +7,18 @@
 //! ```text
 //! [header]      16 bytes
 //!   0  magic "BPVS" (4 bytes)
-//!   4  format version u32
-//!   8  flags u32 (must be zero in v1)
+//!   4  format version u32 (2)
+//!   8  flags u32 (bit 0: at least one term carries positions)
 //!  12  document count u32
 //! [dictionary]  one entry per term, sorted by term bytes:
 //!   term length u32, term bytes (UTF-8),
-//!   posting offset u64, posting length u64, document frequency u32
+//!   posting offset u64, posting length u64, document frequency u32,
+//!   term flags u8 (bit 0: this posting list carries positions)
 //!   (the posting offset is relative to the start of the postings section)
 //! [postings]    one encoded posting list per dictionary entry, in dictionary
-//!               order (format v1, see [`crate::postings`])
+//!               order (format v2, see [`crate::postings`]): `(doc delta, tf)`
+//!               pairs, or `(doc delta, tf, position deltas)` when the term's
+//!               flags announce positions
 //! [block meta]  one entry per 128-posting block, in dictionary and posting
 //!               order: first doc id u32, byte offset u64 (relative to the
 //!               term's posting list), max score f32
@@ -31,6 +34,10 @@
 //!  56  CRC-32 of every byte before the footer u32
 //! ```
 //!
+//! Version 2 adds the header flags bit, the per-term flags byte and the
+//! optional position deltas of the posting codec; a v2 reader refuses v1 files
+//! (and any other version) with [`SegmentError::UnsupportedVersion`].
+//!
 //! The checksum is CRC-32/IEEE (the reflected `0xEDB88320` polynomial used by
 //! zlib and PNG) over the header and all three sections; the footer itself is
 //! validated structurally instead. Writing the same terms in the same order
@@ -43,7 +50,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use crate::postings::{BlockMeta, DecodeError, encode_blocks};
+use crate::postings::{
+    BlockIndex, BlockMeta, DecodeError, encode_blocks, encode_blocks_with_positions,
+};
 
 /// Magic bytes at the start of a segment data file.
 pub const SEGMENT_MAGIC: [u8; 4] = *b"BPVS";
@@ -52,7 +61,13 @@ pub const SEGMENT_MAGIC: [u8; 4] = *b"BPVS";
 pub const FOOTER_MAGIC: [u8; 4] = *b"BPVF";
 
 /// The segment format version this build writes and reads.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
+
+/// Header flag: at least one term of the segment carries positions.
+pub const FLAG_POSITIONS: u32 = 1;
+
+/// Per-term dictionary flag: this term's posting list carries positions.
+pub const TERM_FLAG_POSITIONS: u8 = 1;
 
 /// Name of the segment data file inside a segment directory.
 pub const SEGMENT_FILE: &str = "segment.bpvs";
@@ -227,8 +242,10 @@ impl SegmentMeta {
 pub struct SegmentManifest {
     /// Segment format version.
     pub format_version: u32,
-    /// Header flags (zero in v1).
+    /// Header flags (bit 0: positions present).
     pub flags: u32,
+    /// Whether any term of the segment carries token positions.
+    pub positions: bool,
     /// Number of documents covered by the segment.
     pub doc_count: u32,
     /// Number of terms in the dictionary.
@@ -254,6 +271,7 @@ impl SegmentManifest {
         let Self {
             format_version,
             flags,
+            positions,
             doc_count,
             term_count,
             block_count,
@@ -267,6 +285,7 @@ impl SegmentManifest {
             "format={MANIFEST_FORMAT}\n\
              format_version={format_version}\n\
              flags={flags}\n\
+             positions={}\n\
              doc_count={doc_count}\n\
              term_count={term_count}\n\
              block_count={block_count}\n\
@@ -275,7 +294,8 @@ impl SegmentManifest {
              data_crc32=0x{data_crc32:08x}\n\
              dictionary_size={dictionary_size}\n\
              postings_size={postings_size}\n\
-             block_meta_size={block_meta_size}\n"
+             block_meta_size={block_meta_size}\n",
+            u8::from(positions)
         )
     }
 
@@ -310,6 +330,7 @@ impl SegmentManifest {
         let manifest = Self {
             format_version: parse_u32_field(take_field(&mut fields, "format_version")?)?,
             flags: parse_u32_field(take_field(&mut fields, "flags")?)?,
+            positions: parse_u8_field(take_field(&mut fields, "positions")?)? != 0,
             doc_count: parse_u32_field(take_field(&mut fields, "doc_count")?)?,
             term_count: parse_u32_field(take_field(&mut fields, "term_count")?)?,
             block_count: parse_u64_field(take_field(&mut fields, "block_count")?)?,
@@ -354,6 +375,13 @@ fn parse_u32_field(value: &str) -> Result<u32, SegmentError> {
         .map_err(|_| SegmentError::Manifest("invalid u32 in manifest"))
 }
 
+/// Parses a manifest `u8` value.
+fn parse_u8_field(value: &str) -> Result<u8, SegmentError> {
+    value
+        .parse()
+        .map_err(|_| SegmentError::Manifest("invalid u8 in manifest"))
+}
+
 /// Parses a manifest `u64` value.
 fn parse_u64_field(value: &str) -> Result<u64, SegmentError> {
     value
@@ -393,6 +421,7 @@ struct WriterTerm {
     posting_offset: u64,
     posting_len: u64,
     doc_freq: u32,
+    has_positions: bool,
 }
 
 /// Streaming writer for one immutable segment directory.
@@ -412,6 +441,8 @@ pub struct SegmentWriter {
     postings: Vec<u8>,
     /// Block metadata for every term, in dictionary order.
     blocks: Vec<BlockMeta>,
+    /// Whether any added term carries positions.
+    has_positions: bool,
     /// Last term added, to enforce strict ordering.
     last_term: Option<String>,
 }
@@ -442,11 +473,12 @@ impl SegmentWriter {
             entries: Vec::new(),
             postings: Vec::new(),
             blocks: Vec::new(),
+            has_positions: false,
             last_term: None,
         })
     }
 
-    /// Adds one term and its posting list.
+    /// Adds one term and its posting list without positions.
     ///
     /// `postings` must be strictly increasing by doc id, every doc id must be
     /// below [`SegmentMeta::doc_count`], and terms must be added in strictly
@@ -459,14 +491,53 @@ impl SegmentWriter {
     /// below the segment's document count.
     #[track_caller]
     pub fn add_term(&mut self, term: &str, postings: &[(u32, u32)]) {
+        self.check_term_order(term);
+        self.check_doc_ids(postings.iter().map(|&(doc_id, _tf)| doc_id));
+        let (encoded, index) = encode_blocks(postings);
+        self.push_term(term, &encoded, &index, postings.len(), false);
+    }
+
+    /// Adds one term and its position-aware posting list.
+    ///
+    /// Each `(doc_id, positions)` pair must have strictly increasing positions;
+    /// doc ids follow the same rules as [`SegmentWriter::add_term`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when a term is not in strictly increasing byte order, when the
+    /// posting doc ids are not strictly increasing, when a position list is not
+    /// strictly increasing, or when a doc id is not below the segment's
+    /// document count.
+    #[track_caller]
+    pub fn add_term_with_positions(&mut self, term: &str, postings: &[(u32, Vec<u32>)]) {
+        self.check_term_order(term);
+        self.check_doc_ids(postings.iter().map(|(doc_id, _)| *doc_id));
+        for (doc_id, positions) in postings {
+            assert!(
+                positions.windows(2).all(|window| window[0] < window[1]),
+                "positions of doc {doc_id} must strictly increase"
+            );
+        }
+        let (encoded, index) = encode_blocks_with_positions(postings);
+        self.push_term(term, &encoded, &index, postings.len(), true);
+    }
+
+    /// Enforces strictly increasing term order.
+    #[track_caller]
+    fn check_term_order(&self, term: &str) {
         if let Some(previous) = &self.last_term {
             assert!(
                 previous.as_str() < term,
                 "terms must be added in strictly increasing byte order, got {previous:?} then {term:?}"
             );
         }
+    }
+
+    /// Enforces strictly increasing doc ids below the document count.
+    #[track_caller]
+    fn check_doc_ids(&self, doc_ids: impl IntoIterator<Item = u32>) {
         let mut previous_doc = None;
-        for &(doc_id, _tf) in postings {
+        for doc_id in doc_ids {
             assert!(
                 doc_id < self.meta.doc_count,
                 "doc id {doc_id} is not below doc_count {}",
@@ -480,18 +551,29 @@ impl SegmentWriter {
             }
             previous_doc = Some(doc_id);
         }
+    }
 
+    /// Records one encoded term and its block metadata.
+    fn push_term(
+        &mut self,
+        term: &str,
+        encoded: &[u8],
+        index: &BlockIndex,
+        posting_count: usize,
+        has_positions: bool,
+    ) {
         let posting_offset = u64::try_from(self.postings.len()).expect("postings size fits u64");
-        let (encoded, index) = encode_blocks(postings);
         let posting_len = u64::try_from(encoded.len()).expect("posting list size fits u64");
-        let doc_freq = u32::try_from(postings.len()).expect("posting list length fits u32");
-        self.postings.extend_from_slice(&encoded);
+        let doc_freq = u32::try_from(posting_count).expect("posting list length fits u32");
+        self.postings.extend_from_slice(encoded);
         self.blocks.extend_from_slice(index.blocks());
+        self.has_positions |= has_positions;
         self.entries.push(WriterTerm {
             term: term.to_owned(),
             posting_offset,
             posting_len,
             doc_freq,
+            has_positions,
         });
         self.last_term = Some(term.to_owned());
     }
@@ -518,6 +600,11 @@ impl SegmentWriter {
             dictionary.extend_from_slice(&entry.posting_offset.to_le_bytes());
             dictionary.extend_from_slice(&entry.posting_len.to_le_bytes());
             dictionary.extend_from_slice(&entry.doc_freq.to_le_bytes());
+            dictionary.push(if entry.has_positions {
+                TERM_FLAG_POSITIONS
+            } else {
+                0
+            });
         }
 
         let mut block_meta = Vec::with_capacity(self.blocks.len() * BLOCK_META_SIZE);
@@ -547,9 +634,14 @@ impl SegmentWriter {
             .checked_add(FOOTER_SIZE)
             .ok_or(SegmentError::Corrupt("segment exceeds usize"))?;
         let mut file = Vec::with_capacity(capacity);
+        let flags = if self.has_positions {
+            FLAG_POSITIONS
+        } else {
+            0
+        };
         file.extend_from_slice(&SEGMENT_MAGIC);
         file.extend_from_slice(&self.meta.format_version.to_le_bytes());
-        file.extend_from_slice(&0u32.to_le_bytes());
+        file.extend_from_slice(&flags.to_le_bytes());
         file.extend_from_slice(&self.meta.doc_count.to_le_bytes());
         file.extend_from_slice(&dictionary);
         file.extend_from_slice(&self.postings);
@@ -574,7 +666,8 @@ impl SegmentWriter {
         let block_count = u64::try_from(self.blocks.len()).expect("block count fits u64");
         let manifest = SegmentManifest {
             format_version: self.meta.format_version,
-            flags: 0,
+            flags,
+            positions: self.has_positions,
             doc_count: self.meta.doc_count,
             term_count,
             block_count,
@@ -616,8 +709,9 @@ mod tests {
     #[test]
     fn manifest_roundtrips_through_text() {
         let manifest = SegmentManifest {
-            format_version: 1,
-            flags: 0,
+            format_version: 2,
+            flags: 1,
+            positions: true,
             doc_count: 42,
             term_count: 7,
             block_count: 3,
@@ -632,14 +726,15 @@ mod tests {
             SegmentManifest::parse(&text).expect("parse manifest"),
             manifest
         );
-        assert_eq!(text.lines().count(), 12);
+        assert_eq!(text.lines().count(), 13);
     }
 
     #[test]
     fn manifest_parser_rejects_malformed_text() {
         let valid = SegmentManifest {
-            format_version: 1,
+            format_version: 2,
             flags: 0,
+            positions: false,
             doc_count: 1,
             term_count: 1,
             block_count: 1,
@@ -660,6 +755,9 @@ mod tests {
 
         let bad_number = valid.replace("doc_count=1", "doc_count=one");
         assert!(SegmentManifest::parse(&bad_number).is_err());
+
+        let bad_positions = valid.replace("positions=0", "positions=maybe");
+        assert!(SegmentManifest::parse(&bad_positions).is_err());
 
         let bad_crc = valid.replace("data_crc32=0x00000001", "data_crc32=1");
         assert!(SegmentManifest::parse(&bad_crc).is_err());

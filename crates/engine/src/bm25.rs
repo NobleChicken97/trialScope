@@ -16,6 +16,21 @@
 //! scored once per occurrence, so `["asthma", "asthma"]` doubles its
 //! contribution: the query is treated as a bag of terms, matching how a
 //! repeated clause behaves in a boolean query.
+//!
+//! # Phrase scoring
+//!
+//! A quoted phrase is scored by its exact consecutive occurrences:
+//!
+//! ```text
+//! phrase_score(D, P) = pf(D, P) * sum over t in P of idf(t)
+//! ```
+//!
+//! where `pf(D, P)` is the number of positions `p` at which `P[0]` occurs at
+//! `p`, `P[1]` at `p + 1`, and so on (see
+//! [`InMemoryIndex::phrase_matches`]). The IDF sum weights a phrase by the
+//! rarity of its terms; there is deliberately no second saturation term, so
+//! the phrase feature stays additive with the per-term BM25 contributions and
+//! easy to explain. [`Bm25::search_with_phrases`] sums both.
 
 // The public names (`bm25::Bm25`, `bm25::Bm25Params`) are part of the crate
 // API, so the module-name prefix is intentional.
@@ -25,6 +40,7 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap};
 
 use crate::index::InMemoryIndex;
+use crate::query::Query;
 
 /// BM25 free parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -127,6 +143,58 @@ impl<'a> Bm25<'a> {
             .collect()
     }
 
+    /// Scores every document containing the phrase `terms` consecutively.
+    ///
+    /// The contribution is `pf * sum(idf(t))`: the number of exact phrase
+    /// occurrences times the summed IDF of the phrase terms (see the
+    /// [module docs](self#phrase-scoring)). Returns `(doc_id, contribution)`
+    /// pairs sorted by document ID; an empty phrase or an unknown term yields
+    /// no matches.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // Phrase counts stay far below 2^24; f32 is the scoring type.
+    pub fn score_phrase(&self, terms: &[String]) -> Vec<(u32, f32)> {
+        if terms.is_empty() {
+            return Vec::new();
+        }
+        let idf_sum: f32 = terms.iter().map(|term| self.idf(term)).sum();
+        self.index
+            .phrase_matches(terms)
+            .into_iter()
+            .map(|(doc_id, phrase_frequency)| (doc_id, phrase_frequency as f32 * idf_sum))
+            .collect()
+    }
+
+    /// Returns the `k` highest-scoring documents for free-text `terms` plus
+    /// exact `phrases`.
+    ///
+    /// Each term contributes its BM25 score and each phrase its phrase score;
+    /// ordering is deterministic (score descending, then document ID
+    /// ascending).
+    #[must_use]
+    pub fn search_with_phrases(
+        &self,
+        terms: &[String],
+        phrases: &[Vec<String>],
+        k: usize,
+    ) -> Vec<ScoredDoc> {
+        if k == 0 || (terms.is_empty() && phrases.is_empty()) {
+            return Vec::new();
+        }
+
+        let mut scores: BTreeMap<u32, f32> = BTreeMap::new();
+        for term in terms {
+            for (doc_id, contribution) in self.score_term(term) {
+                *scores.entry(doc_id).or_insert(0.0) += contribution;
+            }
+        }
+        for phrase in phrases {
+            for (doc_id, contribution) in self.score_phrase(phrase) {
+                *scores.entry(doc_id).or_insert(0.0) += contribution;
+            }
+        }
+        top_k(&scores, k)
+    }
+
     /// Returns the `k` highest-scoring documents for `query_terms`.
     ///
     /// Ordering is deterministic: score descending, then document ID
@@ -135,44 +203,51 @@ impl<'a> Bm25<'a> {
     /// scores is `O(k)`.
     #[must_use]
     pub fn search(&self, query_terms: &[String], k: usize) -> Vec<ScoredDoc> {
-        if k == 0 || query_terms.is_empty() {
-            return Vec::new();
-        }
-
-        let mut scores: BTreeMap<u32, f32> = BTreeMap::new();
-        for term in query_terms {
-            for (doc_id, contribution) in self.score_term(term) {
-                *scores.entry(doc_id).or_insert(0.0) += contribution;
-            }
-        }
-
-        let mut heap: BinaryHeap<Reverse<RankKey>> = BinaryHeap::with_capacity(k.min(scores.len()));
-        for (&doc_id, &score) in &scores {
-            let candidate = RankKey { score, doc_id };
-            if heap.len() == k {
-                let worst = heap.peek().map(|Reverse(key)| *key);
-                if worst.is_some_and(|worst| candidate <= worst) {
-                    continue;
-                }
-                let _ = heap.pop();
-            }
-            heap.push(Reverse(candidate));
-        }
-
-        let mut results: Vec<ScoredDoc> = heap
-            .into_iter()
-            .map(|Reverse(key)| ScoredDoc {
-                doc_id: key.doc_id,
-                score: key.score,
-            })
-            .collect();
-        results.sort_unstable_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
-                .then_with(|| a.doc_id.cmp(&b.doc_id))
-        });
-        results
+        self.search_with_phrases(query_terms, &[], k)
     }
+
+    /// Scores the positive free-text clauses of a parsed `query`.
+    ///
+    /// [`Clause::Term`](crate::Clause) clauses contribute BM25, and
+    /// [`Clause::Phrase`](crate::Clause) clauses contribute exact phrase
+    /// scores via [`Bm25::score_phrase`]. Field filters and negated clauses
+    /// are ignored here; applying them needs the index-wide document set and
+    /// is the caller's job.
+    #[must_use]
+    pub fn search_query(&self, query: &Query, k: usize) -> Vec<ScoredDoc> {
+        let (terms, phrases) = query.text_terms();
+        self.search_with_phrases(&terms, &phrases, k)
+    }
+}
+
+/// Selects the `k` best documents from accumulated `scores`.
+fn top_k(scores: &BTreeMap<u32, f32>, k: usize) -> Vec<ScoredDoc> {
+    let mut heap: BinaryHeap<Reverse<RankKey>> = BinaryHeap::with_capacity(k.min(scores.len()));
+    for (&doc_id, &score) in scores {
+        let candidate = RankKey { score, doc_id };
+        if heap.len() == k {
+            let worst = heap.peek().map(|Reverse(key)| *key);
+            if worst.is_some_and(|worst| candidate <= worst) {
+                continue;
+            }
+            let _ = heap.pop();
+        }
+        heap.push(Reverse(candidate));
+    }
+
+    let mut results: Vec<ScoredDoc> = heap
+        .into_iter()
+        .map(|Reverse(key)| ScoredDoc {
+            doc_id: key.doc_id,
+            score: key.score,
+        })
+        .collect();
+    results.sort_unstable_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.doc_id.cmp(&b.doc_id))
+    });
+    results
 }
 
 /// Total order used by the bounded heap: better candidates compare greater.
@@ -210,6 +285,8 @@ impl Eq for RankKey {}
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::{Bm25, Bm25Params};
     use crate::index::InMemoryIndex;
 
@@ -387,5 +464,79 @@ mod tests {
             .map(|(_, contribution)| contribution)
             .sum();
         assert_close(score, contributions);
+    }
+
+    #[test]
+    fn phrase_score_is_frequency_times_idf_sum() {
+        let mut index = InMemoryIndex::new();
+        index.add_document(0, "breast cancer breast cancer");
+        index.add_document(1, "breast tissue cancer");
+        let bm25 = Bm25::new(&index, Bm25Params::default());
+
+        let phrase = terms(&["breast", "cancer"]);
+        let scores = bm25.score_phrase(&phrase);
+        assert_eq!(scores.len(), 1, "only document 0 has the phrase");
+        assert_eq!(scores[0].0, 0);
+        let idf_sum = bm25.idf("breast") + bm25.idf("cancer");
+        assert_close(scores[0].1, 2.0 * idf_sum);
+    }
+
+    #[test]
+    fn phrase_score_needs_consecutive_known_terms() {
+        let mut index = InMemoryIndex::new();
+        index.add_document(0, "breast tissue cancer");
+        let bm25 = Bm25::new(&index, Bm25Params::default());
+
+        assert!(bm25.score_phrase(&terms(&["breast", "cancer"])).is_empty());
+        assert!(bm25.score_phrase(&terms(&["breast", "missing"])).is_empty());
+        assert!(bm25.score_phrase(&[]).is_empty());
+    }
+
+    #[test]
+    fn search_with_phrases_adds_term_and_phrase_contributions() {
+        let mut index = InMemoryIndex::new();
+        index.add_document(0, "breast cancer screening");
+        index.add_document(1, "breast cancer");
+        let bm25 = Bm25::new(&index, Bm25Params::default());
+
+        let phrase = vec![terms(&["breast", "cancer"])];
+        let combined = bm25.search_with_phrases(&terms(&["screening"]), &phrase, 10);
+        assert_eq!(
+            combined.iter().map(|doc| doc.doc_id).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+
+        let phrase_scores: BTreeMap<u32, f32> = bm25.score_phrase(&phrase[0]).into_iter().collect();
+        let term_scores: BTreeMap<u32, f32> = bm25.score_term("screening").into_iter().collect();
+        assert_close(combined[0].score, phrase_scores[&0] + term_scores[&0]);
+        assert_close(combined[1].score, phrase_scores[&1]);
+
+        assert!(bm25.search_with_phrases(&[], &[], 10).is_empty());
+        assert!(
+            bm25.search_with_phrases(&terms(&["apple"]), &phrase, 0)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn search_query_scores_phrase_clauses() {
+        let mut index = InMemoryIndex::new();
+        index.add_document(0, "breast cancer screening");
+        index.add_document(1, "breast tissue cancer");
+        index.add_document(2, "screening");
+        let bm25 = Bm25::new(&index, Bm25Params::default());
+
+        let query = crate::query::parse("\"breast cancer\" screening");
+        let results = bm25.search_query(&query, 10);
+        assert_eq!(
+            results.iter().map(|doc| doc.doc_id).collect::<Vec<_>>(),
+            vec![0, 2]
+        );
+
+        let (terms, phrases) = query.text_terms();
+        assert_eq!(
+            bm25.search_query(&query, 10),
+            bm25.search_with_phrases(&terms, &phrases, 10)
+        );
     }
 }

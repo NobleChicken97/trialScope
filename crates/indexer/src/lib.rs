@@ -34,11 +34,13 @@ pub use builder::{
 };
 pub use fields::{FIELD_COUNT, Field, for_each_token};
 pub use postings::{
-    BlockIndex, BlockMeta, DecodeError, POSTINGS_PER_BLOCK, decode_postings, encode_blocks,
-    encode_postings, read_u32, read_u64, write_u32, write_u64,
+    BlockIndex, BlockMeta, DecodeError, POSTINGS_PER_BLOCK, decode_postings,
+    decode_postings_with_positions, encode_blocks, encode_blocks_with_positions, encode_postings,
+    encode_postings_with_positions, read_u32, read_u64, write_u32, write_u64,
 };
 pub use segment::{
-    BLOCK_META_SIZE, FOOTER_SIZE, FORMAT_VERSION, HEADER_SIZE, MANIFEST_FILE, SEGMENT_FILE,
-    SegmentError, SegmentManifest, SegmentMeta, SegmentSummary, SegmentWriter, crc32,
+    BLOCK_META_SIZE, FLAG_POSITIONS, FOOTER_SIZE, FORMAT_VERSION, HEADER_SIZE, MANIFEST_FILE,
+    SEGMENT_FILE, SegmentError, SegmentManifest, SegmentMeta, SegmentSummary, SegmentWriter,
+    TERM_FLAG_POSITIONS, crc32,
 };
 pub use segment_reader::{SegmentReader, TermEntry};

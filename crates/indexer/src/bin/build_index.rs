@@ -38,6 +38,8 @@ struct Args {
     out: PathBuf,
     /// Pending-posting budget that triggers a segment flush.
     memory_postings: usize,
+    /// Whether token positions are stored for position-aware fields.
+    positions: bool,
 }
 
 fn main() -> ExitCode {
@@ -64,6 +66,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
     let mut store = PathBuf::from(DEFAULT_STORE);
     let mut out = PathBuf::from(DEFAULT_OUT);
     let mut memory_postings = DEFAULT_MEMORY_POSTINGS;
+    let mut positions = true;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--store" => store = PathBuf::from(args.next().ok_or("--store needs a value")?),
@@ -74,6 +77,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
                     .parse()
                     .map_err(|_| format!("invalid --memory-postings value {value:?}"))?;
             }
+            "--no-positions" => positions = false,
             "--help" | "-h" => {
                 print_usage();
                 return Ok(None);
@@ -85,13 +89,14 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
         store,
         out,
         memory_postings,
+        positions,
     }))
 }
 
 /// Prints the command-line usage.
 fn print_usage() {
     println!(
-        "usage: build_index [--store DIR] [--out DIR] [--memory-postings N]\n\
+        "usage: build_index [--store DIR] [--out DIR] [--memory-postings N] [--no-positions]\n\
          \n\
          Builds the browsPriv index from a parsed document store.\n\
          \n\
@@ -99,6 +104,8 @@ fn print_usage() {
          \x20 --out DIR             index output directory (default: {DEFAULT_OUT})\n\
          \x20 --memory-postings N   flush a segment after N pending postings\n\
          \x20                       (default: {DEFAULT_MEMORY_POSTINGS})\n\
+         \x20 --no-positions        store term frequencies only (smaller index,\n\
+         \x20                       no phrase queries)\n\
          \x20 -h, --help            print this help"
     );
 }
@@ -110,7 +117,13 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let file = File::open(&docs_path)?;
     let decoder = zstd::stream::read::Decoder::new(BufReader::new(file))?;
 
-    let mut builder = IndexBuilder::create(&args.out, IndexConfig::new(args.memory_postings))?;
+    let mut builder = IndexBuilder::create(
+        &args.out,
+        IndexConfig {
+            memory_postings: args.memory_postings,
+            positions: args.positions,
+        },
+    )?;
     let mut attributes = AttributesBuilder::new();
     let mut doc_id: u32 = 0;
     for value in serde_json::Deserializer::from_reader(decoder).into_iter::<serde_json::Value>() {
@@ -146,6 +159,7 @@ fn render_manifest(args: &Args, summary: &IndexSummary, attributes: &AttributesS
     line("index_version", &INDEX_VERSION);
     line("store", &args.store.display());
     line("memory_postings", &args.memory_postings);
+    line("positions", &u8::from(args.positions));
     line("doc_count", &summary.stats.docs);
     line("segment_count", &summary.segments.len());
     line("term_count", &summary.stats.terms);

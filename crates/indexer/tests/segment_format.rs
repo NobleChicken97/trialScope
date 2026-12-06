@@ -1,12 +1,12 @@
-//! End-to-end tests for segment format v1: round-trip, corruption, version
-//! refusal, determinism and a seeded fuzz loop.
+//! End-to-end tests for segment format v2: round-trip, positions, corruption,
+//! version refusal, determinism and a seeded fuzz loop.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use browspriv_indexer::{
-    MANIFEST_FILE, SEGMENT_FILE, SegmentError, SegmentManifest, SegmentMeta, SegmentReader,
-    SegmentSummary, SegmentWriter, encode_blocks,
+    FLAG_POSITIONS, MANIFEST_FILE, SEGMENT_FILE, SegmentError, SegmentManifest, SegmentMeta,
+    SegmentReader, SegmentSummary, SegmentWriter, encode_blocks,
 };
 
 /// Deterministic pseudo-random generator (64-bit LCG, MMIX constants).
@@ -245,32 +245,108 @@ fn unknown_format_version_is_refused() {
     let dir = test_dir("version");
     write_sample_segment(&dir);
     let path = dir.join(SEGMENT_FILE);
-    let mut bytes = fs::read(&path).expect("read segment");
-    bytes[4..8].copy_from_slice(&2u32.to_le_bytes());
-    fs::write(&path, &bytes).expect("write version 2 header");
+    let original = fs::read(&path).expect("read segment");
 
+    // An old v1 file is refused: the layout changed in v2.
+    let mut bytes = original.clone();
+    bytes[4..8].copy_from_slice(&1u32.to_le_bytes());
+    fs::write(&path, &bytes).expect("write version 1 header");
     assert!(matches!(
         SegmentReader::open(&dir),
         Err(SegmentError::UnsupportedVersion {
-            found: 2,
-            supported: 1
+            found: 1,
+            supported: 2
+        })
+    ));
+
+    // So is a future version.
+    let mut bytes = original.clone();
+    bytes[4..8].copy_from_slice(&3u32.to_le_bytes());
+    fs::write(&path, &bytes).expect("write version 3 header");
+    assert!(matches!(
+        SegmentReader::open(&dir),
+        Err(SegmentError::UnsupportedVersion {
+            found: 3,
+            supported: 2
         })
     ));
 
     let writer_dir = test_dir("version-writer");
-    assert!(matches!(
-        SegmentWriter::create(
-            &writer_dir,
-            SegmentMeta {
-                doc_count: 1,
-                format_version: 2,
-            }
-        ),
-        Err(SegmentError::UnsupportedVersion {
-            found: 2,
-            supported: 1
-        })
-    ));
+    for refused in [1u32, 3] {
+        assert!(matches!(
+            SegmentWriter::create(
+                &writer_dir,
+                SegmentMeta {
+                    doc_count: 1,
+                    format_version: refused,
+                }
+            ),
+            Err(SegmentError::UnsupportedVersion {
+                found,
+                supported: 2
+            }) if found == refused
+        ));
+    }
+}
+
+#[test]
+fn positions_round_trip_through_the_segment() {
+    let dir = test_dir("positions");
+    let mut writer = SegmentWriter::create(&dir, SegmentMeta::new(10)).expect("create");
+    writer.add_term("plain", &[(0, 2), (3, 1)]);
+    writer.add_term_with_positions("with-positions", &[(0, vec![0, 4, 9]), (7, vec![2])]);
+    writer.finish().expect("finish");
+
+    let reader = SegmentReader::open(&dir).expect("open");
+    let plain = reader.term("plain").expect("plain term");
+    assert!(!plain.has_positions);
+    let positioned = reader.term("with-positions").expect("positioned term");
+    assert!(positioned.has_positions);
+
+    assert_eq!(
+        reader.postings("with-positions").expect("postings"),
+        vec![(0, 3), (7, 1)]
+    );
+    assert_eq!(
+        reader
+            .postings_with_positions("with-positions")
+            .expect("postings with positions"),
+        vec![(0, vec![0, 4, 9]), (7, vec![2])]
+    );
+    // Terms without positions decode to empty position vectors.
+    assert_eq!(
+        reader
+            .postings_with_positions("plain")
+            .expect("plain positions"),
+        vec![(0, Vec::new()), (3, Vec::new())]
+    );
+
+    let manifest = SegmentManifest::load(&dir).expect("manifest");
+    assert_eq!(manifest.format_version, 2);
+    assert!(manifest.positions);
+    assert_eq!(manifest.flags, FLAG_POSITIONS);
+}
+
+#[test]
+fn segments_without_positions_record_the_flag_as_off() {
+    let dir = test_dir("no-positions");
+    let mut writer = SegmentWriter::create(&dir, SegmentMeta::new(5)).expect("create");
+    writer.add_term("plain", &[(0, 1)]);
+    writer.finish().expect("finish");
+
+    let manifest = SegmentManifest::load(&dir).expect("manifest");
+    assert!(!manifest.positions);
+    assert_eq!(manifest.flags, 0);
+    let reader = SegmentReader::open(&dir).expect("open");
+    assert!(!reader.term("plain").expect("term").has_positions);
+}
+
+#[test]
+#[should_panic(expected = "strictly increase")]
+fn out_of_order_positions_panic() {
+    let dir = test_dir("position-order");
+    let mut writer = SegmentWriter::create(&dir, SegmentMeta::new(5)).expect("create");
+    writer.add_term_with_positions("a", &[(0, vec![3, 3])]);
 }
 
 #[test]
@@ -290,7 +366,7 @@ fn output_is_deterministic() {
     assert_eq!(manifest_a, manifest_b);
 
     let manifest = SegmentManifest::load(&dir_a).expect("load manifest");
-    assert_eq!(manifest.format_version, 1);
+    assert_eq!(manifest.format_version, 2);
     assert_eq!(manifest.doc_count, summary_a.doc_count);
     assert_eq!(manifest.term_count, summary_a.term_count);
     assert_eq!(manifest.block_count, summary_a.block_count);
@@ -332,18 +408,51 @@ fn deterministic_fuzz_roundtrips_random_segments() {
                     _ => break,
                 }
             }
-            writer.add_term(term, &postings);
-            expected.push((term.clone(), postings));
+            // Half the terms carry positions, so both posting modes are fuzzed.
+            let with_positions = if rng.next_u32() % 2 == 0 {
+                None
+            } else {
+                let mut list = Vec::with_capacity(postings.len());
+                for &(doc, tf) in &postings {
+                    let mut positions = Vec::with_capacity(usize::try_from(tf).unwrap());
+                    let mut position = rng.next_u32() % 5;
+                    for _ in 0..tf {
+                        positions.push(position);
+                        position += 1 + rng.next_u32() % 10;
+                    }
+                    list.push((doc, positions));
+                }
+                Some(list)
+            };
+            match &with_positions {
+                Some(list) => writer.add_term_with_positions(term, list),
+                None => writer.add_term(term, &postings),
+            }
+            expected.push((term.clone(), postings, with_positions));
         }
         writer.finish().expect("finish fuzz segment");
 
         let reader = SegmentReader::open(&dir).expect("open fuzz segment");
         assert_eq!(reader.doc_count(), doc_count, "case {case}");
         assert_eq!(reader.term_count(), expected.len(), "case {case}");
-        for (term, postings) in &expected {
+        for (term, postings, with_positions) in &expected {
             assert_eq!(
                 &reader.postings(term).expect("fuzz postings"),
                 postings,
+                "case {case} term {term:?}"
+            );
+            let expected_positions: Vec<(u32, Vec<u32>)> = match with_positions {
+                Some(list) => list.clone(),
+                None => postings
+                    .iter()
+                    .map(|&(doc, _tf)| (doc, Vec::new()))
+                    .collect(),
+            };
+            assert_eq!(
+                reader
+                    .postings_with_positions(term)
+                    .expect("fuzz positions"),
+                expected_positions,
                 "case {case} term {term:?}"
             );
         }

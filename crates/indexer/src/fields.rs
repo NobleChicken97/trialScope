@@ -108,6 +108,20 @@ impl Field {
     pub fn term_key(self, term: &str) -> String {
         format!("{}:{term}", self.id())
     }
+
+    /// Whether the builder stores token positions for this field by default.
+    ///
+    /// Positions exist for phrase queries. PRD decision D7 turns them on for
+    /// the title, summary and eligibility text; every other field carries term
+    /// frequencies only until a measurement says positions are worth their
+    /// size there.
+    #[must_use]
+    pub const fn stores_positions(self) -> bool {
+        matches!(
+            self,
+            Self::BriefTitle | Self::OfficialTitle | Self::Summary | Self::EligibilityText
+        )
+    }
 }
 
 /// Reads a non-empty trimmed string field.

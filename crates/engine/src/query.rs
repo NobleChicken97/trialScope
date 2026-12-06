@@ -115,6 +115,33 @@ impl Query {
     pub fn is_empty(&self) -> bool {
         self.clauses.is_empty()
     }
+
+    /// Positive free-text content of the query: single terms and phrase term
+    /// sequences, in clause order.
+    ///
+    /// Field filters and negated clauses are omitted. This is the input of the
+    /// engine scorers ([`Bm25::search_with_phrases`](crate::Bm25::search_with_phrases));
+    /// filters and negation are applied by the caller on top.
+    #[must_use]
+    pub fn text_terms(&self) -> (Vec<String>, Vec<Vec<String>>) {
+        let mut terms = Vec::new();
+        let mut phrases = Vec::new();
+        for clause in &self.clauses {
+            match clause {
+                Clause::Term {
+                    term,
+                    negated: false,
+                } => terms.push(term.clone()),
+                Clause::Phrase {
+                    terms: phrase,
+                    negated: false,
+                    ..
+                } => phrases.push(phrase.clone()),
+                _ => {}
+            }
+        }
+        (terms, phrases)
+    }
 }
 
 /// Parses `input` into a [`Query`].
@@ -338,6 +365,17 @@ mod tests {
                     negated: true,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn text_terms_keeps_positive_terms_and_phrases() {
+        let query = parse("diabetes \"breast cancer\" -placebo phase:3 -\"beta cell\"");
+        let (terms, phrases) = query.text_terms();
+        assert_eq!(terms, vec!["diabetes".to_string()]);
+        assert_eq!(
+            phrases,
+            vec![vec!["breast".to_string(), "cancer".to_string()]]
         );
     }
 

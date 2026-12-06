@@ -21,6 +21,21 @@
 //! must therefore be at least one. Decoding rejects zero deltas, doc ids that
 //! overflow `u32`, over-long varints and truncated input.
 //!
+//! # Posting list format v2 (positions)
+//!
+//! A position-aware posting list stores one more varint per term occurrence:
+//!
+//! ```text
+//! (doc-id delta, tf, position delta...) repeated tf times per posting
+//! ```
+//!
+//! Each posting carries exactly `tf` positions, strictly increasing within the
+//! document. The first position is stored absolutely (position `0` is valid);
+//! every later position is stored as the difference from the previous one and
+//! must therefore be at least one. Positions are token ordinals inside one
+//! field, so `pos + 1` is the next token of the same field. Decoding rejects a
+//! zero position delta, a position that overflows `u32`, and truncated input.
+//!
 //! # Block layout
 //!
 //! Postings are grouped into fixed blocks of [`POSTINGS_PER_BLOCK`] (128)
@@ -48,6 +63,10 @@ pub enum DecodeError {
     ZeroDelta,
     /// Adding a delta to the previous doc id overflowed `u32`.
     DocIdOverflow,
+    /// A position delta was zero; positions must strictly increase.
+    ZeroPositionDelta,
+    /// Adding a delta to the previous position overflowed `u32`.
+    PositionOverflow,
 }
 
 impl fmt::Display for DecodeError {
@@ -57,6 +76,10 @@ impl fmt::Display for DecodeError {
             Self::VarintOverflow => f.write_str("varint does not fit the target integer type"),
             Self::ZeroDelta => f.write_str("doc-id delta is zero; doc ids must strictly increase"),
             Self::DocIdOverflow => f.write_str("doc id overflows u32 when adding its delta"),
+            Self::ZeroPositionDelta => {
+                f.write_str("position delta is zero; positions must strictly increase")
+            }
+            Self::PositionOverflow => f.write_str("position overflows u32 when adding its delta"),
         }
     }
 }
@@ -178,9 +201,111 @@ pub fn decode_postings(mut input: &[u8]) -> Result<Vec<(u32, u32)>, DecodeError>
     Ok(postings)
 }
 
+/// Encodes a position-aware posting list in format v2.
+///
+/// Each `(doc_id, positions)` pair is stored as a doc-id delta, the term
+/// frequency (`positions.len()`), and the position delta sequence described in
+/// the [module docs](self). `postings` must be strictly increasing by doc id
+/// and every position list must be strictly increasing.
+///
+/// # Panics
+///
+/// Panics if the doc ids are not strictly increasing, if a position list is
+/// not strictly increasing, if the first doc id is `u32::MAX`, or if a
+/// position count or position does not fit a `u32`.
+#[must_use]
+pub fn encode_postings_with_positions(postings: &[(u32, Vec<u32>)]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(postings.len() * 2);
+    let mut previous = None;
+    for (doc_id, positions) in postings {
+        push_positions(&mut out, previous, *doc_id, positions);
+        previous = Some(*doc_id);
+    }
+    out
+}
+
+/// Decodes a position-aware posting list in format v2.
+///
+/// The term frequency of each posting is the length of its position vector.
+///
+/// # Errors
+///
+/// Returns [`DecodeError::Truncated`] for a cut-off stream,
+/// [`DecodeError::ZeroDelta`] or [`DecodeError::DocIdOverflow`] for a bad
+/// doc-id delta, [`DecodeError::ZeroPositionDelta`] or
+/// [`DecodeError::PositionOverflow`] for a bad position delta, and
+/// [`DecodeError::VarintOverflow`] for an over-long varint.
+pub fn decode_postings_with_positions(
+    mut input: &[u8],
+) -> Result<Vec<(u32, Vec<u32>)>, DecodeError> {
+    let mut postings = Vec::new();
+    let mut previous_doc: Option<u32> = None;
+    while !input.is_empty() {
+        let delta = read_u32(&mut input)?;
+        let tf = read_u32(&mut input)?;
+        if delta == 0 {
+            return Err(DecodeError::ZeroDelta);
+        }
+        let doc_id = match previous_doc {
+            None => delta - 1,
+            Some(prev) => prev.checked_add(delta).ok_or(DecodeError::DocIdOverflow)?,
+        };
+        // Every position takes at least one byte, so the remaining input
+        // bounds the allocation a malformed `tf` can request.
+        let capacity = usize::try_from(tf).unwrap_or(usize::MAX).min(input.len());
+        let mut positions = Vec::with_capacity(capacity);
+        let mut previous_position: Option<u32> = None;
+        for _ in 0..tf {
+            let position_delta = read_u32(&mut input)?;
+            let position = match previous_position {
+                None => position_delta,
+                Some(prev) => {
+                    if position_delta == 0 {
+                        return Err(DecodeError::ZeroPositionDelta);
+                    }
+                    prev.checked_add(position_delta)
+                        .ok_or(DecodeError::PositionOverflow)?
+                }
+            };
+            positions.push(position);
+            previous_position = Some(position);
+        }
+        postings.push((doc_id, positions));
+        previous_doc = Some(doc_id);
+    }
+    Ok(postings)
+}
+
 /// Appends one `(delta, tf)` pair, enforcing the encoder's preconditions.
 fn push_pair(out: &mut Vec<u8>, previous: Option<u32>, doc_id: u32, tf: u32) {
-    let delta = match previous {
+    write_u32(out, doc_delta(previous, doc_id));
+    write_u32(out, tf);
+}
+
+/// Appends one `(doc-id delta, tf, position deltas)` posting.
+fn push_positions(out: &mut Vec<u8>, previous: Option<u32>, doc_id: u32, positions: &[u32]) {
+    write_u32(out, doc_delta(previous, doc_id));
+    write_u32(
+        out,
+        u32::try_from(positions.len()).expect("position count must fit u32"),
+    );
+    let mut previous_position: Option<u32> = None;
+    for &position in positions {
+        match previous_position {
+            None => write_u32(out, position),
+            Some(prev) => {
+                assert!(position > prev, "positions must strictly increase");
+                write_u32(out, position - prev);
+            }
+        }
+        previous_position = Some(position);
+    }
+}
+
+/// Returns the doc-id delta for `doc_id`, enforcing the encoder's
+/// preconditions.
+fn doc_delta(previous: Option<u32>, doc_id: u32) -> u32 {
+    match previous {
         None => doc_id
             .checked_add(1)
             .expect("first doc id must be below u32::MAX"),
@@ -188,9 +313,7 @@ fn push_pair(out: &mut Vec<u8>, previous: Option<u32>, doc_id: u32, tf: u32) {
             assert!(doc_id > prev, "doc ids must strictly increase");
             doc_id - prev
         }
-    };
-    write_u32(out, delta);
-    write_u32(out, tf);
+    }
 }
 
 /// Metadata for one block of postings.
@@ -270,18 +393,48 @@ impl BlockIndex {
 /// id of `u32::MAX`.
 #[must_use]
 pub fn encode_blocks(postings: &[(u32, u32)]) -> (Vec<u8>, BlockIndex) {
-    let mut out = Vec::with_capacity(postings.len() * 2);
-    let mut blocks = Vec::with_capacity(postings.len().div_ceil(POSTINGS_PER_BLOCK));
+    encode_blocks_with(postings, |out, previous, &(doc_id, tf)| {
+        push_pair(out, previous, doc_id, tf);
+        doc_id
+    })
+}
+
+/// Encodes a position-aware posting list and builds its [`BlockIndex`].
+///
+/// The returned bytes are identical to the output of
+/// [`encode_postings_with_positions`].
+///
+/// # Panics
+///
+/// Same as [`encode_postings_with_positions`]: panics on non-increasing doc
+/// ids or positions, or a first doc id of `u32::MAX`.
+#[must_use]
+pub fn encode_blocks_with_positions(postings: &[(u32, Vec<u32>)]) -> (Vec<u8>, BlockIndex) {
+    encode_blocks_with(postings, |out, previous, (doc_id, positions)| {
+        push_positions(out, previous, *doc_id, positions);
+        *doc_id
+    })
+}
+
+/// Shared block-building loop: `encode` writes one item and returns its doc id.
+fn encode_blocks_with<T>(
+    items: &[T],
+    mut encode: impl FnMut(&mut Vec<u8>, Option<u32>, &T) -> u32,
+) -> (Vec<u8>, BlockIndex) {
+    let mut out = Vec::with_capacity(items.len() * 2);
+    let mut blocks = Vec::with_capacity(items.len().div_ceil(POSTINGS_PER_BLOCK));
     let mut previous = None;
-    for (position, &(doc_id, tf)) in postings.iter().enumerate() {
-        if position.is_multiple_of(POSTINGS_PER_BLOCK) {
+    for (position, item) in items.iter().enumerate() {
+        let block_start = position.is_multiple_of(POSTINGS_PER_BLOCK);
+        let byte_offset = out.len();
+        let doc_id = encode(&mut out, previous, item);
+        if block_start {
             blocks.push(BlockMeta {
                 first_doc_id: doc_id,
-                byte_offset: out.len(),
+                byte_offset,
                 max_score: 0.0,
             });
         }
-        push_pair(&mut out, previous, doc_id, tf);
         previous = Some(doc_id);
     }
     (out, BlockIndex { blocks })
@@ -290,8 +443,9 @@ pub fn encode_blocks(postings: &[(u32, u32)]) -> (Vec<u8>, BlockIndex) {
 #[cfg(test)]
 mod tests {
     use super::{
-        BlockIndex, POSTINGS_PER_BLOCK, decode_postings, encode_blocks, encode_postings, read_u32,
-        read_u64, write_u32, write_u64,
+        BlockIndex, POSTINGS_PER_BLOCK, decode_postings, decode_postings_with_positions,
+        encode_blocks, encode_blocks_with_positions, encode_postings,
+        encode_postings_with_positions, read_u32, read_u64, write_u32, write_u64,
     };
 
     /// Deterministic pseudo-random generator (64-bit LCG, MMIX constants).
@@ -512,6 +666,83 @@ mod tests {
     }
 
     #[test]
+    fn position_lists_roundtrip() {
+        let postings = vec![
+            (0u32, vec![0u32]),
+            (1, vec![0, 1, 2]),
+            (7, vec![5, 9, 100, u32::MAX - 1]),
+            (10, vec![]),
+        ];
+        let bytes = encode_postings_with_positions(&postings);
+        assert_eq!(decode_postings_with_positions(&bytes), Ok(postings));
+    }
+
+    #[test]
+    fn position_encoding_is_delta_coded() {
+        // doc 0 -> delta 1; tf 2; first position 3; then 10 - 3 = 7.
+        let bytes = encode_postings_with_positions(&[(0, vec![3, 10])]);
+        assert_eq!(bytes, [1, 2, 3, 7]);
+    }
+
+    #[test]
+    fn zero_position_delta_errors() {
+        // doc 0, tf 2, positions 3 then a zero delta.
+        let mut bytes = Vec::new();
+        write_u32(&mut bytes, 1);
+        write_u32(&mut bytes, 2);
+        write_u32(&mut bytes, 3);
+        write_u32(&mut bytes, 0);
+        assert_eq!(
+            decode_postings_with_positions(&bytes),
+            Err(super::DecodeError::ZeroPositionDelta)
+        );
+    }
+
+    #[test]
+    fn position_overflow_errors() {
+        let mut bytes = Vec::new();
+        write_u32(&mut bytes, 1);
+        write_u32(&mut bytes, 2);
+        write_u32(&mut bytes, u32::MAX);
+        write_u32(&mut bytes, 1);
+        assert_eq!(
+            decode_postings_with_positions(&bytes),
+            Err(super::DecodeError::PositionOverflow)
+        );
+    }
+
+    #[test]
+    fn truncated_position_stream_errors_or_shorter_prefix() {
+        let postings = vec![(0, vec![0, 2, 5]), (3, vec![1])];
+        let bytes = encode_postings_with_positions(&postings);
+        for cut in 0..bytes.len() {
+            match decode_postings_with_positions(&bytes[..cut]) {
+                Ok(decoded) => {
+                    assert_eq!(decoded, postings[..decoded.len()], "cut {cut}");
+                }
+                Err(super::DecodeError::Truncated) => {}
+                Err(other) => panic!("unexpected error at cut {cut}: {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn position_block_index_groups_by_128() {
+        let postings: Vec<(u32, Vec<u32>)> =
+            (0..300u32).map(|index| (index, vec![index])).collect();
+        let (bytes, index) = encode_blocks_with_positions(&postings);
+        assert_eq!(bytes, encode_postings_with_positions(&postings));
+        assert_eq!(index.len(), 3);
+        assert_eq!(index.blocks()[0].first_doc_id, 0);
+        assert_eq!(index.blocks()[1].first_doc_id, 128);
+        assert_eq!(index.blocks()[2].first_doc_id, 256);
+        assert_eq!(
+            index.blocks()[1].byte_offset,
+            encode_postings_with_positions(&postings[..128]).len()
+        );
+    }
+
+    #[test]
     fn block_index_groups_postings_by_128() {
         for (len, expected_blocks) in [
             (0, 0),
@@ -608,6 +839,30 @@ mod tests {
                 corrupted[position] ^= 1 << bit;
                 let _ = decode_postings(&corrupted);
             }
+
+            // Position-aware lists round-trip too, including empty lists.
+            let len = rng.next_usize(30);
+            let mut with_positions: Vec<(u32, Vec<u32>)> = Vec::with_capacity(len);
+            let mut doc = rng.next_u32() % 500;
+            for _ in 0..len {
+                let tf = rng.next_usize(6);
+                let mut positions = Vec::with_capacity(tf);
+                let mut position = rng.next_usize(20);
+                for _ in 0..tf {
+                    positions.push(u32::try_from(position).expect("fuzz positions stay small"));
+                    position += 1 + rng.next_usize(10);
+                }
+                with_positions.push((doc, positions));
+                doc = doc
+                    .checked_add(1 + rng.next_u32() % 100)
+                    .expect("fuzz doc ids stay well below u32::MAX");
+            }
+            let position_bytes = encode_postings_with_positions(&with_positions);
+            assert_eq!(
+                decode_postings_with_positions(&position_bytes).expect("encoded positions decode"),
+                with_positions,
+                "case {case}"
+            );
 
             // Varint round-trip alongside, over the full u64 range.
             let value = (u64::from(rng.next_u32()) << 32) | u64::from(rng.next_u32());

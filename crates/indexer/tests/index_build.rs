@@ -12,6 +12,7 @@ use browspriv_indexer::attributes::{
     SEX_FEMALE, SEX_MALE, STATUS_COMPLETED, STATUS_RECRUITING, STATUS_UNKNOWN, days_since_epoch,
 };
 use browspriv_indexer::builder::{BuildError, IndexBuilder, IndexConfig, SEGMENTS_DIR};
+use browspriv_indexer::segment::SegmentManifest;
 use serde_json::{Value, json};
 
 /// Creates (and empties) a per-test directory under the cargo temp dir.
@@ -201,6 +202,78 @@ fn tiny_set_round_trips_through_segments() {
     );
     assert_eq!(reader.postings("6:diabetes").expect("read"), vec![(1, 1)]);
     assert_eq!(reader.term("0:missing"), None);
+}
+
+#[test]
+fn builder_stores_positions_for_selected_fields() {
+    let dir = test_dir("positions");
+    let docs = sample_docs();
+    build(&dir, &docs, 1_000_000);
+
+    let segment_dir = dir.join(SEGMENTS_DIR).join("seg-000000");
+    let reader = SegmentReader::open(&segment_dir).expect("open segment");
+
+    // brief_title doc 0: "Breast Cancer Trial" -> breast@0, cancer@1.
+    assert!(reader.term("0:breast").expect("term").has_positions);
+    assert_eq!(
+        reader.postings_with_positions("0:breast").expect("read"),
+        vec![(0, vec![0]), (2, vec![0])]
+    );
+    assert_eq!(
+        reader.postings_with_positions("0:cancer").expect("read"),
+        vec![(0, vec![1]), (2, vec![1])]
+    );
+    // eligibility_text doc 0: "... adults with breast cancer." -> breast@3, cancer@4.
+    assert_eq!(
+        reader
+            .postings_with_positions("6:breast")
+            .expect("read eligibility"),
+        vec![(0, vec![3])]
+    );
+    assert_eq!(
+        reader
+            .postings_with_positions("6:cancer")
+            .expect("read eligibility"),
+        vec![(0, vec![4])]
+    );
+
+    // A field outside the D7 selection keeps frequencies only.
+    assert!(!reader.term("4:obesity").expect("term").has_positions);
+    assert_eq!(
+        reader.postings_with_positions("4:obesity").expect("read"),
+        vec![(0, Vec::new()), (1, Vec::new())]
+    );
+    assert!(
+        SegmentManifest::load(&segment_dir)
+            .expect("manifest")
+            .positions
+    );
+}
+
+#[test]
+fn builder_can_disable_positions() {
+    let dir = test_dir("positions-off");
+    let mut builder = IndexBuilder::create(&dir, IndexConfig::without_positions(1_000_000))
+        .expect("create builder");
+    for (doc_id, doc) in sample_docs().iter().enumerate() {
+        builder
+            .add_document(u32::try_from(doc_id).expect("doc id fits u32"), doc)
+            .expect("add document");
+    }
+    builder.finish().expect("finish");
+
+    let segment_dir = dir.join(SEGMENTS_DIR).join("seg-000000");
+    let reader = SegmentReader::open(&segment_dir).expect("open segment");
+    assert!(!reader.term("0:breast").expect("term").has_positions);
+    assert_eq!(
+        reader.postings_with_positions("0:breast").expect("read"),
+        vec![(0, Vec::new()), (2, Vec::new())]
+    );
+    assert!(
+        !SegmentManifest::load(&segment_dir)
+            .expect("manifest")
+            .positions
+    );
 }
 
 #[test]

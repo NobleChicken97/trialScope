@@ -7,19 +7,25 @@
 //! regardless of insertion order.
 //!
 //! Documents are indexed with the crate [tokenizer](crate::tokenize), so
-//! indexing and querying share exactly the same normalization.
+//! indexing and querying share exactly the same normalization. Every posting
+//! keeps the token positions of its occurrences, which is what
+//! [`InMemoryIndex::phrase_matches`] uses to verify that phrase terms are
+//! consecutive (`pos + 1`, `pos + 2`, ...).
 
 use std::collections::BTreeMap;
 
 use crate::tokenize;
 
-/// One posting: a document that contains a term and its term frequency.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One posting: a document that contains a term, its term frequency and the
+/// token positions of its occurrences (in increasing order).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Posting {
     /// Identifier of the document containing the term.
     pub doc_id: u32,
     /// Number of occurrences of the term in that document.
     pub tf: u32,
+    /// Token positions of the occurrences, in increasing order.
+    pub positions: Vec<u32>,
 }
 
 /// In-memory inverted index over tokenized documents.
@@ -47,7 +53,8 @@ impl InMemoryIndex {
     /// Tokenizes `text` and adds it as document `doc_id`.
     ///
     /// The document length is the number of tokens produced by the
-    /// tokenizer, and each term's posting records how often it occurred.
+    /// tokenizer, and each term's posting records how often it occurred and at
+    /// which token positions.
     ///
     /// # Panics
     ///
@@ -60,19 +67,31 @@ impl InMemoryIndex {
             "document ID {doc_id} was added twice"
         );
 
-        let mut frequencies: BTreeMap<String, u32> = BTreeMap::new();
+        let mut occurrences: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+        let mut length = 0u32;
         for token in tokenize(text) {
-            *frequencies.entry(token.term.into_owned()).or_insert(0) += 1;
+            occurrences
+                .entry(token.term.into_owned())
+                .or_default()
+                .push(length);
+            length += 1;
         }
 
-        let length: u32 = frequencies.values().copied().sum();
         self.doc_lengths.insert(doc_id, length);
         self.term_count += u64::from(length);
 
-        for (term, tf) in frequencies {
+        for (term, positions) in occurrences {
+            let tf = u32::try_from(positions.len()).expect("token count fits u32");
             let list = self.postings.entry(term).or_default();
-            let position = list.partition_point(|posting| posting.doc_id < doc_id);
-            list.insert(position, Posting { doc_id, tf });
+            let index = list.partition_point(|posting| posting.doc_id < doc_id);
+            list.insert(
+                index,
+                Posting {
+                    doc_id,
+                    tf,
+                    positions,
+                },
+            );
         }
     }
 
@@ -115,6 +134,43 @@ impl InMemoryIndex {
         self.postings.get(term).map_or(0, Vec::len)
     }
 
+    /// Documents where `terms` occur consecutively, in order, with the number
+    /// of phrase occurrences per document.
+    ///
+    /// An occurrence starts at a position `p` where `terms[0]` is at `p`,
+    /// `terms[1]` at `p + 1`, and so on. Occurrences may overlap: the phrase
+    /// `["a", "a"]` matches `a a a` twice. Results are ordered by document ID
+    /// and only include documents containing every term.
+    #[must_use]
+    pub fn phrase_matches(&self, terms: &[String]) -> Vec<(u32, u32)> {
+        let Some(first_term) = terms.first() else {
+            return Vec::new();
+        };
+        let lists: Vec<&[Posting]> = terms.iter().map(|term| self.postings(term)).collect();
+        if lists.iter().any(|list| list.is_empty()) {
+            return Vec::new();
+        }
+
+        let mut matches = Vec::new();
+        'docs: for posting in self.postings(first_term) {
+            let doc_id = posting.doc_id;
+            let mut position_lists: Vec<&[u32]> = Vec::with_capacity(lists.len());
+            position_lists.push(&posting.positions);
+            for list in &lists[1..] {
+                let Ok(index) = list.binary_search_by_key(&doc_id, |candidate| candidate.doc_id)
+                else {
+                    continue 'docs;
+                };
+                position_lists.push(&list[index].positions);
+            }
+            let count = count_phrase_occurrences(&position_lists);
+            if count > 0 {
+                matches.push((doc_id, count));
+            }
+        }
+        matches
+    }
+
     /// Average document length in tokens, or `0.0` for an empty index.
     #[must_use]
     #[allow(clippy::cast_precision_loss)] // Token counts stay far below 2^24; f32 is the scoring type.
@@ -136,15 +192,48 @@ impl InMemoryIndex {
     }
 }
 
+/// Counts starts in the first position list where every following list
+/// contains `start + offset`.
+fn count_phrase_occurrences(position_lists: &[&[u32]]) -> u32 {
+    let Some((first, rest)) = position_lists.split_first() else {
+        return 0;
+    };
+    let mut count = 0u32;
+    for &start in *first {
+        let mut matches = true;
+        for (offset, positions) in rest.iter().enumerate() {
+            let offset = u32::try_from(offset + 1).expect("phrase length fits u32");
+            let Some(target) = start.checked_add(offset) else {
+                matches = false;
+                break;
+            };
+            if positions.binary_search(&target).is_err() {
+                matches = false;
+                break;
+            }
+        }
+        if matches {
+            count += 1;
+        }
+    }
+    count
+}
+
 #[cfg(test)]
 mod tests {
     use super::InMemoryIndex;
+    use crate::test_support::Rng;
+    use crate::tokenize;
 
     fn assert_close(actual: f32, expected: f32) {
         assert!(
             (actual - expected).abs() <= 1e-6,
             "expected {expected}, got {actual}"
         );
+    }
+
+    fn terms(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| (*word).to_owned()).collect()
     }
 
     #[test]
@@ -160,6 +249,107 @@ mod tests {
         assert_eq!(postings[0].tf, 2);
         assert_eq!(postings[1].tf, 1);
         assert_eq!(postings[2].tf, 1);
+    }
+
+    #[test]
+    fn postings_carry_token_positions() {
+        let mut index = InMemoryIndex::new();
+        index.add_document(0, "alpha beta alpha");
+
+        let alpha = &index.postings("alpha")[0];
+        assert_eq!(alpha.tf, 2);
+        assert_eq!(alpha.positions, vec![0, 2]);
+        assert_eq!(index.postings("beta")[0].positions, vec![1]);
+    }
+
+    #[test]
+    fn phrase_matches_only_consecutive_positions() {
+        let mut index = InMemoryIndex::new();
+        index.add_document(0, "breast cancer screening");
+        index.add_document(1, "breast tissue cancer");
+        index.add_document(2, "cancer breast");
+        index.add_document(3, "breast cancer breast cancer");
+
+        assert_eq!(
+            index.phrase_matches(&terms(&["breast", "cancer"])),
+            vec![(0, 1), (3, 2)]
+        );
+    }
+
+    #[test]
+    fn multi_term_phrase_requires_every_term_in_order() {
+        let mut index = InMemoryIndex::new();
+        index.add_document(0, "her2 positive breast cancer");
+        index.add_document(1, "her2 positive and breast cancer");
+        index.add_document(2, "positive her2 breast cancer");
+
+        assert_eq!(
+            index.phrase_matches(&terms(&["her2", "positive", "breast", "cancer"])),
+            vec![(0, 1)]
+        );
+    }
+
+    #[test]
+    fn phrase_with_missing_term_matches_nothing() {
+        let mut index = InMemoryIndex::new();
+        index.add_document(0, "breast cancer");
+
+        assert!(
+            index
+                .phrase_matches(&terms(&["breast", "diabetes"]))
+                .is_empty()
+        );
+        assert!(index.phrase_matches(&[]).is_empty());
+    }
+
+    #[test]
+    fn phrase_occurrences_may_overlap() {
+        let mut index = InMemoryIndex::new();
+        index.add_document(0, "a a a");
+        assert_eq!(index.phrase_matches(&terms(&["a", "a"])), vec![(0, 2)]);
+    }
+
+    #[test]
+    fn phrase_matches_agree_with_brute_force_on_random_documents() {
+        let vocab = ["breast", "cancer", "trial", "her2", "positive", "therapy"];
+        let mut rng = Rng::new(0xBEEF_5EED);
+        let mut texts = Vec::new();
+        let mut index = InMemoryIndex::new();
+        for doc_id in 0..100u32 {
+            let len = rng.below(30);
+            let words: Vec<&str> = (0..len).map(|_| vocab[rng.below(vocab.len())]).collect();
+            let text = words.join(" ");
+            index.add_document(doc_id, &text);
+            texts.push(text);
+        }
+
+        for phrase in [
+            vec!["breast", "cancer"],
+            vec!["cancer", "breast"],
+            vec!["her2", "positive"],
+            vec!["positive", "breast", "cancer"],
+            vec!["trial", "therapy"],
+        ] {
+            let phrase: Vec<String> = phrase.into_iter().map(str::to_owned).collect();
+            let mut brute = Vec::new();
+            for (doc_id, text) in texts.iter().enumerate() {
+                let tokens: Vec<String> = tokenize(text)
+                    .into_iter()
+                    .map(|token| token.term.into_owned())
+                    .collect();
+                let mut count = 0u32;
+                for start in 0..=tokens.len().saturating_sub(phrase.len()) {
+                    if phrase.len() <= tokens.len() && tokens[start..start + phrase.len()] == phrase
+                    {
+                        count += 1;
+                    }
+                }
+                if count > 0 {
+                    brute.push((u32::try_from(doc_id).expect("100 docs fit u32"), count));
+                }
+            }
+            assert_eq!(index.phrase_matches(&phrase), brute, "phrase {phrase:?}");
+        }
     }
 
     #[test]
