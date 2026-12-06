@@ -1,13 +1,14 @@
-//! Shared server state: the on-disk segments, the in-memory document store,
-//! the attribute columns, the index manifest and the query cache.
+//! Shared server state: the on-disk segments, the document store, the
+//! attribute columns, the index manifest and the query cache.
 //!
 //! Segments and attributes are opened once at startup. The document store
 //! (`docs.jsonl.zst`, one JSON record per line, document id = line number) is
-//! streamed into memory once: short metadata for every trial plus the raw JSON
-//! line, so trial detail can return the full normalized record without a
-//! second decompression pass. Per-document token lengths are recomputed here
-//! with the same field extraction and tokenizer the index builder used, since
-//! format v1 does not store per-document field lengths on disk.
+//! streamed once at load: short metadata for every trial stays in memory and
+//! the raw records go to an on-demand [`RecordStore`], so trial detail and
+//! snippets decode one record per request instead of keeping every record
+//! resident. Per-document token lengths are recomputed here with the same
+//! field extraction and tokenizer the index builder used, since format v1
+//! does not store per-document field lengths on disk.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -25,6 +26,9 @@ use serde_json::Value;
 
 use crate::metrics::Metrics;
 use crate::ranking::{RankingConfig, RankingError};
+use crate::records::{
+    Mode as RecordMode, RecordError, RecordStore, RecordStoreBuilder, STORE_FILE,
+};
 use crate::rules::{self, RulesError};
 use crate::search::{SearchResult, TermExplanation};
 
@@ -63,8 +67,6 @@ pub struct TrialMeta {
     pub phase: Option<String>,
     /// Condition names.
     pub conditions: Vec<String>,
-    /// Brief summary.
-    pub summary: Option<String>,
 }
 
 /// Key of the query cache: the index version plus the normalized query and
@@ -117,14 +119,10 @@ pub struct AppState {
     pub segments: Vec<SegmentReader>,
     /// Short metadata per document, indexed by document id.
     pub docs: Vec<TrialMeta>,
-    /// Raw JSON line per document, indexed by document id.
-    pub raw_docs: Vec<String>,
+    /// On-demand access to the raw JSON record of every document.
+    pub records: RecordStore,
     /// NCT id to document id.
     pub doc_ids: HashMap<String, u32>,
-    /// Token length per document, summed over every indexed field.
-    pub doc_lengths: Vec<u32>,
-    /// Average document length in tokens.
-    pub avgdl: f32,
     /// Token length per document and field, indexed by document id then
     /// field id.
     pub field_lengths: Vec<[u32; FIELD_COUNT]>,
@@ -156,6 +154,7 @@ impl fmt::Debug for AppState {
             .field("rules", &self.rules.len())
             .field("segments", &self.segments.len())
             .field("docs", &self.docs.len())
+            .field("records", &self.records)
             .field("index_version", &self.index_version)
             .field("snapshot_date", &self.snapshot_date)
             .field("term_count", &self.term_count)
@@ -174,6 +173,8 @@ pub enum StateError {
     Segment(SegmentError),
     /// The attribute columns could not be opened.
     Attributes(AttributesError),
+    /// The record store could not be built or read.
+    Record(RecordError),
     /// The parsed eligibility rules could not be loaded.
     Rules(RulesError),
     /// The BM25F field weights are invalid.
@@ -189,6 +190,7 @@ impl fmt::Display for StateError {
             Self::Json(error) => write!(formatter, "document store JSON error: {error}"),
             Self::Segment(error) => write!(formatter, "segment error: {error}"),
             Self::Attributes(error) => write!(formatter, "attributes error: {error}"),
+            Self::Record(error) => write!(formatter, "record error: {error}"),
             Self::Rules(error) => write!(formatter, "rules error: {error}"),
             Self::Ranking(error) => write!(formatter, "ranking error: {error}"),
             Self::Manifest(message) => write!(formatter, "manifest error: {message}"),
@@ -203,6 +205,7 @@ impl std::error::Error for StateError {
             Self::Json(error) => Some(error),
             Self::Segment(error) => Some(error),
             Self::Attributes(error) => Some(error),
+            Self::Record(error) => Some(error),
             Self::Rules(error) => Some(error),
             Self::Ranking(error) => Some(error),
             Self::Manifest(_) => None,
@@ -231,6 +234,12 @@ impl From<SegmentError> for StateError {
 impl From<AttributesError> for StateError {
     fn from(error: AttributesError) -> Self {
         Self::Attributes(error)
+    }
+}
+
+impl From<RecordError> for StateError {
+    fn from(error: RecordError) -> Self {
+        Self::Record(error)
     }
 }
 
@@ -301,14 +310,14 @@ impl AppState {
 
         let DocumentStore {
             docs,
-            raw_docs,
-            doc_lengths,
+            records,
             field_lengths,
             field_totals,
             field_doc_counts,
             snapshot_date,
+            doc_count: stored_docs,
         } = load_documents(store_dir)?;
-        let doc_count = u32::try_from(docs.len())
+        let doc_count = u32::try_from(stored_docs)
             .map_err(|_| StateError::Manifest("document store exceeds u32 ids".to_owned()))?;
 
         if let Some(expected) = manifest
@@ -335,14 +344,6 @@ impl AppState {
                 .map_err(|_| StateError::Manifest("document store exceeds u32 ids".to_owned()))?;
             doc_ids.insert(meta.nct_id.clone(), id);
         }
-
-        let total_length: u64 = doc_lengths.iter().map(|&length| u64::from(length)).sum();
-        #[allow(clippy::cast_precision_loss)] // 9k documents and ~5M tokens stay exact in f32.
-        let avgdl = if docs.is_empty() {
-            0.0
-        } else {
-            total_length as f32 / docs.len() as f32
-        };
 
         // Average over the documents that carry the field, matching the
         // engine's `InMemoryIndex::average_field_length`.
@@ -372,10 +373,8 @@ impl AppState {
             rules,
             segments,
             docs,
-            raw_docs,
+            records,
             doc_ids,
-            doc_lengths,
-            avgdl,
             field_lengths,
             field_avgdl,
             ranking,
@@ -402,12 +401,24 @@ impl AppState {
     }
 
     /// Full normalized record of `nct_id`, as stored JSON text.
-    #[must_use]
-    pub fn record(&self, nct_id: &str) -> Option<&str> {
-        let id = self.doc_ids.get(nct_id)?;
-        self.raw_docs
-            .get(usize::try_from(*id).ok()?)
-            .map(String::as_str)
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RecordError`] when the record cannot be read back.
+    pub fn record(&self, nct_id: &str) -> Result<Option<String>, RecordError> {
+        let Some(&id) = self.doc_ids.get(nct_id) else {
+            return Ok(None);
+        };
+        self.records.get(id)
+    }
+
+    /// Full normalized record of document `doc_id`, as stored JSON text.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RecordError`] when the record cannot be read back.
+    pub fn record_by_id(&self, doc_id: u32) -> Result<Option<String>, RecordError> {
+        self.records.get(doc_id)
     }
 
     /// Returns cached results for `key`, if any.
@@ -523,10 +534,8 @@ fn result_set_bytes(results: &[SearchResult]) -> usize {
 struct DocumentStore {
     /// Short metadata per document, indexed by document id.
     docs: Vec<TrialMeta>,
-    /// Raw JSON line per document, indexed by document id.
-    raw_docs: Vec<String>,
-    /// Token length per document, summed over every indexed field.
-    doc_lengths: Vec<u32>,
+    /// On-demand access to the raw records.
+    records: RecordStore,
     /// Token length per document and field.
     field_lengths: Vec<[u32; FIELD_COUNT]>,
     /// Total tokens per field over the documents carrying it.
@@ -535,16 +544,30 @@ struct DocumentStore {
     field_doc_counts: [u32; FIELD_COUNT],
     /// Snapshot date of the first record.
     snapshot_date: String,
+    /// Number of records read from the store.
+    doc_count: usize,
 }
 
-/// Streams `docs.jsonl.zst` into memory.
+/// Streams `docs.jsonl.zst` once: short metadata stays in memory, the raw
+/// records go to the on-demand [`RecordStore`].
 fn load_documents(store_dir: &Path) -> Result<DocumentStore, StateError> {
-    let decoder = zstd::stream::read::Decoder::new(File::open(store_dir.join("docs.jsonl.zst"))?)?;
+    let decoder = zstd::stream::read::Decoder::new(File::open(store_dir.join(STORE_FILE))?)?;
     let reader = BufReader::new(decoder);
 
-    let mut docs = Vec::new();
-    let mut raw_docs = Vec::new();
-    let mut doc_lengths = Vec::new();
+    let mut docs: Vec<TrialMeta> = Vec::new();
+    let mode = RecordMode::from_env();
+    let mut builder = match RecordStoreBuilder::new(store_dir, mode) {
+        Ok(builder) => builder,
+        // A host without writable temporary space still serves: the stream
+        // backend trades detail latency for no sidecar disk.
+        Err(error) if mode == RecordMode::Indexed => {
+            eprintln!(
+                "warning: cannot create the record sidecar, falling back to stream mode: {error}"
+            );
+            RecordStoreBuilder::new(store_dir, RecordMode::Stream)?
+        }
+        Err(error) => return Err(error.into()),
+    };
     let mut field_lengths = Vec::new();
     let mut field_totals = [0_u64; FIELD_COUNT];
     let mut field_doc_counts = [0_u32; FIELD_COUNT];
@@ -557,7 +580,6 @@ fn load_documents(store_dir: &Path) -> Result<DocumentStore, StateError> {
         }
         let value: Value = serde_json::from_str(&line)?;
 
-        let mut length = 0_u32;
         let mut lengths = [0_u32; FIELD_COUNT];
         for field in Field::ALL {
             let mut field_length = 0_u32;
@@ -566,7 +588,6 @@ fn load_documents(store_dir: &Path) -> Result<DocumentStore, StateError> {
             }
             let slot = usize::from(field.id());
             lengths[slot] = field_length;
-            length = length.saturating_add(field_length);
             if field_length > 0 {
                 field_totals[slot] = field_totals[slot].saturating_add(u64::from(field_length));
                 field_doc_counts[slot] = field_doc_counts[slot].saturating_add(1);
@@ -598,21 +619,20 @@ fn load_documents(store_dir: &Path) -> Result<DocumentStore, StateError> {
                         .map(str::to_owned)
                         .collect()
                 }),
-            summary: string_field(&value, "summary"),
         });
-        raw_docs.push(line);
-        doc_lengths.push(length);
+        builder.push(&line)?;
         field_lengths.push(lengths);
     }
 
+    let doc_count = docs.len();
     Ok(DocumentStore {
         docs,
-        raw_docs,
-        doc_lengths,
+        records: builder.finish()?,
         field_lengths,
         field_totals,
         field_doc_counts,
         snapshot_date,
+        doc_count,
     })
 }
 
@@ -741,8 +761,8 @@ mod tests {
                 .map(str::to_owned)
                 .collect();
             assert_eq!(meta.conditions, conditions, "{nct}");
-            let record: serde_json::Value =
-                serde_json::from_str(state.record(nct).expect("record")).expect("record JSON");
+            let raw = state.record(nct).expect("record readable").expect("record");
+            let record: serde_json::Value = serde_json::from_str(&raw).expect("record JSON");
             assert_eq!(&record, doc, "{nct}");
             assert_eq!(
                 state.doc_ids.get(nct),
@@ -751,7 +771,8 @@ mod tests {
             );
         }
         assert!(state.trial_meta("NCT99999999").is_none());
-        assert!(state.record("NCT99999999").is_none());
+        assert!(state.record("NCT99999999").expect("absent").is_none());
+        assert!(state.record_by_id(u32::MAX).expect("absent").is_none());
 
         // The companion NCT map decodes to the same document ids.
         let path = dir.path().join("store").join("nct_index.json.zst");
@@ -777,7 +798,7 @@ mod tests {
     #[test]
     fn corrupt_document_store_errors_instead_of_panicking() {
         let (dir, _state) = state_from_docs(&tiny_docs());
-        let docs_path = dir.path().join("store").join("docs.jsonl.zst");
+        let docs_path = dir.path().join("store").join(super::STORE_FILE);
         let original = std::fs::read(&docs_path).expect("read store");
 
         // Not a zstd frame at all.
@@ -811,5 +832,134 @@ mod tests {
         // The untouched store still loads.
         std::fs::write(&docs_path, &original).expect("restore store");
         assert!(load_without_panic(dir.path()).is_ok());
+    }
+}
+
+/// Heap-budget test for the document store: loading a 50k-record store must
+/// not retain the records in memory.
+///
+/// A thread-local counting allocator measures the live heap of the loading
+/// thread only, so tests running in parallel cannot pollute the number.
+#[cfg(test)]
+mod memory_budget {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+    use std::fs::File;
+    use std::io::Write as _;
+
+    use super::{STORE_FILE, load_documents};
+
+    /// Documented bound for the in-memory footprint of a loaded document
+    /// store: 500 bytes per document (metadata strings, the field-length
+    /// rows, the record offset table and allocator slack). A design that
+    /// keeps the raw records resident needs the record text plus a `String`
+    /// header per document on top, so this bound fails loudly on a
+    /// regression.
+    const BYTES_PER_DOCUMENT: usize = 500;
+
+    /// Number of synthetic documents in the budget test.
+    const DOCUMENTS: usize = 50_000;
+
+    thread_local! {
+        /// Whether this thread's allocations are counted.
+        static ENABLED: Cell<bool> = const { Cell::new(false) };
+        /// Live bytes on this thread.
+        static LIVE: Cell<isize> = const { Cell::new(0) };
+        /// Highest live-bytes value seen while enabled.
+        static PEAK: Cell<isize> = const { Cell::new(0) };
+    }
+
+    /// Counts the allocations of enabled threads.
+    struct CountingAllocator;
+
+    // SAFETY: every method forwards to `System`, the allocator the process
+    // would use anyway; the counters only observe the requested layout.
+    #[allow(unsafe_code)]
+    unsafe impl GlobalAlloc for CountingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: called with the caller's layout; System upholds its contract.
+            let pointer = unsafe { System.alloc(layout) };
+            if !pointer.is_null() {
+                record(isize::try_from(layout.size()).unwrap_or(isize::MAX));
+            }
+            pointer
+        }
+
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            record(-isize::try_from(layout.size()).unwrap_or(isize::MAX));
+            // SAFETY: the pointer came from System.alloc with the same layout.
+            unsafe { System.dealloc(pointer, layout) };
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+    /// Adds `delta` to the live counter when the current thread is enabled.
+    fn record(delta: isize) {
+        // `try_with` keeps the allocator quiet during thread teardown.
+        let _ = ENABLED.try_with(|enabled| {
+            if enabled.get() {
+                LIVE.with(|live| {
+                    let next = live.get().saturating_add(delta);
+                    live.set(next);
+                    PEAK.with(|peak| peak.set(peak.get().max(next)));
+                });
+            }
+        });
+    }
+
+    /// Runs `body` with allocation counting on this thread and returns the
+    /// peak live bytes it reached.
+    fn measure(body: impl FnOnce()) -> usize {
+        LIVE.with(|live| live.set(0));
+        PEAK.with(|peak| peak.set(0));
+        ENABLED.with(|enabled| enabled.set(true));
+        body();
+        ENABLED.with(|enabled| enabled.set(false));
+        usize::try_from(PEAK.with(Cell::get)).unwrap_or(usize::MAX)
+    }
+
+    /// One representative synthetic record of about 500 bytes.
+    fn synthetic_record(id: usize) -> String {
+        format!(
+            "{{\"nct_id\":\"NCT{id:08}\",\"brief_title\":\"A phase 2 study of metformin in type 2 diabetes number {id}\",\"status\":\"RECRUITING\",\"phase\":\"PHASE2\",\"conditions\":[\"Type 2 Diabetes\",\"Metabolic disorder\"],\"summary\":\"A randomized study evaluating glycaemic control in adults with type 2 diabetes over twelve weeks number {id}.\",\"countries\":[\"United States\"],\"snapshot_date\":\"2026-12-06\"}}"
+        )
+    }
+
+    #[test]
+    fn a_50k_document_store_stays_within_the_memory_budget() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut encoder = zstd::stream::write::Encoder::new(
+            File::create(dir.path().join(STORE_FILE)).expect("store file"),
+            3,
+        )
+        .expect("zstd encoder");
+        for id in 0..DOCUMENTS {
+            writeln!(encoder, "{}", synthetic_record(id)).expect("record written");
+        }
+        encoder.finish().expect("zstd finish");
+
+        let mut store = None;
+        let peak = measure(|| {
+            store = Some(load_documents(dir.path()).expect("document store"));
+        });
+        let store = store.expect("store loaded");
+
+        assert_eq!(store.doc_count, DOCUMENTS);
+        assert_eq!(store.docs.len(), DOCUMENTS);
+        assert_eq!(store.records.len(), DOCUMENTS);
+        let bound = BYTES_PER_DOCUMENT * DOCUMENTS;
+        println!(
+            "50k document store peak heap: {peak} bytes ({} per document, bound {BYTES_PER_DOCUMENT})",
+            peak / DOCUMENTS
+        );
+        assert!(
+            peak < bound,
+            "document store peaked at {peak} bytes, over the {bound}-byte budget"
+        );
+        // The raw records are not retained: the offset table is the only
+        // per-document record cost.
+        assert!(store.records.retained_bytes() < 16 * DOCUMENTS + 4096);
     }
 }

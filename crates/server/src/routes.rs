@@ -317,10 +317,12 @@ async fn trial_handler(
     Path(nct_id): Path<String>,
 ) -> Response {
     let state = shared.active();
-    let Some(raw) = state.record(&nct_id) else {
-        return not_found(&format!("unknown trial: {nct_id}"));
+    let raw = match state.record(&nct_id) {
+        Ok(Some(raw)) => raw,
+        Ok(None) => return not_found(&format!("unknown trial: {nct_id}")),
+        Err(error) => return server_error(&error.to_string()),
     };
-    match serde_json::from_str::<Value>(raw) {
+    match serde_json::from_str::<Value>(&raw) {
         Ok(Value::Object(mut record)) => {
             record.insert(
                 "safety".to_owned(),

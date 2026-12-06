@@ -1442,9 +1442,14 @@ fn doc_index(doc_id: u32) -> usize {
 
 /// Builds the snippet of `doc_id` from the matched field, preferring the
 /// snippet order among the fields that matched.
+///
+/// The record is decoded on demand for the top results only, so snippets do
+/// not require every record to stay resident.
 fn build_snippet(state: &AppState, doc_id: u32, field: Field, terms: &[String]) -> String {
-    let raw = &state.raw_docs[doc_index(doc_id)];
-    let value: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
+    let Some(raw) = state.record_by_id(doc_id).ok().flatten() else {
+        return String::new();
+    };
+    let value: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
     let text = field
         .extract(&value)
         .or_else(|| Field::Summary.extract(&value))
@@ -1488,8 +1493,10 @@ fn filter_matches(state: &AppState, doc_id: u32, filter: &MetaFilter) -> bool {
 
 /// Whether the record of `doc_id` lists `wanted` among its countries.
 fn country_matches(state: &AppState, doc_id: u32, wanted: &str) -> bool {
-    let raw = &state.raw_docs[doc_index(doc_id)];
-    let Ok(value) = serde_json::from_str::<Value>(raw) else {
+    let Some(raw) = state.record_by_id(doc_id).ok().flatten() else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
         return false;
     };
     value

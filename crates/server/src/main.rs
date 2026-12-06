@@ -13,7 +13,10 @@
 //! [`browspriv_server::rate_limit`]). BM25F field weights come from
 //! `ranking.json` in the index directory and `BROWS_PRIV_FIELD_WEIGHTS`
 //! (see [`browspriv_server::ranking`]). `BROWS_PRIV_ADMIN_TOKEN` enables the
-//! `POST /admin/reload` hot-swap endpoint.
+//! `POST /admin/reload` hot-swap endpoint. `BROWS_PRIV_RECORD_MODE`
+//! (`indexed`|`stream`) selects how document records are read back and
+//! `BROWS_PRIV_RECORD_DIR` overrides where the temporary decompressed sidecar
+//! lives (see [`browspriv_server::records`]).
 
 use std::env;
 use std::net::SocketAddr;
