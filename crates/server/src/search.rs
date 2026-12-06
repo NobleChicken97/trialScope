@@ -17,7 +17,8 @@
 // the crate API, so the module-name prefix is intentional.
 #![allow(clippy::module_name_repetitions)]
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 use std::fmt;
 use std::fs;
 use std::path::PathBuf;
@@ -488,38 +489,34 @@ fn rank_candidates(
         Some((filter, FilterMode::Pre)) => Some(filter),
         _ => None,
     };
-    let Scored {
-        scores,
-        explanations,
-        matched_fields,
-        required_sets,
-        excluded,
-    } = score_specs(state, &specs, &phrases, pre_filter, ranking)?;
+    // The post-filter mode ranks the best `post_pool` documents before
+    // filtering, so its bounded set is that much larger.
+    let capacity = match attribute_filter {
+        Some((_, FilterMode::Post)) => post_pool.max(k),
+        _ => k,
+    };
 
-    let mut candidates: Vec<(u32, f32)> = scores
-        .into_iter()
-        .filter(|(doc_id, _)| required_sets.iter().all(|set| set.contains(doc_id)))
-        .filter(|(doc_id, _)| !excluded.contains(doc_id))
-        .filter(|(doc_id, _)| {
-            filters
-                .iter()
-                .all(|filter| filter_matches(state, *doc_id, filter))
-        })
-        .collect();
+    let mut retriever = Retriever::new(state, ranking);
+    for spec in &specs {
+        retriever.add_spec(spec)?;
+    }
+    for phrase in &phrases {
+        retriever.add_phrase(phrase)?;
+    }
+    let mut hits = retriever.run(pre_filter, &filters, capacity).into_sorted();
 
-    candidates.sort_unstable_by(|(left_id, left_score), (right_id, right_score)| {
-        right_score
-            .total_cmp(left_score)
-            .then_with(|| left_id.cmp(right_id))
-    });
+    if let Some((filter, FilterMode::Post)) = attribute_filter {
+        hits.retain(|hit| filter.matches(&state.attributes, hit.doc_id));
+    }
+    hits.truncate(k);
 
-    match attribute_filter {
-        Some((filter, FilterMode::Post)) => {
-            candidates.truncate(post_pool.max(k));
-            candidates.retain(|(doc_id, _)| filter.matches(&state.attributes, *doc_id));
-            candidates.truncate(k);
-        }
-        _ => candidates.truncate(k),
+    let mut candidates = Vec::with_capacity(hits.len());
+    let mut explanations = HashMap::new();
+    let mut matched_fields = HashMap::new();
+    for hit in hits {
+        candidates.push((hit.doc_id, hit.score));
+        let _ = explanations.insert(hit.doc_id, hit.explanation);
+        let _ = matched_fields.insert(hit.doc_id, hit.matched_field);
     }
 
     Ok(Ranked {
@@ -529,193 +526,737 @@ fn rank_candidates(
     })
 }
 
-/// Accumulated scoring state over every query term.
-struct Scored {
-    /// BM25F score per document.
-    scores: HashMap<u32, f32>,
-    /// Per-term contributions per document, in query order.
-    explanations: HashMap<u32, Vec<TermExplanation>>,
-    /// Best (highest-priority) matched field per document.
-    matched_fields: HashMap<u32, Field>,
-    /// Document sets of required terms (all must contain a candidate).
-    required_sets: Vec<BTreeSet<u32>>,
-    /// Documents excluded by negated terms.
-    excluded: BTreeSet<u32>,
+/// Relative slack when comparing a pruning bound with the threshold.
+///
+/// Bounds are accumulated in `f64` while scores are `f32` sums, so a document
+/// is discarded only when even that rounding cannot lift it to the threshold.
+const BOUND_SLACK: f64 = 1e-5;
+
+/// Whether `bound` is safely below `threshold` (`-inf` is never above).
+fn below_threshold(bound: f64, threshold: f32) -> bool {
+    let slack = BOUND_SLACK * (1.0 + bound.abs());
+    bound < f64::from(threshold) - slack
 }
 
-/// Scores every expanded term and quoted phrase against the segments.
-fn score_specs(
-    state: &AppState,
-    specs: &[TermSpec],
-    phrases: &[PhraseSpec],
-    pre_filter: Option<AttributeFilter>,
-    ranking: &RankingConfig,
-) -> Result<Scored, SearchError> {
-    let mut scored = Scored {
-        scores: HashMap::new(),
-        explanations: HashMap::new(),
-        matched_fields: HashMap::new(),
-        required_sets: Vec::new(),
-        excluded: BTreeSet::new(),
-    };
-    let mut seen_terms: BTreeSet<String> = BTreeSet::new();
+/// One document in a bounded top-k set.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct HitKey {
+    /// BM25F score.
+    score: f32,
+    /// Document id, the tie-break.
+    doc_id: u32,
+}
 
-    #[allow(clippy::cast_precision_loss)] // 9k documents stay exact in f32.
-    let document_count = state.document_count() as f32;
+impl Eq for HitKey {}
 
-    for spec in specs {
-        // Per-field postings of the term, indexed by field id.
-        let mut field_frequencies: [BTreeMap<u32, u32>; FIELD_COUNT] =
-            std::array::from_fn(|_| BTreeMap::new());
-        for segment in &state.segments {
-            for field in spec.fields {
-                let key = field.term_key(&spec.term);
-                for (doc_id, frequency) in segment.postings(&key)? {
-                    *field_frequencies[usize::from(field.id())]
-                        .entry(doc_id)
-                        .or_insert(0) += frequency;
+impl Ord for HitKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.score
+            .total_cmp(&other.score)
+            .then_with(|| other.doc_id.cmp(&self.doc_id))
+    }
+}
+
+impl PartialOrd for HitKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// A ranked hit with the payload the response needs.
+struct RankedHit {
+    /// Document id.
+    doc_id: u32,
+    /// BM25F score.
+    score: f32,
+    /// Per-term contributions, in query order.
+    explanation: Vec<TermExplanation>,
+    /// Best (highest-priority) matched field.
+    matched_field: Field,
+}
+
+/// Bounded best-first set of at most `k` hits.
+struct TopK {
+    /// Requested capacity.
+    k: usize,
+    /// Min-heap of the current best entries: the worst entry is on top.
+    heap: BinaryHeap<Reverse<HitKey>>,
+    /// Explanation and matched field per kept document.
+    payloads: HashMap<u32, (Vec<TermExplanation>, Field)>,
+}
+
+impl TopK {
+    /// An empty set of capacity `k`.
+    fn new(k: usize) -> Self {
+        Self {
+            k,
+            heap: BinaryHeap::with_capacity(k),
+            payloads: HashMap::new(),
+        }
+    }
+
+    /// The k-th best score so far, or `-inf` while the set is not full.
+    fn threshold(&self) -> f32 {
+        if self.k > 0 && self.heap.len() == self.k {
+            self.heap
+                .peek()
+                .map_or(f32::NEG_INFINITY, |Reverse(key)| key.score)
+        } else {
+            f32::NEG_INFINITY
+        }
+    }
+
+    /// Whether `(score, doc_id)` would enter the set.
+    fn would_accept(&self, doc_id: u32, score: f32) -> bool {
+        if self.k == 0 {
+            return false;
+        }
+        if self.heap.len() < self.k {
+            return true;
+        }
+        self.heap
+            .peek()
+            .is_some_and(|Reverse(worst)| HitKey { score, doc_id } > *worst)
+    }
+
+    /// Offers a scored document and keeps its payload only when it enters.
+    fn offer(&mut self, doc_id: u32, score: f32, explanation: Vec<TermExplanation>, field: Field) {
+        if !self.would_accept(doc_id, score) {
+            return;
+        }
+        if self.heap.len() == self.k
+            && let Some(Reverse(evicted)) = self.heap.pop()
+        {
+            let _ = self.payloads.remove(&evicted.doc_id);
+        }
+        self.heap.push(Reverse(HitKey { score, doc_id }));
+        let _ = self.payloads.insert(doc_id, (explanation, field));
+    }
+
+    /// Drains the set best first: score descending, then document id ascending.
+    fn into_sorted(self) -> Vec<RankedHit> {
+        let Self {
+            heap, mut payloads, ..
+        } = self;
+        let mut hits: Vec<RankedHit> = heap
+            .into_iter()
+            .map(|Reverse(key)| {
+                let (explanation, matched_field) = payloads
+                    .remove(&key.doc_id)
+                    .unwrap_or_else(|| (Vec::new(), Field::Summary));
+                RankedHit {
+                    doc_id: key.doc_id,
+                    score: key.score,
+                    explanation,
+                    matched_field,
+                }
+            })
+            .collect();
+        hits.sort_unstable_by(|left, right| {
+            right
+                .score
+                .total_cmp(&left.score)
+                .then_with(|| left.doc_id.cmp(&right.doc_id))
+        });
+        hits
+    }
+}
+
+/// Dense bitset of document ids: O(1) membership for filters and exact
+/// distinct counts for document frequencies.
+#[derive(Debug, Clone, Default)]
+struct DocBitmap {
+    /// One bit per document, word-packed.
+    words: Vec<u64>,
+}
+
+impl DocBitmap {
+    /// An empty bitmap covering `document_count` documents.
+    fn new(document_count: usize) -> Self {
+        Self {
+            words: vec![0; document_count.div_ceil(64)],
+        }
+    }
+
+    /// Empties the bitmap.
+    fn clear(&mut self) {
+        self.words.fill(0);
+    }
+
+    /// Sets the bit of `doc_id`.
+    fn insert(&mut self, doc_id: u32) {
+        let doc = doc_id as usize;
+        if let Some(word) = self.words.get_mut(doc / 64) {
+            *word |= 1 << (doc % 64);
+        }
+    }
+
+    /// Whether `doc_id` is set.
+    fn contains(&self, doc_id: u32) -> bool {
+        let doc = doc_id as usize;
+        self.words
+            .get(doc / 64)
+            .is_some_and(|word| word & (1 << (doc % 64)) != 0)
+    }
+
+    /// Number of set bits.
+    fn count(&self) -> usize {
+        self.words
+            .iter()
+            .map(|word| word.count_ones() as usize)
+            .sum()
+    }
+
+    /// The set document ids, ascending.
+    fn docs(&self) -> Vec<u32> {
+        let mut docs = Vec::new();
+        for (index, &word) in self.words.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                if let Ok(doc) = u32::try_from(index * 64 + bit) {
+                    docs.push(doc);
+                }
+                bits &= bits - 1;
+            }
+        }
+        docs
+    }
+}
+
+/// How a cursor contributes to a document's score.
+enum CursorKind {
+    /// A term scored per field with BM25F.
+    Term {
+        /// Inverse document frequency, shared across fields.
+        idf: f32,
+    },
+    /// A quoted phrase scored as `occurrences * sum(idf)`.
+    Phrase {
+        /// Summed IDF of the phrase terms.
+        idf_sum: f32,
+    },
+}
+
+/// One query-term occurrence as a document-ordered cursor.
+struct TermCursor {
+    /// Position in the query, used to sum contributions in query order.
+    term_index: usize,
+    /// Term text reported in the explanation.
+    term: String,
+    /// Query weight (`1.0` query term, `0.5` concept expansion).
+    weight: f32,
+    /// Kind-specific scoring data.
+    kind: CursorKind,
+    /// Fields the term may match in, in scoring order.
+    field_order: &'static [Field],
+    /// Per-field merged `(doc_id, tf)` lists, ascending by document id.
+    fields: [Vec<(u32, u32)>; FIELD_COUNT],
+    /// Current position in each field list.
+    positions: [usize; FIELD_COUNT],
+    /// Upper bound on the contribution of any document.
+    upper_bound: f32,
+}
+
+impl TermCursor {
+    /// Whether every field list is exhausted.
+    fn is_exhausted(&self) -> bool {
+        (0..FIELD_COUNT).all(|field| self.positions[field] >= self.fields[field].len())
+    }
+
+    /// Smallest document id the cursor is positioned at.
+    fn doc_id(&self) -> u32 {
+        (0..FIELD_COUNT)
+            .filter_map(|field| {
+                self.fields[field]
+                    .get(self.positions[field])
+                    .map(|&(doc, _)| doc)
+            })
+            .min()
+            .unwrap_or(u32::MAX)
+    }
+
+    /// Moves past the current document.
+    fn advance(&mut self) {
+        let doc = self.doc_id();
+        for field in 0..FIELD_COUNT {
+            if self.fields[field]
+                .get(self.positions[field])
+                .is_some_and(|&(current, _)| current == doc)
+            {
+                self.positions[field] += 1;
+            }
+        }
+    }
+
+    /// Moves to the first posting with `doc_id >= target` in every field.
+    fn advance_to(&mut self, target: u32) {
+        for field in 0..FIELD_COUNT {
+            let position = self.positions[field];
+            let slice = &self.fields[field][position..];
+            self.positions[field] += slice.partition_point(|&(doc, _)| doc < target);
+        }
+    }
+
+    /// BM25F contribution of one field occurrence.
+    fn field_contribution(
+        &self,
+        state: &AppState,
+        ranking: &RankingConfig,
+        doc_id: u32,
+        field: Field,
+        idf: f32,
+        frequency: u32,
+    ) -> f32 {
+        let slot = usize::from(field.id());
+        let weight = ranking.weight(field);
+        if weight == 0.0 {
+            return 0.0;
+        }
+        let average_length = state.field_avgdl[slot];
+        let length = state
+            .field_lengths
+            .get(doc_index(doc_id))
+            .map_or(0, |lengths| lengths[slot]);
+        #[allow(clippy::cast_precision_loss)] // Token counts stay far below 2^24.
+        let term_frequency = frequency as f32;
+        #[allow(clippy::cast_precision_loss)] // Token counts stay far below 2^24.
+        let length_f32 = length as f32;
+        let length_norm = if average_length > 0.0 {
+            1.0 - B + B * (length_f32 / average_length)
+        } else {
+            1.0
+        };
+        self.weight * weight * idf * term_frequency * (K1 + 1.0)
+            / (term_frequency + K1 * length_norm)
+    }
+
+    /// Contribution to `doc_id`, and whether any matching field is weighted.
+    fn contribution(&self, state: &AppState, ranking: &RankingConfig, doc_id: u32) -> (f32, bool) {
+        match &self.kind {
+            CursorKind::Term { idf } => {
+                let mut total = 0.0_f32;
+                let mut weighted = false;
+                for field in self.field_order {
+                    let slot = usize::from(field.id());
+                    let Some(&(doc, frequency)) = self.fields[slot].get(self.positions[slot])
+                    else {
+                        continue;
+                    };
+                    if doc != doc_id {
+                        continue;
+                    }
+                    if ranking.weight(*field) > 0.0 {
+                        weighted = true;
+                    }
+                    total +=
+                        self.field_contribution(state, ranking, doc_id, *field, *idf, frequency);
+                }
+                (total, weighted)
+            }
+            CursorKind::Phrase { idf_sum } => {
+                let mut total = 0.0_f32;
+                let mut weighted = false;
+                for field in 0..FIELD_COUNT {
+                    let Some(&(doc, count)) = self.fields[field].get(self.positions[field]) else {
+                        continue;
+                    };
+                    if doc != doc_id {
+                        continue;
+                    }
+                    weighted = true;
+                    #[allow(clippy::cast_precision_loss)] // Counts stay below 2^24.
+                    let occurrences = count as f32;
+                    total += occurrences * idf_sum;
+                }
+                (total, weighted)
+            }
+        }
+    }
+
+    /// Appends the explanation entries of `doc_id` and notes its best field.
+    fn explain(
+        &self,
+        state: &AppState,
+        ranking: &RankingConfig,
+        doc_id: u32,
+        entries: &mut Vec<TermExplanation>,
+        matched: &mut Option<Field>,
+    ) {
+        match &self.kind {
+            CursorKind::Term { idf } => {
+                for field in self.field_order {
+                    let slot = usize::from(field.id());
+                    let Some(&(doc, frequency)) = self.fields[slot].get(self.positions[slot])
+                    else {
+                        continue;
+                    };
+                    if doc != doc_id {
+                        continue;
+                    }
+                    note_matched(matched, *field);
+                    if ranking.weight(*field) == 0.0 {
+                        continue;
+                    }
+                    let contribution =
+                        self.field_contribution(state, ranking, doc_id, *field, *idf, frequency);
+                    entries.push(TermExplanation {
+                        term: self.term.clone(),
+                        field: field.name().to_owned(),
+                        idf: *idf,
+                        tf: frequency,
+                        contribution,
+                        weight: self.weight,
+                    });
+                }
+            }
+            CursorKind::Phrase { idf_sum } => {
+                for slot in 0..FIELD_COUNT {
+                    let Some(&(doc, count)) = self.fields[slot].get(self.positions[slot]) else {
+                        continue;
+                    };
+                    if doc != doc_id {
+                        continue;
+                    }
+                    let field = ALL_FIELDS[slot];
+                    note_matched(matched, field);
+                    #[allow(clippy::cast_precision_loss)] // Counts stay below 2^24.
+                    let occurrences = count as f32;
+                    entries.push(TermExplanation {
+                        term: self.term.clone(),
+                        field: field.name().to_owned(),
+                        idf: *idf_sum,
+                        tf: count,
+                        contribution: occurrences * idf_sum,
+                        weight: 1.0,
+                    });
                 }
             }
         }
+    }
 
-        // A document containing the term in any field counts once for the
-        // IDF, whatever fields the term sits in.
-        let mut matched_docs: BTreeSet<u32> = BTreeSet::new();
-        for frequencies in &field_frequencies {
-            matched_docs.extend(frequencies.keys().copied());
+    /// Exact upper bound on the BM25F contribution of any document.
+    fn term_upper_bound(&self, state: &AppState, ranking: &RankingConfig, idf: f32) -> f32 {
+        let mut bound = 0.0_f32;
+        for field in self.field_order {
+            let slot = usize::from(field.id());
+            let weight = ranking.weight(*field);
+            if weight == 0.0 {
+                continue;
+            }
+            let Some(max_frequency) = self.fields[slot]
+                .iter()
+                .map(|&(_, frequency)| frequency)
+                .max()
+            else {
+                continue;
+            };
+            #[allow(clippy::cast_precision_loss)] // Token counts stay far below 2^24.
+            let frequency = max_frequency as f32;
+            let average_length = state.field_avgdl[slot];
+            let min_length_norm = if average_length > 0.0 { 1.0 - B } else { 1.0 };
+            bound += self.weight * weight * idf * (K1 + 1.0) * frequency
+                / (frequency + K1 * min_length_norm);
+        }
+        bound
+    }
+}
+
+/// Notes `field` as matched, keeping the highest snippet priority.
+fn note_matched(matched: &mut Option<Field>, field: Field) {
+    let better = matched.is_none_or(|current| snippet_priority(field) < snippet_priority(current));
+    if better {
+        *matched = Some(field);
+    }
+}
+
+/// Merged posting list of one term key over every segment.
+fn merged_field_postings(state: &AppState, term_key: &str) -> Result<Vec<(u32, u32)>, SearchError> {
+    let mut merged: Vec<(u32, u32)> = Vec::new();
+    for segment in &state.segments {
+        let postings = segment.postings(term_key)?;
+        if postings.is_empty() {
+            continue;
+        }
+        if merged.is_empty() {
+            merged = postings;
+        } else {
+            merged = merge_postings(&merged, &postings);
+        }
+    }
+    Ok(merged)
+}
+
+/// Merges two document-ordered posting lists, summing duplicate frequencies.
+fn merge_postings(left: &[(u32, u32)], right: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut merged = Vec::with_capacity(left.len() + right.len());
+    let (mut left_index, mut right_index) = (0, 0);
+    while left_index < left.len() && right_index < right.len() {
+        match left[left_index].0.cmp(&right[right_index].0) {
+            std::cmp::Ordering::Less => {
+                merged.push(left[left_index]);
+                left_index += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                merged.push(right[right_index]);
+                right_index += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                merged.push((
+                    left[left_index].0,
+                    left[left_index].1 + right[right_index].1,
+                ));
+                left_index += 1;
+                right_index += 1;
+            }
+        }
+    }
+    merged.extend_from_slice(&left[left_index..]);
+    merged.extend_from_slice(&right[right_index..]);
+    merged
+}
+
+/// One query's retrieval state: scoring cursors plus the required and
+/// excluded document sets.
+struct Retriever<'a> {
+    /// Server state (segments, lengths, attributes).
+    state: &'a AppState,
+    /// Field weights.
+    ranking: &'a RankingConfig,
+    /// Scoring cursors, one per distinct term or phrase.
+    cursors: Vec<TermCursor>,
+    /// Document sets that every candidate must belong to.
+    required_sets: Vec<DocBitmap>,
+    /// Documents excluded by negated terms.
+    excluded: DocBitmap,
+    /// Terms already scored, so a repeated term is not scored twice.
+    seen_terms: BTreeSet<String>,
+    /// Scratch union bitmap reused per term.
+    scratch: DocBitmap,
+    /// Number of documents in the index.
+    document_count: usize,
+    /// Next cursor position in query order.
+    next_index: usize,
+}
+
+impl<'a> Retriever<'a> {
+    /// An empty retrieval over `state` with `ranking` weights.
+    fn new(state: &'a AppState, ranking: &'a RankingConfig) -> Self {
+        let document_count = state.document_count();
+        Self {
+            state,
+            ranking,
+            cursors: Vec::new(),
+            required_sets: Vec::new(),
+            excluded: DocBitmap::new(document_count),
+            seen_terms: BTreeSet::new(),
+            scratch: DocBitmap::new(document_count),
+            document_count,
+            next_index: 0,
+        }
+    }
+
+    /// Adds one expanded term (or field filter term).
+    fn add_spec(&mut self, spec: &TermSpec) -> Result<(), SearchError> {
+        self.scratch.clear();
+        let mut fields: [Vec<(u32, u32)>; FIELD_COUNT] = std::array::from_fn(|_| Vec::new());
+        for field in spec.fields {
+            let slot = usize::from(field.id());
+            let key = field.term_key(&spec.term);
+            fields[slot] = merged_field_postings(self.state, &key)?;
+            for &(doc, _) in &fields[slot] {
+                self.scratch.insert(doc);
+            }
         }
 
         if spec.negated {
-            scored.excluded.extend(matched_docs);
-            continue;
+            for doc in self.scratch.docs() {
+                self.excluded.insert(doc);
+            }
+            return Ok(());
         }
         if spec.required {
-            scored.required_sets.push(matched_docs.clone());
+            self.required_sets.push(self.scratch.clone());
         }
-        if matched_docs.is_empty() || !seen_terms.insert(spec.term.clone()) {
-            continue;
+        let document_frequency = self.scratch.count();
+        if document_frequency == 0 || !self.seen_terms.insert(spec.term.clone()) {
+            return Ok(());
         }
 
-        // IDF comes from the unfiltered document frequency, so pre- and
-        // post-filtering rank with the same scoring function; the attribute
-        // filter only decides which documents get scored.
-        let idf = inverse_document_frequency(document_count, matched_docs.len());
-        for field in spec.fields {
-            let frequency_map = &field_frequencies[usize::from(field.id())];
-            if frequency_map.is_empty() {
-                continue;
-            }
-            let weight = ranking.weight(*field);
-            let average_length = state.field_avgdl[usize::from(field.id())];
-            for (&doc_id, &frequency) in frequency_map {
-                if pre_filter.is_some_and(|filter| !filter.matches(&state.attributes, doc_id)) {
-                    continue;
-                }
-                scored
-                    .matched_fields
-                    .entry(doc_id)
-                    .and_modify(|current| {
-                        if snippet_priority(*field) < snippet_priority(*current) {
-                            *current = *field;
-                        }
-                    })
-                    .or_insert(*field);
-                if weight == 0.0 {
-                    continue;
-                }
-                let length = state
-                    .field_lengths
-                    .get(doc_index(doc_id))
-                    .map_or(0, |lengths| lengths[usize::from(field.id())]);
-                #[allow(clippy::cast_precision_loss)] // Token counts stay far below 2^24.
-                let term_frequency = frequency as f32;
-                #[allow(clippy::cast_precision_loss)] // Token counts stay far below 2^24.
-                let length_f32 = length as f32;
-                let length_norm = if average_length > 0.0 {
-                    1.0 - B + B * (length_f32 / average_length)
-                } else {
-                    1.0
-                };
-                let contribution = spec.weight * weight * idf * term_frequency * (K1 + 1.0)
-                    / (term_frequency + K1 * length_norm);
-
-                *scored.scores.entry(doc_id).or_insert(0.0) += contribution;
-                scored
-                    .explanations
-                    .entry(doc_id)
-                    .or_default()
-                    .push(TermExplanation {
-                        term: spec.term.clone(),
-                        field: field.name().to_owned(),
-                        idf,
-                        tf: frequency,
-                        contribution,
-                        weight: spec.weight,
-                    });
-            }
-        }
+        #[allow(clippy::cast_precision_loss)] // 9k documents stay exact in f32.
+        let document_count = self.document_count as f32;
+        let idf = inverse_document_frequency(document_count, document_frequency);
+        let mut cursor = TermCursor {
+            term_index: self.next_index,
+            term: spec.term.clone(),
+            weight: spec.weight,
+            kind: CursorKind::Term { idf },
+            field_order: spec.fields,
+            fields,
+            positions: [0; FIELD_COUNT],
+            upper_bound: 0.0,
+        };
+        cursor.upper_bound = cursor.term_upper_bound(self.state, self.ranking, idf);
+        self.cursors.push(cursor);
+        self.next_index += 1;
+        Ok(())
     }
 
-    score_phrases(state, phrases, document_count, &mut scored, pre_filter)?;
-    Ok(scored)
-}
-
-/// Folds exact phrase matches into the accumulated scoring state.
-fn score_phrases(
-    state: &AppState,
-    phrases: &[PhraseSpec],
-    document_count: f32,
-    scored: &mut Scored,
-    pre_filter: Option<AttributeFilter>,
-) -> Result<(), SearchError> {
-    for phrase in phrases {
-        let hits = exact_phrase_matches(state, &phrase.terms)?;
+    /// Adds one quoted phrase.
+    fn add_phrase(&mut self, phrase: &PhraseSpec) -> Result<(), SearchError> {
+        let hits = exact_phrase_matches(self.state, &phrase.terms)?;
         if phrase.negated {
-            scored.excluded.extend(hits.keys().copied());
-            continue;
-        }
-        scored.required_sets.push(hits.keys().copied().collect());
-        if hits.is_empty() {
-            continue;
+            for &doc in hits.keys() {
+                self.excluded.insert(doc);
+            }
+            return Ok(());
         }
 
-        let mut idf_sum = 0.0;
+        let mut required = DocBitmap::new(self.document_count);
+        for &doc in hits.keys() {
+            required.insert(doc);
+        }
+        self.required_sets.push(required);
+        if hits.is_empty() {
+            return Ok(());
+        }
+
+        #[allow(clippy::cast_precision_loss)] // 9k documents stay exact in f32.
+        let document_count = self.document_count as f32;
+        let mut idf_sum = 0.0_f32;
         for term in &phrase.terms {
-            let frequencies = merged_frequencies(state, term, &ALL_FIELDS)?;
+            let frequencies = merged_frequencies(self.state, term, &ALL_FIELDS)?;
             idf_sum += inverse_document_frequency(document_count, frequencies.len());
         }
 
-        for (doc_id, hit) in hits {
-            if pre_filter.is_some_and(|filter| !filter.matches(&state.attributes, doc_id)) {
-                continue;
-            }
-            #[allow(clippy::cast_precision_loss)] // Phrase counts stay far below 2^24.
-            let contribution = hit.count as f32 * idf_sum;
-            *scored.scores.entry(doc_id).or_insert(0.0) += contribution;
-            scored
-                .explanations
-                .entry(doc_id)
-                .or_default()
-                .push(TermExplanation {
-                    term: phrase.terms.join(" "),
-                    field: hit.field.name().to_owned(),
-                    idf: idf_sum,
-                    tf: hit.count,
-                    contribution,
-                    weight: 1.0,
-                });
-            scored
-                .matched_fields
-                .entry(doc_id)
-                .and_modify(|current| {
-                    if snippet_priority(hit.field) < snippet_priority(*current) {
-                        *current = hit.field;
-                    }
-                })
-                .or_insert(hit.field);
+        let mut cursor = TermCursor {
+            term_index: self.next_index,
+            term: phrase.terms.join(" "),
+            weight: 1.0,
+            kind: CursorKind::Phrase { idf_sum },
+            field_order: &[],
+            fields: std::array::from_fn(|_| Vec::new()),
+            positions: [0; FIELD_COUNT],
+            upper_bound: 0.0,
+        };
+        for (&doc, hit) in &hits {
+            cursor.fields[usize::from(hit.field.id())].push((doc, hit.count));
         }
+        cursor.upper_bound = hits
+            .values()
+            .map(|hit| {
+                #[allow(clippy::cast_precision_loss)] // Counts stay below 2^24.
+                let occurrences = hit.count as f32;
+                occurrences * idf_sum
+            })
+            .fold(0.0_f32, f32::max);
+        self.cursors.push(cursor);
+        self.next_index += 1;
+        Ok(())
     }
-    Ok(())
+
+    /// Runs the WAND retrieval and returns the bounded best set.
+    ///
+    /// Cursors are ordered by document id; the pivot is the first cursor whose
+    /// prefix of upper bounds reaches the threshold. Documents before it cannot
+    /// reach the threshold and are skipped by advancing those cursors straight
+    /// to the pivot; when the pivot is the smallest current document it is
+    /// fully scored. Filters run before the top-k offer, so the threshold only
+    /// ever reflects documents that could be returned.
+    fn run(
+        mut self,
+        pre_filter: Option<AttributeFilter>,
+        filters: &[MetaFilter],
+        capacity: usize,
+    ) -> TopK {
+        let mut top = TopK::new(capacity);
+        let mut contributions: Vec<(usize, f32)> = Vec::with_capacity(self.cursors.len());
+
+        loop {
+            self.cursors.sort_unstable_by_key(|cursor| {
+                if cursor.is_exhausted() {
+                    u64::MAX
+                } else {
+                    u64::from(cursor.doc_id())
+                }
+            });
+
+            let threshold = top.threshold();
+            let mut accumulated = 0.0_f64;
+            let mut pivot = None;
+            for cursor in self.cursors.iter().filter(|cursor| !cursor.is_exhausted()) {
+                accumulated += f64::from(cursor.upper_bound);
+                if !below_threshold(accumulated, threshold) {
+                    pivot = Some(cursor.doc_id());
+                    break;
+                }
+            }
+            let Some(pivot) = pivot else {
+                break;
+            };
+
+            let first = self
+                .cursors
+                .iter()
+                .find(|cursor| !cursor.is_exhausted())
+                .map(TermCursor::doc_id);
+            if first == Some(pivot) {
+                contributions.clear();
+                let mut weighted = false;
+                for cursor in self
+                    .cursors
+                    .iter()
+                    .filter(|cursor| !cursor.is_exhausted() && cursor.doc_id() == pivot)
+                {
+                    let (contribution, cursor_weighted) =
+                        cursor.contribution(self.state, self.ranking, pivot);
+                    weighted |= cursor_weighted;
+                    contributions.push((cursor.term_index, contribution));
+                }
+                contributions.sort_unstable_by_key(|&(term_index, _)| term_index);
+                let score = contributions
+                    .iter()
+                    .fold(0.0_f32, |total, &(_, contribution)| total + contribution);
+
+                let eligible = weighted
+                    && !self.excluded.contains(pivot)
+                    && self.required_sets.iter().all(|set| set.contains(pivot))
+                    && filters
+                        .iter()
+                        .all(|filter| filter_matches(self.state, pivot, filter))
+                    && pre_filter
+                        .is_none_or(|filter| filter.matches(&self.state.attributes, pivot));
+
+                if eligible && top.would_accept(pivot, score) {
+                    let mut entries = Vec::new();
+                    let mut matched = None;
+                    let mut at: Vec<&TermCursor> = self
+                        .cursors
+                        .iter()
+                        .filter(|cursor| !cursor.is_exhausted() && cursor.doc_id() == pivot)
+                        .collect();
+                    at.sort_unstable_by_key(|cursor| cursor.term_index);
+                    for cursor in at {
+                        cursor.explain(self.state, self.ranking, pivot, &mut entries, &mut matched);
+                    }
+                    top.offer(pivot, score, entries, matched.unwrap_or(Field::Summary));
+                }
+
+                for cursor in &mut self.cursors {
+                    if !cursor.is_exhausted() && cursor.doc_id() == pivot {
+                        cursor.advance();
+                    }
+                }
+            } else {
+                for cursor in &mut self.cursors {
+                    if !cursor.is_exhausted() && cursor.doc_id() < pivot {
+                        cursor.advance_to(pivot);
+                    }
+                }
+            }
+        }
+        top
+    }
 }
 
 /// Lucene IDF form shared by the term and phrase scorers.
@@ -1580,5 +2121,98 @@ mod tests {
             && spec.weight == browspriv_engine::EXPANDED_WEIGHT
             && !spec.required
             && !spec.negated));
+    }
+
+    /// Deterministic corpus for the top-10 regression fixture: 200 trials
+    /// whose titles and summaries repeat a small vocabulary, so common terms
+    /// match most documents and the ranking has to prune.
+    fn regression_corpus() -> Vec<serde_json::Value> {
+        use serde_json::json;
+        const CONDITIONS: [&str; 5] = [
+            "breast cancer",
+            "diabetes",
+            "asthma",
+            "breast cancer prevention",
+            "lung cancer",
+        ];
+        const INTERVENTIONS: [&str; 6] = [
+            "metformin",
+            "tamoxifen",
+            "placebo",
+            "chemotherapy",
+            "radiation",
+            "immunotherapy",
+        ];
+        const PHASES: [&str; 3] = ["PHASE1", "PHASE2", "PHASE3"];
+        const STATUSES: [&str; 3] = ["RECRUITING", "COMPLETED", "ACTIVE_NOT_RECRUITING"];
+        (0..200_u64)
+            .map(|i| {
+                let seed = i
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                let condition = CONDITIONS[usize::try_from((seed >> 33) % 5).unwrap_or(0)];
+                let intervention = INTERVENTIONS[usize::try_from((seed >> 17) % 6).unwrap_or(0)];
+                let phase = PHASES[usize::try_from((seed >> 29) % 3).unwrap_or(0)];
+                let status = STATUSES[usize::try_from((seed >> 41) % 3).unwrap_or(0)];
+                let repetitions = 1 + usize::try_from((seed >> 53) % 3).unwrap_or(0);
+                json!({
+                    "nct_id": format!("NCT{:08}", i + 1),
+                    "brief_title": format!("{condition} study of {intervention} in adults"),
+                    "summary": format!(
+                        "{} A {phase} trial of {intervention} for {condition}.",
+                        "breast cancer ".repeat(repetitions)
+                    ),
+                    "conditions": [condition],
+                    "status": status,
+                    "phase": phase,
+                    "snapshot_date": "2026-12-06",
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn representative_query_keeps_its_top_10() {
+        // Captured from the exhaustive scorer before the WAND/top-k rewrite:
+        // the optimization must not change which documents come back, in
+        // which order.
+        let (_dir, state) = state_from_docs(&regression_corpus());
+        let results = search(&state, "breast cancer", 10).expect("search");
+        let ids: Vec<String> = results.iter().map(|result| result.nct_id.clone()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "NCT00000013",
+                "NCT00000018",
+                "NCT00000030",
+                "NCT00000035",
+                "NCT00000054",
+                "NCT00000071",
+                "NCT00000084",
+                "NCT00000101",
+                "NCT00000120",
+                "NCT00000150",
+            ]
+        );
+    }
+
+    #[test]
+    fn pruned_top_k_matches_exhaustive_ranking() {
+        // A k at least as large as the corpus cannot prune, so it is the
+        // exhaustive reference for the pruned k=10 path.
+        let (_dir, state) = state_from_docs(&regression_corpus());
+        for query in [
+            "breast cancer",
+            "diabetes metformin",
+            "cancer prevention adults",
+            "study",
+            "breast cancer status:recruiting",
+            "\"breast cancer\"",
+        ] {
+            let pruned = rank(&state, query, 10, None).expect("rank");
+            let mut exhaustive = rank(&state, query, 200, None).expect("rank");
+            exhaustive.truncate(10);
+            assert_eq!(pruned, exhaustive, "query {query}");
+        }
     }
 }

@@ -50,11 +50,25 @@ pub struct SearchParams {
     pub k: Option<usize>,
 }
 
+/// Ranked results shared with the query cache: cloning the handle is cheap
+/// and serialization reads through it without copying the result set.
+#[derive(Debug, Clone)]
+pub struct SearchResults(Arc<Vec<SearchResult>>);
+
+impl Serialize for SearchResults {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.0.as_slice().serialize(serializer)
+    }
+}
+
 /// Search response body.
 #[derive(Debug, Serialize)]
 pub struct SearchResponse {
     /// Ranked results.
-    pub results: Vec<SearchResult>,
+    pub results: SearchResults,
     /// Wall-clock time spent on the request.
     pub took_ms: u64,
     /// Safety statement.
@@ -202,7 +216,8 @@ async fn search_handler(
         state.metrics.cache_miss();
         match search::search(&state, &query, k) {
             Ok(results) => {
-                state.cache_put(key, results.clone());
+                let results = Arc::new(results);
+                state.cache_put(key, Arc::clone(&results));
                 results
             }
             Err(error) => return server_error(&error.to_string()),
@@ -211,7 +226,7 @@ async fn search_handler(
 
     let took_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Json(SearchResponse {
-        results,
+        results: SearchResults(results),
         took_ms,
         safety: SAFETY_STATEMENT,
     })

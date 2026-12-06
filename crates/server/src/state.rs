@@ -9,7 +9,7 @@
 //! with the same field extraction and tokenizer the index builder used, since
 //! format v1 does not store per-document field lengths on disk.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
@@ -26,7 +26,7 @@ use serde_json::Value;
 use crate::metrics::Metrics;
 use crate::ranking::{RankingConfig, RankingError};
 use crate::rules::{self, RulesError};
-use crate::search::SearchResult;
+use crate::search::{SearchResult, TermExplanation};
 
 /// Default index directory, relative to the working directory.
 pub const DEFAULT_INDEX_DIR: &str = "data/indexes/v2";
@@ -43,8 +43,12 @@ pub const INDEX_MANIFEST_FILE: &str = "index.manifest.txt";
 /// Subdirectory of the index root that holds one directory per segment.
 pub const SEGMENTS_DIR: &str = "segments";
 
-/// Maximum number of cached result sets before the cache is cleared.
+/// Maximum number of cached result sets.
 pub const CACHE_CAPACITY: usize = 256;
+
+/// Maximum heap bytes of cached result sets; the oldest entries are evicted
+/// first once it would be exceeded.
+pub const CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 /// Short metadata of one trial, kept in memory for search results.
 #[derive(Debug, Clone)]
@@ -137,7 +141,7 @@ pub struct AppState {
     /// Per-instance metrics registry served at `/metrics`.
     pub metrics: Arc<Metrics>,
     /// Query result cache, tied to the index version through [`CacheKey`].
-    cache: Mutex<HashMap<CacheKey, Vec<SearchResult>>>,
+    cache: Mutex<QueryCache>,
 }
 
 impl fmt::Debug for AppState {
@@ -376,7 +380,7 @@ impl AppState {
             snapshot_date,
             term_count,
             metrics,
-            cache: Mutex::new(HashMap::new()),
+            cache: Mutex::new(QueryCache::new(CACHE_MAX_BYTES)),
         })
     }
 
@@ -404,18 +408,15 @@ impl AppState {
 
     /// Returns cached results for `key`, if any.
     #[must_use]
-    pub fn cache_get(&self, key: &CacheKey) -> Option<Vec<SearchResult>> {
+    pub fn cache_get(&self, key: &CacheKey) -> Option<Arc<Vec<SearchResult>>> {
         let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        cache.get(key).cloned()
+        cache.get(key)
     }
 
-    /// Stores results under `key`, clearing the cache when it is full.
-    pub fn cache_put(&self, key: CacheKey, results: Vec<SearchResult>) {
+    /// Stores results under `key`, evicting the oldest entries over budget.
+    pub fn cache_put(&self, key: CacheKey, results: Arc<Vec<SearchResult>>) {
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        if cache.len() >= CACHE_CAPACITY {
-            cache.clear();
-        }
-        let _ = cache.insert(key, results);
+        cache.put(key, results);
     }
 
     /// Number of cached result sets (test helper).
@@ -424,6 +425,94 @@ impl AppState {
         let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         cache.len()
     }
+}
+
+/// Byte- and entry-bounded query result cache.
+///
+/// Result sets dominate the server's memory: a few hundred cached searches
+/// over full trial titles held hundreds of MiB. Entries are shared with the
+/// request that produced them ([`Arc`]) and evicted oldest-first once
+/// [`CACHE_MAX_BYTES`] or [`CACHE_CAPACITY`] would be exceeded.
+struct QueryCache {
+    /// Cached result sets by key.
+    entries: HashMap<CacheKey, Arc<Vec<SearchResult>>>,
+    /// Keys in insertion order, oldest first.
+    order: VecDeque<CacheKey>,
+    /// Approximate heap bytes held by the values.
+    bytes: usize,
+    /// Maximum heap bytes of the values.
+    max_bytes: usize,
+}
+
+impl QueryCache {
+    /// An empty cache bounded to `max_bytes` of results.
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            bytes: 0,
+            max_bytes,
+        }
+    }
+
+    /// Cached results of `key`.
+    fn get(&self, key: &CacheKey) -> Option<Arc<Vec<SearchResult>>> {
+        self.entries.get(key).map(Arc::clone)
+    }
+
+    /// Inserts `results`, evicting the oldest entries first when over budget.
+    fn put(&mut self, key: CacheKey, results: Arc<Vec<SearchResult>>) {
+        let bytes = result_set_bytes(&results);
+        if bytes > self.max_bytes {
+            // A single oversized result set would evict everything and still
+            // not fit; never cache it.
+            return;
+        }
+        if let Some(previous) = self.entries.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(result_set_bytes(&previous));
+        }
+        if let Some(position) = self.order.iter().position(|candidate| candidate == &key) {
+            let _ = self.order.remove(position);
+        }
+        while self.bytes + bytes > self.max_bytes || self.entries.len() >= CACHE_CAPACITY {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(evicted) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(result_set_bytes(&evicted));
+            }
+        }
+        self.bytes += bytes;
+        self.order.push_back(key.clone());
+        let _ = self.entries.insert(key, results);
+    }
+
+    /// Number of cached result sets.
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+/// Approximate heap bytes held by one cached result set.
+fn result_set_bytes(results: &[SearchResult]) -> usize {
+    let mut total = std::mem::size_of_val(results);
+    for result in results {
+        total += result.nct_id.capacity() + result.title.capacity() + result.snippet.capacity();
+        total += result.status.as_ref().map_or(0, String::capacity);
+        total += result.phase.as_ref().map_or(0, String::capacity);
+        total += result.conditions.capacity() * std::mem::size_of::<String>();
+        total += result
+            .conditions
+            .iter()
+            .map(String::capacity)
+            .sum::<usize>();
+        total += result.explanation.terms.capacity() * std::mem::size_of::<TermExplanation>();
+        for term in &result.explanation.terms {
+            total += term.term.capacity() + term.field.capacity();
+        }
+    }
+    total
 }
 
 /// In-memory view of the document store.
@@ -541,4 +630,60 @@ fn parse_manifest(text: &str) -> HashMap<String, String> {
             Some((key.trim().to_owned(), value.trim().to_owned()))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{CacheKey, QueryCache, result_set_bytes};
+    use crate::search::{Explanation, SearchResult};
+
+    /// One minimal result with a fixed payload.
+    fn result(id: &str) -> SearchResult {
+        SearchResult {
+            nct_id: id.to_owned(),
+            title: String::new(),
+            status: None,
+            phase: None,
+            conditions: Vec::new(),
+            snippet: String::new(),
+            score: 0.0,
+            explanation: Explanation { terms: Vec::new() },
+        }
+    }
+
+    /// Cache key of `query`.
+    fn key(query: &str) -> CacheKey {
+        CacheKey {
+            index_version: "test".to_owned(),
+            query: query.to_owned(),
+            k: 10,
+        }
+    }
+
+    #[test]
+    fn cache_evicts_the_oldest_entries_when_over_budget() {
+        let entry = Arc::new(vec![result("NCT00000001")]);
+        let entry_bytes = result_set_bytes(&entry);
+        let mut cache = QueryCache::new(entry_bytes * 2);
+        for query in ["first", "second", "third"] {
+            cache.put(key(query), Arc::clone(&entry));
+        }
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get(&key("first")).is_none(), "oldest entry evicted");
+        assert!(cache.get(&key("second")).is_some());
+        assert!(cache.get(&key("third")).is_some());
+    }
+
+    #[test]
+    fn replacing_a_key_keeps_the_byte_count_honest() {
+        let entry = Arc::new(vec![result("NCT00000001")]);
+        let entry_bytes = result_set_bytes(&entry);
+        let mut cache = QueryCache::new(entry_bytes * 2);
+        cache.put(key("same"), Arc::clone(&entry));
+        cache.put(key("same"), Arc::clone(&entry));
+        cache.put(key("other"), Arc::clone(&entry));
+        assert_eq!(cache.len(), 2, "the replaced entry must not count twice");
+    }
 }
