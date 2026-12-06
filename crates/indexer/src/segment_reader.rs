@@ -15,9 +15,9 @@ use std::fs;
 use std::ops::Range;
 use std::path::Path;
 
-#[cfg(unix)]
-use memmap2::Advice;
 use memmap2::Mmap;
+#[cfg(unix)]
+use memmap2::{Advice, UncheckedAdvice};
 
 use crate::postings::{
     BlockIndex, BlockMeta, POSTINGS_PER_BLOCK, decode_postings, decode_postings_with_positions,
@@ -118,6 +118,84 @@ struct Footer {
 /// Converts a stored 64-bit section offset to `usize`.
 fn to_usize(value: u64) -> Result<usize, SegmentError> {
     usize::try_from(value).map_err(|_| SegmentError::Corrupt("section offset does not fit usize"))
+}
+
+/// Whole pages of `0..file_len` that lie strictly outside `postings`.
+///
+/// `madvise` works on pages, so a range that shares a page with `postings`
+/// would drop live bytes when the kernel rounds it outward. Both ranges are
+/// therefore rounded inward; the two boundary pages stay mapped.
+#[cfg(unix)]
+fn unused_page_ranges(postings: &Range<usize>, file_len: usize, page: usize) -> [Range<usize>; 2] {
+    let round_up = |value: usize| value.div_ceil(page) * page;
+    let round_down = |value: usize| value / page * page;
+    [
+        // Header and dictionary: parsed into owned values by `from_map`.
+        0..round_down(postings.start),
+        // Block metadata and footer: likewise owned after parsing.
+        round_up(postings.end)..round_down(file_len),
+    ]
+}
+
+/// Advises the kernel to drop the mapped pages that no longer hold live data.
+///
+/// Parsing copies the dictionary and the block metadata into owned vectors,
+/// so after `from_map` only the postings section is read from the mapping.
+/// Best effort: `madvise` is a hint, and a failure never affects correctness.
+#[cfg(unix)]
+fn drop_unused_pages(map: &Mmap, postings: &Range<usize>) {
+    // Without the page size the ranges cannot be aligned inward.
+    let Some(page) = page_size() else {
+        return;
+    };
+    for range in unused_page_ranges(postings, map.len(), page) {
+        if range.start < range.end {
+            // SAFETY: MADV_DONTNEED is "unchecked" because on an anonymous
+            // private mapping it zero-fills the pages. This mapping is a
+            // read-only private mapping of an immutable file, and `range`
+            // lies strictly outside the postings section: after parsing, the
+            // reader holds no slice into these bytes (the dictionary and the
+            // block metadata are owned vectors), so no live borrow observes
+            // them. Even a repeated read would repopulate from the file.
+            #[allow(unsafe_code)]
+            unsafe {
+                let _ =
+                    map.unchecked_advise_range(UncheckedAdvice::DontNeed, range.start, range.len());
+            }
+        }
+    }
+}
+
+/// Page size of the running kernel, or `None` when it cannot be determined.
+///
+/// std exposes no page-size constant; on Linux the auxiliary vector carries
+/// `AT_PAGESZ` as a native-word pair.
+#[cfg(target_os = "linux")]
+fn page_size() -> Option<usize> {
+    /// `AT_PAGESZ` from `<elf.h>`.
+    const AT_PAGESZ: usize = 6;
+    /// `AT_NULL` terminates the vector.
+    const AT_NULL: usize = 0;
+    let auxv = fs::read("/proc/self/auxv").ok()?;
+    let word = std::mem::size_of::<usize>();
+    for pair in auxv.chunks_exact(2 * word) {
+        let key = usize::from_ne_bytes(pair[..word].try_into().ok()?);
+        if key == AT_NULL {
+            break;
+        }
+        if key == AT_PAGESZ {
+            let value = usize::from_ne_bytes(pair[word..].try_into().ok()?);
+            return (value != 0).then_some(value);
+        }
+    }
+    None
+}
+
+/// Other Unix systems expose no portable page-size source here, so the
+/// post-parse advice is skipped; the mapping still works without it.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn page_size() -> Option<usize> {
+    None
 }
 
 /// Read-only handle on one immutable segment.
@@ -238,6 +316,9 @@ impl SegmentReader {
             // read ahead. Best effort: madvise is a performance hint, and a
             // failure never affects correctness.
             let _ = reader.map.advise(Advice::Random);
+            // Only the postings section is still read through the mapping;
+            // the dictionary and block metadata now live on the heap.
+            drop_unused_pages(&reader.map, &reader.postings);
         }
         Ok(reader)
     }
@@ -669,5 +750,34 @@ impl SegmentReader {
             return BlockIndex::default();
         };
         BlockIndex::from_blocks(blocks.to_vec())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::unused_page_ranges;
+    use std::ops::Range;
+
+    #[test]
+    fn unused_page_ranges_never_touch_the_postings_section() {
+        let postings: Range<usize> = 12_345..67_890;
+        for page in [4096, 16_384, 65_536] {
+            for range in unused_page_ranges(&postings, 80_000, page) {
+                assert!(
+                    range.end <= postings.start || range.start >= postings.end,
+                    "{range:?} overlaps {postings:?} with page size {page}"
+                );
+                assert_eq!(range.start % page, 0, "{range:?} is not page aligned");
+                assert_eq!(range.end % page, 0, "{range:?} is not page aligned");
+            }
+        }
+    }
+
+    #[test]
+    fn unused_page_ranges_cover_the_whole_pages_outside_postings() {
+        let postings: Range<usize> = 12_345..67_890;
+        let ranges = unused_page_ranges(&postings, 80_000, 4096);
+        assert_eq!(ranges[0], 0..12_288);
+        assert_eq!(ranges[1], 69_632..77_824);
     }
 }

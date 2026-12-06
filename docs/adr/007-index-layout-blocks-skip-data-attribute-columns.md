@@ -144,3 +144,35 @@ and, on Unix, after the path is unlinked (covered by
 `reader_survives_deleting_the_source_file`). Validation is unchanged: a corrupted
 file is still rejected on open by the CRC-32 footer check (covered by
 `corruption_in_the_mapped_postings_is_caught_on_open`).
+
+### Reclaiming the parsed sections (2026-12-06)
+
+Follow-up implemented: `SegmentReader::from_map` advises `MADV_DONTNEED` on the
+whole pages that lie strictly outside the postings section, because the dictionary
+and the block metadata are copied into owned vectors during parsing and only the
+postings section is read through the mapping afterwards. `memmap2` 0.9.12 does
+have `Mmap::advise_range`, but `MADV_DONTNEED` is only exposed as
+`UncheckedAdvice::DontNeed` (it is a conceptual write for anonymous mappings);
+the call carries a SAFETY comment: the advised ranges are outside every live
+borrow and the mapping is read-only over an immutable file. The page size comes
+from `/proc/self/auxv` (`AT_PAGESZ`) because std exposes no page-size constant; on
+non-Linux Unix the advice is skipped. Boundary pages are kept, so no postings
+byte is ever advised; a unit test pins that property.
+
+Measured on the same 9,000-study index and release server (`data/indexes/v2`),
+idle after startup (before column as recorded above):
+
+| Metric | Before | After |
+|---|---:|---:|
+| Idle VmRSS | 111,524 kB | 100,896 kB |
+| RssFile, idle | 24,832 kB | 14,212 kB |
+| Anonymous, idle | 86,692 kB | 86,684 kB |
+| VmRSS after 3 searches | 112,200 kB | 101,580 kB |
+
+The 10,628 kB drop matches the page-rounded dictionary + block-metadata bytes
+(10,825,728 B over the two segments). Anonymous memory is unchanged: the
+remaining floor is the heap, which the mapping cannot reclaim. Decision: keep the
+advice - it is a measured 10.4 MiB win at 9k and grows with the term dictionary;
+the three searches (diabetes, breast cancer chemotherapy, alzheimer) still return
+200 with identical decoding, and the full indexer suite, including
+`reader_survives_deleting_the_source_file`, passes.
