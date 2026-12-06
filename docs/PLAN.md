@@ -87,6 +87,8 @@ Data (all pinned, all gitignored)
 
 ## 4. Checkpoint todo breakdown
 
+Status is tracked in docs/logs/; the checklist below is the original plan. See docs/checkpoints.md notes for gate changes.
+
 ### Phase A - Foundations (CP1-CP4)
 
 CP1 - Setup & measurement
