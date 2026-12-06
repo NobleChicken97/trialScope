@@ -56,7 +56,7 @@ fn parse_analysis(value: &str) -> Result<AnalyzerConfig, String> {
         },
         "porter" => AnalyzerConfig {
             stopwords: false,
-            stemming: Stemmer::Porter,
+            stemming: Stemmer::None,
         },
         "stop+light" => AnalyzerConfig {
             stopwords: true,
