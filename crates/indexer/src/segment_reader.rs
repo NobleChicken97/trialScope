@@ -5,13 +5,19 @@
 //! every byte before the footer. Any mismatch is a hard error; malformed
 //! input never panics.
 //!
-//! The reader loads the file with [`std::fs::read`] into a plain `Vec<u8>`.
-//! Segments are immutable and small relative to RAM at this corpus size, and
-//! a `Vec<u8>` keeps the crate free of `unsafe`. Memory mapping through
-//! `memmap2` is a possible optimization later, not a correctness need.
+//! The data file is mapped read-only with `memmap2` instead of being read
+//! into a `Vec<u8>`: segment bytes stay file-backed page cache that the
+//! kernel can reclaim under memory pressure, and opening does not duplicate
+//! the file on the heap. The mapping is the only `unsafe` operation in the
+//! crate; [`SegmentReader::open_file`] documents why it is sound.
 
 use std::fs;
+use std::ops::Range;
 use std::path::Path;
+
+#[cfg(unix)]
+use memmap2::Advice;
+use memmap2::Mmap;
 
 use crate::postings::{
     BlockIndex, BlockMeta, POSTINGS_PER_BLOCK, decode_postings, decode_postings_with_positions,
@@ -122,8 +128,11 @@ pub struct SegmentReader {
     doc_count: u32,
     /// Term dictionary, sorted by term bytes.
     terms: Vec<TermEntry>,
-    /// The postings section.
-    postings: Vec<u8>,
+    /// Read-only mapping of the whole segment data file. It owns its pages,
+    /// so no other field borrows from it and the reader stays movable.
+    map: Mmap,
+    /// Byte range of the postings section inside `map`.
+    postings: Range<usize>,
     /// Block metadata, grouped by term in dictionary order.
     blocks: Vec<BlockMeta>,
     /// Start index into `blocks` per term; `block_starts[len]` is the total.
@@ -143,20 +152,39 @@ impl SegmentReader {
 
     /// Opens the segment data file at `path`.
     ///
+    /// The file is mapped read-only; all validation runs on the mapping
+    /// before the reader is returned.
+    ///
     /// # Errors
     ///
     /// Returns [`SegmentError`] when the file is missing, malformed, or fails
     /// its checksum.
     pub fn open_file(path: impl AsRef<Path>) -> Result<Self, SegmentError> {
-        let bytes = fs::read(path)?;
-        Self::from_bytes(&bytes)
+        let file = fs::File::open(path)?;
+        if file.metadata()?.len() == 0 {
+            // `mmap` refuses a zero-length file; an empty segment is truncated.
+            return Err(SegmentError::Truncated);
+        }
+        // SAFETY: `Mmap::map` requires the file not to be mutated for as long
+        // as the mapping lives. Segment data files are immutable once written:
+        // `SegmentWriter::finish` builds the whole file in memory and writes it
+        // with one `fs::write`, and a new index version is a new directory
+        // activated through a pointer file, never an in-place rewrite. This
+        // process only reads the mapping, and the mapping keeps its own
+        // reference to the pages, so it stays valid after `file` is dropped
+        // (on Unix even after the path is unlinked).
+        #[allow(unsafe_code)]
+        let map = unsafe { Mmap::map(&file)? };
+        drop(file);
+        Self::from_map(map)
     }
 
-    /// Parses and validates a complete segment data file.
+    /// Parses and validates a complete mapped segment data file.
     ///
     /// The order is deliberate: fixed-size structure first, then layout,
     /// then the checksum, then the sections it protects.
-    fn from_bytes(bytes: &[u8]) -> Result<Self, SegmentError> {
+    fn from_map(map: Mmap) -> Result<Self, SegmentError> {
+        let bytes: &[u8] = &map;
         if bytes.len() < HEADER_SIZE + FOOTER_SIZE {
             return Err(SegmentError::Truncated);
         }
@@ -184,10 +212,7 @@ impl SegmentReader {
             footer.postings_len,
             flags,
         )?;
-        let postings = bytes
-            .get(footer.postings_offset..footer.block_meta_offset)
-            .ok_or(SegmentError::Corrupt("postings range is outside the file"))?
-            .to_vec();
+        let postings = footer.postings_offset..footer.block_meta_offset;
         let block_meta_bytes =
             bytes
                 .get(footer.block_meta_offset..footer_offset)
@@ -197,13 +222,24 @@ impl SegmentReader {
         let blocks = Self::parse_blocks(block_meta_bytes, format_version)?;
         let block_starts = Self::block_starts(&terms, &blocks, doc_count)?;
 
-        Ok(Self {
+        let reader = Self {
             doc_count,
             terms,
+            map,
             postings,
             blocks,
             block_starts,
-        })
+        };
+        #[cfg(unix)]
+        {
+            // The checksum pass above read the file sequentially, so readahead
+            // was useful there; queries afterwards binary-search the dictionary
+            // and jump between posting lists, so tell the kernel not to
+            // read ahead. Best effort: madvise is a performance hint, and a
+            // failure never affects correctness.
+            let _ = reader.map.advise(Advice::Random);
+        }
+        Ok(reader)
     }
 
     /// Validates the fixed header and returns the format version, the document
@@ -575,16 +611,26 @@ impl SegmentReader {
         Ok(decoded)
     }
 
-    /// Bounds-checked byte slice of `entry`'s posting list.
+    /// Bounds-checked byte slice of `entry`'s posting list inside the mapping.
     fn posting_slice(&self, entry: &TermEntry) -> Result<&[u8], SegmentError> {
         let start = to_usize(entry.posting_offset)?;
         let len = to_usize(entry.posting_len)?;
-        let end = start
+        let offset = self
+            .postings
+            .start
+            .checked_add(start)
+            .ok_or(SegmentError::Corrupt("posting range overflows usize"))?;
+        let end = offset
             .checked_add(len)
             .ok_or(SegmentError::Corrupt("posting range overflows usize"))?;
-        self.postings.get(start..end).ok_or(SegmentError::Corrupt(
-            "posting range is outside the section",
-        ))
+        if end > self.postings.end {
+            return Err(SegmentError::Corrupt(
+                "posting range is outside the section",
+            ));
+        }
+        self.map
+            .get(offset..end)
+            .ok_or(SegmentError::Corrupt("posting range is outside the file"))
     }
 
     /// Checks a decoded posting list against the dictionary and the header.

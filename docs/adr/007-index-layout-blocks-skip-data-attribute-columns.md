@@ -85,5 +85,62 @@ attribute file is 20 B/row. The server loads the store, two segments and attribu
 - Positions cost ~21% index size; trimming the field list would cut that proportionally.
 - Attribute sentinels are lossy (`start_date_days` 0 = absent collides with 1970-01-01,
   enrollment 0 = absent); accepted in v1 and documented.
-- The reader currently loads segments into `Vec<u8>`; mmap remains an optimization, not
-  a correctness need.
+- The reader maps segments read-only instead of loading them into `Vec<u8>`; see
+  the mmap follow-up below for the measurements and the safety argument.
+
+## Follow-up: mmap-backed segment reads (2026-12-06)
+
+`SegmentReader::open_file` now maps `segment.bpvs` read-only with `memmap2`
+(pinned 0.9.12) and keeps a byte range into the mapping for the postings section.
+Parsing and validation are unchanged and run on the mapping: header, layout,
+CRC-32 and the section decoders all see the same `&[u8]`.
+
+### Why
+
+After the record-store redesign (CP23), the remaining RSS floor at scale is the
+segment reader: 223 MiB of segment files at 100k, ~1.37 GiB extrapolated at the
+full registry, resident on the heap because every segment was read whole. Heap
+cannot be reclaimed without swap; clean file-backed pages can be dropped and
+re-read from the file under memory pressure. std has no memory-mapping API, so
+the crate takes `memmap2` (MIT/Apache-2.0).
+
+On Unix the mapping is told `MADV_RANDOM` after validation (`Mmap::advise`,
+`Advice::Random`): queries binary-search the dictionary and jump between posting
+lists, so readahead is not useful. The checksum pass runs before the hint because
+it reads the file sequentially and benefits from readahead.
+
+### Measured (9,000-study index, release server, `data/indexes/v2`)
+
+| Metric | Before (`Vec<u8>`) | After (mmap) |
+|---|---:|---:|
+| Idle VmRSS | 101,472 kB | 111,524 kB |
+| VmRSS after 3 searches | 102,172 kB | 112,200 kB |
+| Anonymous, idle | 97,064 kB | 86,692 kB |
+| Private_Clean, idle | 680 kB | 21,164 kB |
+| Shared_Clean, idle | 1,684 kB | 1,684 kB |
+
+The two segment mappings (`seg-000000` 13,216 kB, `seg-000001` 7,276 kB) are
+`r--s` VMAs; this kernel accounts their pages as `Private_Clean` (each page is
+mapped by one process) rather than `Shared_Clean`. Either way they are clean,
+file-backed and reclaimable without swap, whereas the pre-change postings copy
+was anonymous heap. Idle RSS at 9k is 10,052 kB higher because the checksum pass
+touches every page of the whole file (dictionary and block metadata included)
+while only the postings section stayed resident before; anonymous memory fell by
+10,372 kB. The trade is deliberate and pays off at scale: at 100k the postings
+alone are 223 MiB, and at the full registry ~1.37 GiB of heap becomes reclaimable
+page cache. A further saving would be `MADV_DONTNEED` on the dictionary and
+block-meta ranges after parsing (both are copied into owned structures anyway);
+left as a follow-up.
+
+### Safety argument
+
+`Mmap::map` is `unsafe` because the file must not be mutated while it is mapped.
+Segment data files are immutable once written: `SegmentWriter::finish` builds the
+whole file in memory and writes it with one `fs::write`, and a new index version
+is a new directory activated through a pointer file, never an in-place rewrite.
+The reader never writes through the mapping (it is `PROT_READ`), and the mapping
+does not borrow the file descriptor: it stays valid after the `File` is dropped
+and, on Unix, after the path is unlinked (covered by
+`reader_survives_deleting_the_source_file`). Validation is unchanged: a corrupted
+file is still rejected on open by the CRC-32 footer check (covered by
+`corruption_in_the_mapped_postings_is_caught_on_open`).

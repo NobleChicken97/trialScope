@@ -617,3 +617,55 @@ fn assert_corruption_is_rejected(dir: &Path, rng: &mut Lcg, case: usize) {
     }
     fs::write(&path, &original).expect("restore fuzz segment");
 }
+
+#[test]
+#[cfg(unix)]
+fn reader_survives_deleting_the_source_file() {
+    let dir = test_dir("deleted-source");
+    write_sample_segment(&dir);
+    let reader = SegmentReader::open(&dir).expect("open");
+    fs::remove_file(dir.join(SEGMENT_FILE)).expect("delete the mapped segment");
+
+    // The mapping owns its pages, so unlinking the file does not invalidate it.
+    assert_eq!(reader.term_count(), 10);
+    assert_eq!(reader.doc_freq("term-09"), 10);
+    let postings = reader.postings("term-09").expect("postings after unlink");
+    assert_eq!(postings.len(), 10);
+    assert_eq!(postings[0], (0, 1));
+    assert_eq!(postings[9], (27, 10));
+    assert_eq!(reader.block_index("term-09").len(), 1);
+}
+
+#[test]
+fn corruption_in_the_mapped_postings_is_caught_on_open() {
+    let dir = test_dir("mapped-corruption");
+    write_sample_segment(&dir);
+    let path = dir.join(SEGMENT_FILE);
+    let mut bytes = fs::read(&path).expect("read segment");
+    let footer = bytes.len() - FOOTER_SIZE;
+    // Footer magic (4 bytes) + dictionary offset and length precede the
+    // postings offset.
+    let postings_offset = usize::try_from(u64::from_le_bytes(
+        bytes[footer + 20..footer + 28]
+            .try_into()
+            .expect("postings offset is 8 bytes"),
+    ))
+    .expect("offset fits usize");
+    bytes[postings_offset] ^= 0x80;
+    fs::write(&path, &bytes).expect("write corrupted segment");
+
+    match SegmentReader::open(&dir) {
+        Err(SegmentError::ChecksumMismatch { .. }) => {}
+        other => panic!("expected a checksum mismatch, got {other:?}"),
+    }
+}
+
+#[test]
+fn empty_data_file_is_truncated() {
+    let dir = test_dir("empty-data-file");
+    fs::write(dir.join(SEGMENT_FILE), b"").expect("write empty segment");
+    assert!(matches!(
+        SegmentReader::open(&dir),
+        Err(SegmentError::Truncated)
+    ));
+}

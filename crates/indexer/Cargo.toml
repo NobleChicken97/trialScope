@@ -7,6 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+# std has no memory-mapping API. memmap2 maps the immutable segment data file
+# read-only, so segment bytes live in reclaimable file-backed page cache
+# instead of the heap. The workspace lints allow `unsafe` with documentation
+# (see the workspace Cargo.toml), and the mapping call carries a SAFETY comment.
+# Pinned: the mmap API and its platform behavior are relied on by the reader.
+memmap2 = "=0.9.12"
 serde_json = "1"
 zstd = "0.13"
 
