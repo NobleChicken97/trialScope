@@ -1,0 +1,69 @@
+# ATTRIBUTION
+
+Data, ontology and model attribution for browsPriv (working name; formerly
+TrialScope). Code is MIT licensed (see LICENSE). Data and ontology licenses are
+separate from the code license and are recorded here, not in LICENSE.
+
+This project is independent and not affiliated with any company or sponsor.
+
+## Status overview
+
+| Source | What it is | Status | License |
+|---|---|---|---|
+| ClinicalTrials.gov | public trial registry (U.S. Government) | in use, snapshot 2026-12-06 | public registry data; site terms to review |
+| BEIR nfcorpus, scifact | judged evaluation collections | in use | check each dataset card |
+| Anserini / Lucene | benchmark baseline only | baseline only | Apache-2.0 |
+| MeSH, RxNorm, ICD | ontologies / terminologies | planned, not downloaded | NLM terms to be checked |
+| PubMed | optional secondary corpus | off (PRD D3) | NLM terms to be checked |
+
+## ClinicalTrials.gov
+
+- Provider: U.S. Government public registry.
+- Link: https://clinicaltrials.gov
+- Used here: a 9,000-study sample fetched through the v2 API
+  (https://clinicaltrials.gov/api/v2/studies), snapshot date 2026-12-06, pinned
+  by the ingest manifest (data/raw/sample-10000.jsonl).
+- Terms: the registry is public, but attribution and use conditions must be
+  checked on the site before launch (PRD 4.5 and section 24).
+- Status: in use.
+
+## BEIR (nfcorpus, scifact)
+
+- Source: the BEIR benchmark, https://github.com/beir-cellar/beir
+- Used here: nfcorpus and scifact, downloaded to data/judged/beir/ for judged
+  evaluation. trec-covid was not fetched.
+- License: check each dataset card for its license; not yet recorded here.
+- Status: evaluation only.
+
+## Anserini and Lucene
+
+- Anserini 2.4.0, https://github.com/castorini/anserini, on Apache Lucene,
+  https://lucene.apache.org/
+- License: Apache-2.0.
+- Used here: as a benchmark baseline only, never in the serving path. The fat
+  jar at data/lucene/anserini-fatjar.jar is not committed.
+
+## Ontologies and terminologies
+
+### MeSH, RxNorm, ICD
+
+- MeSH (medical subject headings) and RxNorm (drug names): U.S. National
+  Library of Medicine (NLM).
+- ICD-10 and its variants: World Health Organization / CDC, each with its own
+  terms.
+- Status: planned, not downloaded yet. NLM terms to be checked before use.
+  UMLS and SNOMED CT are avoided by default because of their license
+  restrictions (PRD D8).
+
+### PubMed (optional)
+
+- NLM. Disabled by default (PRD D3). If ever enabled, only identifiers, titles
+  and short snippets are shown, with a link out, and NLM terms are checked
+  first (docs/safety.md section 7).
+
+## Notes
+
+- No pretrained model is redistributed by this repository.
+- Content that cannot be redistributed under its license is not committed.
+- Registry data is attributed above; corrections and takedowns follow
+  docs/privacy.md (contact TBD).
