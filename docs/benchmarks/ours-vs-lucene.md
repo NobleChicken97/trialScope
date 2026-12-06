@@ -67,6 +67,30 @@ nfcorpus gap. The rest is not analyzer settings in this matrix: Lucene's
 biomedical tokenizer keeps joined, Lucene drops `no`/`not` while we keep
 them, and document-length normalization counts different tokens.
 
+## Learned reranker (CP19)
+
+LightGBM LambdaMART over the Porter BM25 top-100 candidates with nine
+BM25-derived features (see [ADR 013](../adr/013-reranker-features-and-rust-evaluation.md)).
+5-fold topic-level CV, nDCG@10, mean ± std across fold means; "pooled" is
+over all judged queries and matches the eval CLI. The final-model column is
+the reranked run scored by the eval CLI and is **in-sample** (the model was
+trained on these queries), so it is an upper bound, not a held-out result.
+
+| Collection | BM25 | Reranker CV mean ± std | Paired delta | Reranker pooled | Final model (in-sample) |
+| --- | --- | --- | --- | --- | --- |
+| nfcorpus | 0.3091 | 0.3150 ± 0.0664 | +0.0032 ± 0.0053 | 0.3121 | 0.3375 |
+| scifact | 0.6701 | 0.6876 ± 0.0580 | +0.0166 ± 0.0143 | 0.6872 | 0.7821 |
+
+MRR@10 for the in-sample reranked runs: nfcorpus 0.5799 (BM25 0.5098),
+scifact 0.7651 (BM25 0.6349). recall@100 is unchanged because reranking only
+reorders the same top-100 candidates.
+
+**Where the reranker loses:** on nfcorpus the CV gain (+0.0032 pooled) is
+smaller than the fold-to-fold noise (paired delta std 0.0053), so the
+reranker is not yet a measured win there. The scifact gain is consistent
+across folds. The final-model numbers must not be compared with the Lucene
+baseline as if they were held out.
+
 ## Commands
 
 ```bash

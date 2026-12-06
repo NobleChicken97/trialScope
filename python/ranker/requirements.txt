@@ -1,0 +1,4 @@
+# Learned reranker (CP19) Python dependencies, installed into the repo .venv.
+# Test/lint tooling (pytest, ruff, zstandard) is provisioned separately.
+lightgbm==4.7.0
+numpy==2.5.5
