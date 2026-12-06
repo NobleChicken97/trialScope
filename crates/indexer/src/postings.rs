@@ -76,6 +76,9 @@ pub enum DecodeError {
     ZeroPositionDelta,
     /// Adding a delta to the previous position overflowed `u32`.
     PositionOverflow,
+    /// A structural field of a non-varint codec is invalid; the message says
+    /// which one. Never produced by the `VByte` codec.
+    Corrupt(&'static str),
 }
 
 impl fmt::Display for DecodeError {
@@ -89,6 +92,10 @@ impl fmt::Display for DecodeError {
                 f.write_str("position delta is zero; positions must strictly increase")
             }
             Self::PositionOverflow => f.write_str("position overflows u32 when adding its delta"),
+            Self::Corrupt(reason) => {
+                f.write_str("corrupt compressed block: ")?;
+                f.write_str(reason)
+            }
         }
     }
 }
@@ -313,7 +320,7 @@ fn push_positions(out: &mut Vec<u8>, previous: Option<u32>, doc_id: u32, positio
 
 /// Returns the doc-id delta for `doc_id`, enforcing the encoder's
 /// preconditions.
-fn doc_delta(previous: Option<u32>, doc_id: u32) -> u32 {
+pub(crate) fn doc_delta(previous: Option<u32>, doc_id: u32) -> u32 {
     match previous {
         None => doc_id
             .checked_add(1)

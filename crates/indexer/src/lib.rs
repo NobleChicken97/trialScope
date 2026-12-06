@@ -11,17 +11,21 @@
 //! - block layout with skip data and per-block max scores for Block-Max WAND;
 //! - immutable segments with checksums and a versioned manifest.
 //!
-//! Implemented so far: the posting-list codec v1 ([`postings`]), the immutable
+//! Implemented so far: the posting-list codec v1 ([`postings`]), the
+//! alternative compression-progression codecs ([`codec`]), the immutable
 //! segment format v1 ([`segment`], [`segment_reader`]), and the checkpoint-5
 //! builder ([`builder`]), field extraction ([`fields`]) and attribute columns
 //! ([`attributes`]).
 
 pub mod attributes;
 pub mod builder;
+pub mod codec;
 pub mod fields;
 pub mod postings;
 pub mod segment;
 pub mod segment_reader;
+
+pub use codec::{Codec, decode as decode_with_codec, encode as encode_with_codec};
 
 pub use attributes::{
     AGE_ABSENT, ATTRIBUTES_FILE, ATTRIBUTES_FORMAT_VERSION, ATTRIBUTES_MAGIC,
