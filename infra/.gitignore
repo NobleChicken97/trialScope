@@ -1,0 +1,10 @@
+# Terraform local state and plan files (remote state lives in S3).
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+terraform.tfvars
+
+# .terraform.lock.hcl is intentionally committed: it pins provider versions.

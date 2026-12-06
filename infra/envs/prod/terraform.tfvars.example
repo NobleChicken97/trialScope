@@ -1,0 +1,7 @@
+# Copy to terraform.tfvars (git-ignored) and fill in real values.
+# Never put secrets here: no AWS keys, no API tokens.
+
+budget_alert_emails = ["you@example.com"]
+
+# Narrow this once the API is behind CloudFront.
+# api_ingress_cidrs = ["0.0.0.0/0"]

@@ -1,0 +1,94 @@
+# browsPriv local development stack.
+#
+#   docker compose -f docker/compose.yaml up --build
+#
+# Services: the Rust server (read-only view of ./data), the static frontend,
+# Prometheus and Grafana. Host ports bind to 127.0.0.1 only. No secrets: Grafana
+# runs with anonymous viewer access and no admin password is configured.
+# Requires the data directories to exist (data/indexes/v1, data/parsed/v1,
+# data/eligibility/v1) and to be readable by container uid 10001.
+
+name: browspriv
+
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: docker/server.Dockerfile
+    image: browspriv-server:dev
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      BROWS_PRIV_INDEX_DIR: /data/indexes/v1
+      BROWS_PRIV_STORE_DIR: /data/parsed/v1
+      BROWS_PRIV_RULES_DIR: /data/eligibility/v1
+      BROWS_PRIV_ADDR: 0.0.0.0:8080
+    volumes:
+      - ../data:/data:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ..
+      dockerfile: docker/web.Dockerfile
+    image: browspriv-web:dev
+    ports:
+      - "127.0.0.1:3000:8080"
+    depends_on:
+      server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/healthy"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    ports:
+      - "127.0.0.1:3001:3000"
+    environment:
+      # Local development only: no login, viewer role, no admin password set.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  prometheus_data:
+  grafana_data:

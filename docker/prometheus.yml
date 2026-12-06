@@ -1,0 +1,21 @@
+# Prometheus scrape configuration for the local browsPriv stack.
+#
+# Prometheus scrapes itself so the UI and the /-/healthy endpoint have data.
+# The Rust server does not expose /metrics yet: Prometheus metrics (request
+# rate, stage latencies, cache hit rate, index version, RSS, errors,
+# rate-limit hits) are part of the CP21 observability work in PRD 15.6, so the
+# server job stays commented until that endpoint exists.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # Uncomment once crates/server serves GET /metrics (CP21).
+  # - job_name: browspriv-server
+  #   static_configs:
+  #     - targets: ["server:8080"]
