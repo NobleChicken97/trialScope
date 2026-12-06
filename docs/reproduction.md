@@ -15,8 +15,14 @@ Everything runs on the 9,000-study sample: the full registry snapshot is blocked
 - Disk: the 16GB ledger is a hard cap (PRD 4.2); check it with
   `bash scripts/disk_check.sh`.
 
-The exact virtualenv provisioning commands were not recorded (TODO); the
-reranker additionally needs python/ranker/requirements.txt (lightgbm 4.7.0, numpy 2.5.5).
+Provision the virtualenv with:
+
+    python3 -m venv .venv
+    .venv/bin/pip install --upgrade pip
+    .venv/bin/pip install pytest ruff zstandard
+    .venv/bin/pip install -r python/ranker/requirements.txt   # only for the reranker
+
+The reranker additionally needs python/ranker/requirements.txt (lightgbm 4.7.0, numpy 2.5.5).
 
 ## 1. Fetch the registry sample
 
