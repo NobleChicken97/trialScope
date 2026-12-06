@@ -34,6 +34,7 @@ use browspriv_server::ranking::RankingConfig;
 use browspriv_server::rate_limit::RateLimiter;
 use browspriv_server::routes::{ServerConfig, router_with_config};
 use browspriv_server::state::{AppState, INDEX_MANIFEST_FILE};
+use browspriv_server::swap::ServerState;
 use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -296,7 +297,10 @@ async fn fuzzed_requests_never_panic_and_keep_the_response_contract() {
         limiter: Arc::new(RateLimiter::new(1_000_000.0, 1_000_000)),
         logger: logs.logger(),
     };
-    let app = router_with_config(Arc::clone(&fixture.state), config);
+    let app = router_with_config(
+        Arc::new(ServerState::new(Arc::clone(&fixture.state), None, None)),
+        config,
+    );
 
     let mut rng = Lcg::new(FUZZ_SEED);
     let mut statuses: BTreeMap<u16, usize> = BTreeMap::new();

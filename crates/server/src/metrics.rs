@@ -20,7 +20,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 /// Latency histogram bucket upper bounds: exposition label and milliseconds.
@@ -87,8 +87,9 @@ pub struct Metrics {
     cache_misses: AtomicU64,
     /// `rate_limited_total`.
     rate_limited: AtomicU64,
-    /// Value of the `index_version{version}` info gauge.
-    index_version: String,
+    /// Value of the `index_version{version}` info gauge; replaced on a hot
+    /// index swap without resetting the counters above.
+    index_version: RwLock<String>,
 }
 
 impl Metrics {
@@ -105,8 +106,17 @@ impl Metrics {
             cache_hits: AtomicU64::new(0),
             cache_misses: AtomicU64::new(0),
             rate_limited: AtomicU64::new(0),
-            index_version: index_version.into(),
+            index_version: RwLock::new(index_version.into()),
         }
+    }
+
+    /// Replaces the served index version shown by the `index_version` gauge.
+    pub fn set_index_version(&self, version: impl Into<String>) {
+        let mut current = self
+            .index_version
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *current = version.into();
     }
 
     /// Records one served HTTP request.
@@ -247,11 +257,16 @@ impl Metrics {
 
         out.push_str("# HELP index_version Index version currently served.\n");
         out.push_str("# TYPE index_version gauge\n");
+        let index_version = self
+            .index_version
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
         let _ = writeln!(
             out,
             "index_version{{version=\"{}\"}} 1",
-            escape_label(&self.index_version)
+            escape_label(&index_version)
         );
+        drop(index_version);
 
         if let Some(bytes) = resident_memory_bytes() {
             out.push_str(

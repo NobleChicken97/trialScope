@@ -26,6 +26,7 @@ pub mod rules;
 pub mod search;
 pub mod snippet;
 pub mod state;
+pub mod swap;
 
 #[cfg(test)]
 pub(crate) mod fixtures;

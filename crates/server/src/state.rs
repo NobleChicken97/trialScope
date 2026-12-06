@@ -106,6 +106,9 @@ pub fn normalize_query(query: &str) -> String {
 pub struct AppState {
     /// Root of the on-disk index.
     pub index_dir: PathBuf,
+    /// Directory the document store was loaded from; kept so a hot swap can
+    /// reopen a new index version against the same store.
+    pub store_dir: PathBuf,
     /// Directory the parsed eligibility rules were loaded from.
     pub rules_dir: PathBuf,
     /// Parsed eligibility rules per trial, keyed by NCT id.
@@ -364,6 +367,7 @@ impl AppState {
 
         Ok(Self {
             index_dir,
+            store_dir: store_dir.to_path_buf(),
             rules_dir,
             rules,
             segments,

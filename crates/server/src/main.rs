@@ -2,15 +2,18 @@
 //! then serves the HTTP API on `0.0.0.0:8080`.
 //!
 //! Arguments (all optional, environment variables in brackets):
-//! `--index DIR` (`BROWS_PRIV_INDEX_DIR`), `--store DIR`
-//! (`BROWS_PRIV_STORE_DIR`), `--rules DIR` (`BROWS_PRIV_RULES_DIR`),
-//! `--addr HOST:PORT` (`BROWS_PRIV_ADDR`) and `--expand on|off`
-//! (`BROWS_PRIV_EXPAND`, default off: concept expansion on the search
-//! endpoint). Rate limits come from
+//! `--index DIR` (`BROWS_PRIV_INDEX_DIR`), `--pointer FILE`
+//! (`BROWS_PRIV_INDEX_POINTER`, a file containing the version directory to
+//! serve, resolved on startup and re-read by `POST /admin/reload`),
+//! `--store DIR` (`BROWS_PRIV_STORE_DIR`), `--rules DIR`
+//! (`BROWS_PRIV_RULES_DIR`), `--addr HOST:PORT` (`BROWS_PRIV_ADDR`) and
+//! `--expand on|off` (`BROWS_PRIV_EXPAND`, default off: concept expansion on
+//! the search endpoint). Rate limits come from
 //! `BROWS_PRIV_RATE_LIMIT_RPS` / `BROWS_PRIV_RATE_LIMIT_BURST` (see
 //! [`browspriv_server::rate_limit`]). BM25F field weights come from
 //! `ranking.json` in the index directory and `BROWS_PRIV_FIELD_WEIGHTS`
-//! (see [`browspriv_server::ranking`]).
+//! (see [`browspriv_server::ranking`]). `BROWS_PRIV_ADMIN_TOKEN` enables the
+//! `POST /admin/reload` hot-swap endpoint.
 
 use std::env;
 use std::net::SocketAddr;
@@ -20,14 +23,17 @@ use std::sync::Arc;
 
 use browspriv_server::routes;
 use browspriv_server::state::{AppState, DEFAULT_INDEX_DIR, DEFAULT_RULES_DIR, DEFAULT_STORE_DIR};
+use browspriv_server::swap::{self, ServerState};
 
 /// Default listen address.
 const DEFAULT_ADDR: &str = "0.0.0.0:8080";
 
 /// Command-line configuration.
 struct Config {
-    /// Index root.
+    /// Index root, used when no pointer is configured.
     index_dir: PathBuf,
+    /// Pointer file naming the version directory to serve.
+    pointer: Option<PathBuf>,
     /// Document store directory.
     store_dir: PathBuf,
     /// Parsed-rules directory.
@@ -52,7 +58,15 @@ async fn main() -> ExitCode {
 
 /// Parses the configuration, loads the state and serves the router.
 async fn run() -> Result<(), String> {
-    let config = parse_config()?;
+    let mut config = parse_config()?;
+    if let Some(pointer) = &config.pointer {
+        config.index_dir = swap::resolve_pointer(pointer).map_err(|error| {
+            format!(
+                "cannot resolve index pointer {}: {error}",
+                pointer.display()
+            )
+        })?;
+    }
     if let Some(expand) = config.expand {
         browspriv_server::search::set_expand(expand);
     }
@@ -87,7 +101,35 @@ async fn run() -> Result<(), String> {
         router_config.limiter.rps(),
         router_config.limiter.burst()
     );
-    let router = routes::router_with_config(Arc::new(state), router_config);
+    let admin_token = env::var(swap::ADMIN_TOKEN_ENV)
+        .ok()
+        .filter(|token| !token.is_empty());
+    match &config.pointer {
+        Some(pointer) => println!(
+            "index pointer: {} -> {} (admin reload {})",
+            pointer.display(),
+            config.index_dir.display(),
+            if admin_token.is_some() {
+                "enabled on POST /admin/reload"
+            } else {
+                "disabled (BROWS_PRIV_ADMIN_TOKEN unset)"
+            }
+        ),
+        None => println!(
+            "index pointer: none (admin reload {})",
+            if admin_token.is_some() {
+                "configured but no pointer to reload from"
+            } else {
+                "disabled (BROWS_PRIV_ADMIN_TOKEN unset)"
+            }
+        ),
+    }
+    let shared = Arc::new(ServerState::new(
+        Arc::new(state),
+        config.pointer,
+        admin_token,
+    ));
+    let router = routes::router_with_config(shared, router_config);
     axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
@@ -103,6 +145,7 @@ async fn run() -> Result<(), String> {
 /// then to the repository defaults.
 fn parse_config() -> Result<Config, String> {
     let mut index_dir = None;
+    let mut pointer = None;
     let mut store_dir = None;
     let mut rules_dir = None;
     let mut addr = None;
@@ -115,6 +158,7 @@ fn parse_config() -> Result<Config, String> {
             .ok_or_else(|| format!("missing value for {flag}"))?;
         match flag.as_str() {
             "--index" => index_dir = Some(PathBuf::from(value)),
+            "--pointer" => pointer = Some(PathBuf::from(value)),
             "--store" => store_dir = Some(PathBuf::from(value)),
             "--rules" => rules_dir = Some(PathBuf::from(value)),
             "--addr" => addr = Some(value),
@@ -134,6 +178,7 @@ fn parse_config() -> Result<Config, String> {
     let index_dir = index_dir
         .or_else(|| env::var_os("BROWS_PRIV_INDEX_DIR").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from(DEFAULT_INDEX_DIR));
+    let pointer = pointer.or_else(|| env::var_os(swap::INDEX_POINTER_ENV).map(PathBuf::from));
     let store_dir = store_dir
         .or_else(|| env::var_os("BROWS_PRIV_STORE_DIR").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from(DEFAULT_STORE_DIR));
@@ -149,6 +194,7 @@ fn parse_config() -> Result<Config, String> {
 
     Ok(Config {
         index_dir,
+        pointer,
         store_dir,
         rules_dir,
         addr,

@@ -1,11 +1,13 @@
 //! axum routes and handlers for the public API v1.
 //!
 //! Endpoints: `/healthz`, `/api/v1/search`, `/api/v1/trial/{nct_id}`,
-//! `/api/v1/stats` and `POST /api/v1/match`. Every JSON response carries the
-//! safety statement. The search query is capped at [`MAX_QUERY_CHARS`]
-//! characters, `k` at [`MAX_K`], the match body at
+//! `/api/v1/stats`, `POST /api/v1/match` and the authenticated
+//! `POST /admin/reload` hot-swap hook. Every JSON response carries the safety
+//! statement. The search query is capped at [`MAX_QUERY_CHARS`] characters,
+//! `k` at [`MAX_K`], the match body at
 //! [`crate::matching::MAX_MATCH_BODY_BYTES`] bytes, and every request runs
-//! under a global [`REQUEST_TIMEOUT`].
+//! under a global [`REQUEST_TIMEOUT`] (the admin reload gets
+//! [`ADMIN_RELOAD_TIMEOUT`] because it reopens the whole index).
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -14,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Extension, MatchedPath, Path, Query, Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -27,7 +29,8 @@ use crate::logging::{LogEvent, Logger, RequestContext};
 use crate::matching;
 use crate::rate_limit::{self, RateDecision, RateLimiter};
 use crate::search::{self, SearchResult};
-use crate::state::{AppState, CacheKey};
+use crate::state::CacheKey;
+use crate::swap::ServerState;
 
 /// Number of results returned when `k` is not given.
 pub const DEFAULT_K: usize = 10;
@@ -40,6 +43,9 @@ pub const MAX_QUERY_CHARS: usize = 512;
 
 /// Global request timeout.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Request timeout for `POST /admin/reload`: it reopens the whole index.
+pub const ADMIN_RELOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Query parameters of the search endpoint.
 #[derive(Debug, Deserialize)]
@@ -101,6 +107,23 @@ pub struct ErrorResponse {
     pub safety: &'static str,
 }
 
+/// Response body of a successful `POST /admin/reload`.
+#[derive(Debug, Serialize)]
+pub struct ReloadResponse {
+    /// Version that was serving before the swap.
+    pub previous_version: String,
+    /// Version now serving.
+    pub index_version: String,
+    /// Directory the new version was opened from.
+    pub index_dir: String,
+    /// Monotonic swap counter.
+    pub generation: u64,
+    /// Time spent loading and swapping, in milliseconds.
+    pub took_ms: u64,
+    /// Safety statement.
+    pub safety: &'static str,
+}
+
 /// Runtime configuration of the router.
 #[derive(Clone)]
 pub struct ServerConfig {
@@ -137,14 +160,14 @@ impl ServerConfig {
 
 /// Builds the application router with `state` attached and default
 /// configuration (default rate limits, stdout logs).
-pub fn router(state: Arc<AppState>) -> Router {
+pub fn router(state: Arc<ServerState>) -> Router {
     router_with_config(state, ServerConfig::default())
 }
 
 /// Builds the application router with `state` and explicit `config`.
-pub fn router_with_config(state: Arc<AppState>, config: ServerConfig) -> Router {
+pub fn router_with_config(state: Arc<ServerState>, config: ServerConfig) -> Router {
     let observability = Arc::new(Observability {
-        metrics: Arc::clone(&state.metrics),
+        metrics: Arc::clone(state.metrics()),
         limiter: config.limiter,
         logger: config.logger,
     });
@@ -155,6 +178,7 @@ pub fn router_with_config(state: Arc<AppState>, config: ServerConfig) -> Router 
         .route("/api/v1/match", post(match_handler))
         .route("/api/v1/trial/{nct_id}", get(trial_handler))
         .route("/api/v1/stats", get(stats_handler))
+        .route("/admin/reload", post(reload_handler))
         .layer(axum::middleware::from_fn(timeout_middleware))
         .layer(axum::middleware::from_fn_with_state(observability, observe))
         .with_state(state)
@@ -181,19 +205,23 @@ async fn healthz() -> &'static str {
 /// Unauthenticated by design: it is meant for a private network scrape (the
 /// deployed instance has no public load balancer in front of it), see
 /// [`crate::metrics`].
-async fn metrics_handler(State(state): State<Arc<AppState>>) -> Response {
+async fn metrics_handler(State(shared): State<Arc<ServerState>>) -> Response {
     (
         [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
-        state.metrics.render(),
+        shared.metrics().render(),
     )
         .into_response()
 }
 
 /// Search handler: validates the query, then serves cached or fresh results.
+///
+/// The active index generation is cloned once at entry; the whole request,
+/// including its cache use, runs against that snapshot.
 async fn search_handler(
-    State(state): State<Arc<AppState>>,
+    State(shared): State<Arc<ServerState>>,
     Query(params): Query<SearchParams>,
 ) -> Response {
+    let state = shared.active();
     state.metrics.search_query();
     let Some(query) = params.q else {
         return bad_request("q is required");
@@ -238,10 +266,11 @@ async fn search_handler(
 /// The body is never logged or stored: the audit event carries counts and
 /// timing only, and profile fields are redacted even in `Debug` output.
 async fn match_handler(
-    State(state): State<Arc<AppState>>,
+    State(shared): State<Arc<ServerState>>,
     Extension(context): Extension<RequestContext>,
     body: Bytes,
 ) -> Response {
+    let state = shared.active();
     state.metrics.match_request();
     if body.len() > matching::MAX_MATCH_BODY_BYTES {
         return bad_request(&format!(
@@ -283,7 +312,11 @@ async fn match_handler(
 }
 
 /// Trial detail handler: the full normalized record plus the safety field.
-async fn trial_handler(State(state): State<Arc<AppState>>, Path(nct_id): Path<String>) -> Response {
+async fn trial_handler(
+    State(shared): State<Arc<ServerState>>,
+    Path(nct_id): Path<String>,
+) -> Response {
+    let state = shared.active();
     let Some(raw) = state.record(&nct_id) else {
         return not_found(&format!("unknown trial: {nct_id}"));
     };
@@ -301,7 +334,8 @@ async fn trial_handler(State(state): State<Arc<AppState>>, Path(nct_id): Path<St
 }
 
 /// Stats handler: counts, index version, snapshot date and segment count.
-async fn stats_handler(State(state): State<Arc<AppState>>) -> Json<StatsResponse> {
+async fn stats_handler(State(shared): State<Arc<ServerState>>) -> Json<StatsResponse> {
+    let state = shared.active();
     Json(StatsResponse {
         documents: state.document_count(),
         index_version: state.index_version.clone(),
@@ -310,6 +344,90 @@ async fn stats_handler(State(state): State<Arc<AppState>>) -> Json<StatsResponse
         segments: state.segments.len(),
         safety: SAFETY_STATEMENT,
     })
+}
+
+/// Admin handler: loads the index version named by the pointer file and
+/// swaps it in atomically.
+///
+/// Disabled unless `BROWS_PRIV_ADMIN_TOKEN` is set. The token is accepted as
+/// `Authorization: Bearer <token>` or `X-Admin-Token: <token>`. A failed load
+/// answers 500 and the previous index keeps serving.
+async fn reload_handler(State(shared): State<Arc<ServerState>>, headers: HeaderMap) -> Response {
+    let Some(expected) = shared.admin_token() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorResponse {
+                error: format!(
+                    "admin reload is not configured (set {})",
+                    crate::swap::ADMIN_TOKEN_ENV
+                ),
+                safety: SAFETY_STATEMENT,
+            }),
+        )
+            .into_response();
+    };
+    if !token_matches(expected, presented_token(&headers)) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(ErrorResponse {
+                error: "admin token required".to_owned(),
+                safety: SAFETY_STATEMENT,
+            }),
+        )
+            .into_response();
+    }
+
+    let reloading = Arc::clone(&shared);
+    match tokio::task::spawn_blocking(move || reloading.reload()).await {
+        Ok(Ok(outcome)) => Json(ReloadResponse {
+            previous_version: outcome.previous_version,
+            index_version: outcome.index_version,
+            index_dir: outcome.index_dir.display().to_string(),
+            generation: outcome.generation,
+            took_ms: outcome.took_ms,
+            safety: SAFETY_STATEMENT,
+        })
+        .into_response(),
+        Ok(Err(error)) => server_error(&format!(
+            "reload failed, still serving {}: {error}",
+            shared.index_version()
+        )),
+        Err(error) => server_error(&format!("reload task failed: {error}")),
+    }
+}
+
+/// Admin token presented in the request headers, if any.
+fn presented_token(headers: &HeaderMap) -> Option<&str> {
+    if let Some(value) = headers
+        .get("x-admin-token")
+        .and_then(|value| value.to_str().ok())
+    {
+        return Some(value.trim());
+    }
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| {
+            value
+                .strip_prefix("Bearer ")
+                .or_else(|| value.strip_prefix("bearer "))
+        })
+        .map(str::trim)
+}
+
+/// Compares an expected token with the presented one without short-circuiting
+/// on the first mismatching byte.
+fn token_matches(expected: &str, presented: Option<&str>) -> bool {
+    let Some(presented) = presented else {
+        return false;
+    };
+    let expected = expected.as_bytes();
+    let presented = presented.as_bytes();
+    let mut difference = u8::from(expected.len() != presented.len());
+    for (index, byte) in expected.iter().enumerate() {
+        difference |= byte ^ presented.get(index).copied().unwrap_or(0);
+    }
+    difference == 0
 }
 
 /// Process-wide request counter, used when the client sends no valid
@@ -419,9 +537,14 @@ fn elapsed_ms(duration: Duration) -> u64 {
 }
 
 /// Global timeout middleware: answers 504 when a request exceeds
-/// [`REQUEST_TIMEOUT`].
+/// [`REQUEST_TIMEOUT`], or [`ADMIN_RELOAD_TIMEOUT`] for the admin reload.
 async fn timeout_middleware(request: Request, next: Next) -> Response {
-    match tokio::time::timeout(REQUEST_TIMEOUT, next.run(request)).await {
+    let limit = if request.uri().path() == "/admin/reload" {
+        ADMIN_RELOAD_TIMEOUT
+    } else {
+        REQUEST_TIMEOUT
+    };
+    match tokio::time::timeout(limit, next.run(request)).await {
         Ok(response) => response,
         Err(_) => (
             StatusCode::GATEWAY_TIMEOUT,
@@ -483,10 +606,17 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::{ServerConfig, router, router_with_config};
-    use crate::fixtures::test_state;
+    use crate::fixtures::{TEST_ADMIN_TOKEN, swap_fixture, test_state};
     use crate::logging::LogBuffer;
     use crate::matching::{self, MatchRequest};
     use crate::rate_limit::RateLimiter;
+    use crate::state::AppState;
+    use crate::swap::ServerState;
+
+    /// Wraps a loaded index as the shared server state the router serves.
+    fn server(state: Arc<AppState>) -> Arc<ServerState> {
+        Arc::new(ServerState::new(state, None, None))
+    }
 
     async fn get(app: &Router, uri: &str) -> (StatusCode, String) {
         let response = app
@@ -521,6 +651,38 @@ mod tests {
                     .uri(uri)
                     .header("content-type", "application/json")
                     .body(Body::from(body.to_owned()))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        let status = response.status();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        (
+            status,
+            String::from_utf8(bytes.to_vec()).expect("utf-8 body"),
+        )
+    }
+
+    /// POST with one extra header and an empty body.
+    async fn post_with_header(
+        app: &Router,
+        uri: &str,
+        name: &str,
+        value: &str,
+    ) -> (StatusCode, String) {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header(name, value)
+                    .body(Body::empty())
                     .expect("request"),
             )
             .await
@@ -589,7 +751,7 @@ mod tests {
     #[tokio::test]
     async fn search_returns_results_and_safety() {
         let (_dir, state) = test_state();
-        let app = router(state);
+        let app = router(server(state));
         let (status, body) = get(&app, "/api/v1/search?q=breast%20cancer").await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("NCT00000001"), "{body}");
@@ -600,7 +762,7 @@ mod tests {
     #[tokio::test]
     async fn search_rejects_missing_empty_and_overlong_queries() {
         let (_dir, state) = test_state();
-        let app = router(state);
+        let app = router(server(state));
 
         let (status, _) = get(&app, "/api/v1/search").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -616,7 +778,7 @@ mod tests {
     #[tokio::test]
     async fn trial_detail_returns_the_record_or_404() {
         let (_dir, state) = test_state();
-        let app = router(state);
+        let app = router(server(state));
 
         let (status, body) = get(&app, "/api/v1/trial/NCT00000002").await;
         assert_eq!(status, StatusCode::OK);
@@ -630,7 +792,7 @@ mod tests {
     #[tokio::test]
     async fn stats_and_health() {
         let (_dir, state) = test_state();
-        let app = router(state);
+        let app = router(server(state));
 
         let (status, body) = get(&app, "/api/v1/stats").await;
         assert_eq!(status, StatusCode::OK);
@@ -645,7 +807,7 @@ mod tests {
     #[tokio::test]
     async fn match_returns_grouped_explained_results() {
         let (_dir, state) = test_state();
-        let app = router(state);
+        let app = router(server(state));
         let body = serde_json::json!({
             "age_years": 30,
             "sex": "female",
@@ -688,7 +850,7 @@ mod tests {
     #[tokio::test]
     async fn match_rejects_bad_json() {
         let (_dir, state) = test_state();
-        let app = router(state);
+        let app = router(server(state));
 
         let (status, _) = post_json(&app, "/api/v1/match", "{not json").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -700,7 +862,7 @@ mod tests {
     #[tokio::test]
     async fn match_rejects_oversized_bodies() {
         let (_dir, state) = test_state();
-        let app = router(state);
+        let app = router(server(state));
         let body =
             serde_json::json!({ "notes": "a".repeat(matching::MAX_MATCH_BODY_BYTES) }).to_string();
         assert!(body.len() > matching::MAX_MATCH_BODY_BYTES);
@@ -712,7 +874,7 @@ mod tests {
     #[tokio::test]
     async fn match_is_deterministic_and_orders_by_search_score() {
         let (_dir, state) = test_state();
-        let app = router(Arc::clone(&state));
+        let app = router(server(Arc::clone(&state)));
         let body = serde_json::json!({
             "age_years": 30,
             "sex": "female",
@@ -751,7 +913,7 @@ mod tests {
     async fn match_never_leaks_the_profile_body() {
         const MARKER: &str = "PRIVACY_MARKER_7f3a";
         let (dir, state) = test_state();
-        let app = router(Arc::clone(&state));
+        let app = router(server(Arc::clone(&state)));
         let request_value = serde_json::json!({
             "age_years": 41,
             "conditions": [format!("condition {MARKER}")],
@@ -793,7 +955,7 @@ mod tests {
     #[tokio::test]
     async fn metrics_endpoint_serves_the_exposition_format() {
         let (_dir, state) = test_state();
-        let app = router(Arc::clone(&state));
+        let app = router(server(Arc::clone(&state)));
 
         let (status, headers, body) = get_response(&app, "/metrics", None).await;
         assert_eq!(status, StatusCode::OK);
@@ -829,7 +991,7 @@ mod tests {
     async fn rate_limiter_allows_the_burst_then_returns_429() {
         let (_dir, state) = test_state();
         let app = router_with_config(
-            state,
+            server(state),
             ServerConfig {
                 limiter: Arc::new(RateLimiter::new(0.001, 1)),
                 ..ServerConfig::default()
@@ -863,7 +1025,7 @@ mod tests {
         let (_dir, state) = test_state();
         let buffer = LogBuffer::default();
         let app = router_with_config(
-            Arc::clone(&state),
+            server(Arc::clone(&state)),
             ServerConfig {
                 logger: buffer.logger(),
                 ..ServerConfig::default()
@@ -907,7 +1069,7 @@ mod tests {
         let (_dir, state) = test_state();
         let buffer = LogBuffer::default();
         let app = router_with_config(
-            state,
+            server(state),
             ServerConfig {
                 logger: buffer.logger(),
                 ..ServerConfig::default()
@@ -927,7 +1089,7 @@ mod tests {
     #[tokio::test]
     async fn search_metrics_count_queries_and_cache_outcomes() {
         let (_dir, state) = test_state();
-        let app = router(Arc::clone(&state));
+        let app = router(server(Arc::clone(&state)));
 
         for _ in 0..2 {
             let (status, _) = get(&app, "/api/v1/search?q=breast%20cancer").await;
@@ -947,5 +1109,58 @@ mod tests {
             body.contains("http_request_duration_seconds_count{route=\"/api/v1/search\"} 2"),
             "{body}"
         );
+    }
+
+    #[tokio::test]
+    async fn admin_reload_swaps_and_rolls_back_with_a_token() {
+        let (_dir, shared, pointer) = swap_fixture();
+        let app = router(Arc::clone(&shared));
+
+        // Wrong token: rejected, nothing swapped.
+        let (status, _) = post_with_header(&app, "/admin/reload", "x-admin-token", "wrong").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(shared.index_version(), "A");
+
+        std::fs::write(&pointer, "vB\n").expect("pointer");
+        let (status, body) = post_with_header(
+            &app,
+            "/admin/reload",
+            "authorization",
+            &format!("Bearer {TEST_ADMIN_TOKEN}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let value: serde_json::Value = serde_json::from_str(&body).expect("reload JSON");
+        assert_eq!(value["previous_version"], "A");
+        assert_eq!(value["index_version"], "B");
+        assert_eq!(shared.index_version(), "B");
+
+        // Rollback: repoint at A and reload again.
+        std::fs::write(&pointer, "vA\n").expect("pointer");
+        let (status, body) =
+            post_with_header(&app, "/admin/reload", "x-admin-token", TEST_ADMIN_TOKEN).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(shared.index_version(), "A");
+    }
+
+    #[tokio::test]
+    async fn admin_reload_reports_a_failed_load_and_keeps_serving() {
+        let (_dir, shared, pointer) = swap_fixture();
+        let app = router(Arc::clone(&shared));
+        std::fs::write(&pointer, "missing\n").expect("pointer");
+        let (status, body) =
+            post_with_header(&app, "/admin/reload", "x-admin-token", TEST_ADMIN_TOKEN).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(body.contains("still serving A"), "{body}");
+        assert_eq!(shared.index_version(), "A");
+    }
+
+    #[tokio::test]
+    async fn admin_reload_is_disabled_without_a_configured_token() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+        let (status, _) =
+            post_with_header(&app, "/admin/reload", "x-admin-token", "anything").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
 }
