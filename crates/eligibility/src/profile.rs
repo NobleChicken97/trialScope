@@ -52,6 +52,19 @@ pub struct PatientProfile {
 
 impl PatientProfile {
     /// Age in whole years, derived from [`Self::age_days`] with 365-day years.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use browspriv_eligibility::PatientProfile;
+    ///
+    /// let profile = PatientProfile {
+    ///     age_days: Some(30 * 365 + 364),
+    ///     ..PatientProfile::default()
+    /// };
+    /// assert_eq!(profile.age_years(), Some(30));
+    /// assert_eq!(PatientProfile::default().age_years(), None);
+    /// ```
     #[must_use]
     pub fn age_years(&self) -> Option<u32> {
         self.age_days.map(|days| days / 365)

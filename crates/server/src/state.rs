@@ -638,9 +638,14 @@ fn parse_manifest(text: &str) -> HashMap<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+    use std::io::Write as _;
+    use std::panic::AssertUnwindSafe;
     use std::sync::Arc;
 
-    use super::{CacheKey, QueryCache, result_set_bytes};
+    use super::{AppState, CacheKey, QueryCache, StateError, result_set_bytes};
+    use crate::fixtures::{state_from_docs, tiny_docs};
+    use crate::ranking::RankingConfig;
     use crate::search::{Explanation, SearchResult};
 
     /// One minimal result with a fixed payload.
@@ -689,5 +694,122 @@ mod tests {
         cache.put(key("same"), Arc::clone(&entry));
         cache.put(key("other"), Arc::clone(&entry));
         assert_eq!(cache.len(), 2, "the replaced entry must not count twice");
+    }
+
+    /// Writes `bytes` as one zstd frame at `path`.
+    fn write_zstd(path: &std::path::Path, bytes: &[u8]) {
+        let mut encoder =
+            zstd::stream::write::Encoder::new(File::create(path).expect("data file"), 3)
+                .expect("zstd encoder");
+        encoder.write_all(bytes).expect("data written");
+        encoder.finish().expect("zstd finish");
+    }
+
+    /// Loads the fixture index at `dir`, turning any panic into a test failure
+    /// with a readable message.
+    fn load_without_panic(dir: &std::path::Path) -> Result<AppState, StateError> {
+        std::panic::catch_unwind(AssertUnwindSafe(|| {
+            AppState::load_with_ranking(
+                dir.join("index"),
+                dir.join("store"),
+                dir.join("rules"),
+                RankingConfig::default(),
+            )
+        }))
+        .expect("the state loader must not panic")
+    }
+
+    #[test]
+    fn document_store_round_trips_through_the_loader() {
+        let docs = tiny_docs();
+        let (dir, state) = state_from_docs(&docs);
+        assert_eq!(state.document_count(), docs.len());
+        assert_eq!(state.snapshot_date, "2026-12-06");
+        for (id, doc) in docs.iter().enumerate() {
+            let nct = doc["nct_id"].as_str().expect("nct id");
+            let meta = state.trial_meta(nct).expect("indexed trial");
+            assert_eq!(
+                meta.brief_title.as_deref(),
+                doc["brief_title"].as_str(),
+                "{nct}"
+            );
+            let conditions: Vec<String> = doc["conditions"]
+                .as_array()
+                .expect("conditions")
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            assert_eq!(meta.conditions, conditions, "{nct}");
+            let record: serde_json::Value =
+                serde_json::from_str(state.record(nct).expect("record")).expect("record JSON");
+            assert_eq!(&record, doc, "{nct}");
+            assert_eq!(
+                state.doc_ids.get(nct),
+                Some(&u32::try_from(id).expect("fits")),
+                "{nct}"
+            );
+        }
+        assert!(state.trial_meta("NCT99999999").is_none());
+        assert!(state.record("NCT99999999").is_none());
+
+        // The companion NCT map decodes to the same document ids.
+        let path = dir.path().join("store").join("nct_index.json.zst");
+        let decoder = zstd::stream::read::Decoder::new(File::open(path).expect("nct index"))
+            .expect("zstd frame");
+        let map: std::collections::BTreeMap<String, usize> =
+            serde_json::from_reader(decoder).expect("nct map");
+        let expected: std::collections::BTreeMap<String, usize> = docs
+            .iter()
+            .enumerate()
+            .map(|(id, doc)| (doc["nct_id"].as_str().expect("nct id").to_owned(), id))
+            .collect();
+        assert_eq!(map, expected);
+        for (nct, id) in &map {
+            assert_eq!(
+                state.doc_ids.get(nct.as_str()),
+                Some(&u32::try_from(*id).expect("fits")),
+                "{nct}"
+            );
+        }
+    }
+
+    #[test]
+    fn corrupt_document_store_errors_instead_of_panicking() {
+        let (dir, _state) = state_from_docs(&tiny_docs());
+        let docs_path = dir.path().join("store").join("docs.jsonl.zst");
+        let original = std::fs::read(&docs_path).expect("read store");
+
+        // Not a zstd frame at all.
+        std::fs::write(&docs_path, b"definitely not a zstd frame").expect("write garbage");
+        assert!(matches!(
+            load_without_panic(dir.path()),
+            Err(StateError::Io(_))
+        ));
+
+        // A valid zstd frame whose content is not JSON.
+        write_zstd(&docs_path, b"{not json}\n");
+        assert!(matches!(
+            load_without_panic(dir.path()),
+            Err(StateError::Json(_))
+        ));
+
+        // A valid zstd frame with malformed UTF-8.
+        write_zstd(&docs_path, &[0xFF, 0xFE, b'\n']);
+        assert!(matches!(
+            load_without_panic(dir.path()),
+            Err(StateError::Io(_))
+        ));
+
+        // A truncated frame.
+        std::fs::write(&docs_path, &original[..original.len() / 2]).expect("write truncated");
+        assert!(matches!(
+            load_without_panic(dir.path()),
+            Err(StateError::Io(_))
+        ));
+
+        // The untouched store still loads.
+        std::fs::write(&docs_path, &original).expect("restore store");
+        assert!(load_without_panic(dir.path()).is_ok());
     }
 }

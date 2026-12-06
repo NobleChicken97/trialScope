@@ -92,6 +92,18 @@ pub fn encode(codec: Codec, postings: &[(u32, u32)]) -> Vec<u8> {
 ///
 /// Returns a [`DecodeError`] for truncated input, zero doc-id deltas, doc ids
 /// that overflow `u32`, and codec-specific structural corruption.
+///
+/// # Examples
+///
+/// ```
+/// use browspriv_indexer::codec::{Codec, decode, encode};
+///
+/// let postings = vec![(1, 3), (7, 1), (42, 9)];
+/// for codec in Codec::ALL {
+///     let bytes = encode(codec, &postings);
+///     assert_eq!(decode(codec, &bytes).expect("valid encoding"), postings);
+/// }
+/// ```
 pub fn decode(codec: Codec, input: &[u8]) -> Result<Vec<(u32, u32)>, DecodeError> {
     match codec {
         Codec::VByte => decode_postings(input),

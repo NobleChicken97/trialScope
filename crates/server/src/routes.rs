@@ -700,6 +700,33 @@ mod tests {
         )
     }
 
+    /// POST with raw bytes and an optional extra header; returns status and
+    /// body.
+    async fn post_raw(
+        app: &Router,
+        uri: &str,
+        body: Vec<u8>,
+        header: Option<(&str, &str)>,
+    ) -> (StatusCode, String) {
+        let mut builder = Request::builder().method("POST").uri(uri);
+        if let Some((name, value)) = header {
+            builder = builder.header(name, value);
+        }
+        let response = app
+            .clone()
+            .oneshot(builder.body(Body::from(body)).expect("request"))
+            .await
+            .expect("response");
+        let status = response.status();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     /// GET with an optional extra header; returns status, headers and body.
     async fn get_response(
         app: &Router,
@@ -1147,20 +1174,105 @@ mod tests {
     async fn admin_reload_reports_a_failed_load_and_keeps_serving() {
         let (_dir, shared, pointer) = swap_fixture();
         let app = router(Arc::clone(&shared));
+        // The pointer names a version directory that does not exist.
         std::fs::write(&pointer, "missing\n").expect("pointer");
         let (status, body) =
             post_with_header(&app, "/admin/reload", "x-admin-token", TEST_ADMIN_TOKEN).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert!(body.contains("still serving A"), "{body}");
         assert_eq!(shared.index_version(), "A");
+        assert_eq!(
+            shared.generation(),
+            0,
+            "a failed reload must not count as a swap"
+        );
     }
 
     #[tokio::test]
     async fn admin_reload_is_disabled_without_a_configured_token() {
         let (_dir, state) = test_state();
         let app = router(server(state));
-        let (status, _) =
+        let (status, body) =
             post_with_header(&app, "/admin/reload", "x-admin-token", "anything").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("BROWS_PRIV_ADMIN_TOKEN"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn oversized_bodies_are_rejected_on_every_post_route() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+
+        // Match: one byte over the documented cap is a 400...
+        let body = vec![b' '; matching::MAX_MATCH_BODY_BYTES + 1];
+        let (status, _) = post_raw(
+            &app,
+            "/api/v1/match",
+            body,
+            Some(("content-type", "application/json")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // ...and a body over axum's default limit is a 413 before the handler.
+        let body = vec![b' '; 3 * 1024 * 1024];
+        let (status, _) = post_raw(
+            &app,
+            "/api/v1/match",
+            body,
+            Some(("content-type", "application/json")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+        // Reload reads headers only: an oversized body is ignored and the
+        // endpoint answers its usual "not configured" status.
+        let body = vec![b'x'; 3 * 1024 * 1024];
+        let (status, _) = post_raw(
+            &app,
+            "/admin/reload",
+            body,
+            Some(("x-admin-token", "anything")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn trial_detail_rejects_path_traversal() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+        for uri in [
+            "/api/v1/trial/..%2f..",
+            "/api/v1/trial/%2e%2e%2f%2e%2e",
+            "/api/v1/trial/..%2f..%2fCargo.toml",
+            "/api/v1/trial/%2e%2e",
+            "/api/v1/trial/....//....//etc/passwd",
+        ] {
+            let (status, body) = get(&app, uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
+        }
+        // Normal detail access still works after the attempts.
+        let (status, _) = get(&app, "/api/v1/trial/NCT00000001").await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn malformed_utf8_is_rejected_without_panicking() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+
+        // Invalid UTF-8 in the match body.
+        let (status, _) = post_raw(&app, "/api/v1/match", vec![0xFF, 0xFE, 0xFD], None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // Invalid UTF-8 percent-encoded in the query string: axum decodes the
+        // query lossily, so the search still answers - it must never panic.
+        let (status, _) = get(&app, "/api/v1/search?q=%FF%FE").await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Invalid UTF-8 in a path segment.
+        let (status, _) = get(&app, "/api/v1/trial/%FF").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 }

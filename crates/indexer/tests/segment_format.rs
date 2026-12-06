@@ -5,9 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use browspriv_indexer::{
-    FLAG_POSITIONS, FORMAT_VERSION, MANIFEST_FILE, SEGMENT_FILE, SegmentError, SegmentManifest,
-    SegmentMeta, SegmentReader, SegmentSummary, SegmentWriter, crc32, encode_blocks,
-    encode_blocks_with_lengths,
+    FLAG_POSITIONS, FOOTER_SIZE, FORMAT_VERSION, MANIFEST_FILE, SEGMENT_FILE, SegmentError,
+    SegmentManifest, SegmentMeta, SegmentReader, SegmentSummary, SegmentWriter, crc32,
+    encode_blocks, encode_blocks_with_lengths, encode_blocks_with_positions,
 };
 
 /// Deterministic pseudo-random generator (64-bit LCG, MMIX constants).
@@ -228,6 +228,29 @@ fn content_corruption_reports_a_checksum_mismatch() {
     match SegmentReader::open(&dir) {
         Err(SegmentError::ChecksumMismatch { .. }) => {}
         other => panic!("expected a checksum mismatch, got {other:?}"),
+    }
+}
+
+#[test]
+fn corrupted_term_count_is_a_clean_error() {
+    // The footer, term count included, is outside the data checksum. A
+    // flipped count must be caught by the dictionary bounds check instead of
+    // aborting on a huge allocation.
+    let dir = test_dir("term-count");
+    write_sample_segment(&dir);
+    let path = dir.join(SEGMENT_FILE);
+    let mut bytes = fs::read(&path).expect("read segment");
+    let footer = bytes.len() - FOOTER_SIZE;
+    // Footer magic (4 bytes) + six u64 fields precede the term count.
+    let count_at = footer + 4 + 6 * 8;
+    bytes[count_at..count_at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    fs::write(&path, &bytes).expect("write corrupted term count");
+
+    match SegmentReader::open(&dir) {
+        Err(SegmentError::Corrupt(message)) => {
+            assert!(message.contains("term count"), "{message}");
+        }
+        other => panic!("expected a corrupt term-count error, got {other:?}"),
     }
 }
 
@@ -519,11 +542,28 @@ fn deterministic_fuzz_roundtrips_random_segments() {
         let reader = SegmentReader::open(&dir).expect("open fuzz segment");
         assert_eq!(reader.doc_count(), doc_count, "case {case}");
         assert_eq!(reader.term_count(), expected.len(), "case {case}");
+        let terms_read: Vec<&str> = reader.iter_terms().collect();
+        let terms_expected: Vec<&str> = expected.iter().map(|(term, _, _)| term.as_str()).collect();
+        assert_eq!(terms_read, terms_expected, "case {case}: term order");
         for (term, postings, with_positions) in &expected {
+            assert_eq!(
+                reader.doc_freq(term),
+                u32::try_from(postings.len()).unwrap(),
+                "case {case} term {term:?}: doc frequency"
+            );
             assert_eq!(
                 &reader.postings(term).expect("fuzz postings"),
                 postings,
                 "case {case} term {term:?}"
+            );
+            let expected_blocks = match with_positions {
+                Some(list) => encode_blocks_with_positions(list).1,
+                None => encode_blocks(postings).1,
+            };
+            assert_eq!(
+                reader.block_index(term).blocks(),
+                expected_blocks.blocks(),
+                "case {case} term {term:?}: block index"
             );
             let expected_positions: Vec<(u32, Vec<u32>)> = match with_positions {
                 Some(list) => list.clone(),
@@ -541,15 +581,39 @@ fn deterministic_fuzz_roundtrips_random_segments() {
             );
         }
 
-        // A random bit flip must never panic the reader, whatever it returns.
-        let path = dir.join(SEGMENT_FILE);
-        let mut bytes = fs::read(&path).expect("read fuzz segment");
-        if !bytes.is_empty() {
-            let position = rng.next_usize(bytes.len());
-            let bit = rng.next_u32() % 8;
-            bytes[position] ^= 1 << bit;
-            fs::write(&path, &bytes).expect("write corrupted fuzz segment");
-            let _ = SegmentReader::open(&dir);
-        }
+        assert_corruption_is_rejected(&dir, &mut rng, case);
     }
+}
+
+/// Asserts that sampled bit flips and truncations of the segment data file in
+/// `dir` are all rejected: the footer carries a whole-file checksum, so no
+/// corruption may go unnoticed, and none may panic the reader.
+fn assert_corruption_is_rejected(dir: &Path, rng: &mut Lcg, case: usize) {
+    let path = dir.join(SEGMENT_FILE);
+    let original = fs::read(&path).expect("read fuzz segment");
+    assert!(!original.is_empty(), "a finished segment is never empty");
+    for _ in 0..10 {
+        let mut bytes = original.clone();
+        let position = rng.next_usize(bytes.len());
+        let bit = rng.next_u32() % 8;
+        bytes[position] ^= 1 << bit;
+        fs::write(&path, &bytes).expect("write corrupted fuzz segment");
+        assert!(
+            SegmentReader::open(dir).is_err(),
+            "case {case}: bit flip at byte {position} bit {bit} was not rejected"
+        );
+    }
+    for cut in [
+        0,
+        original.len() / 4,
+        original.len() / 2,
+        original.len() - 1,
+    ] {
+        fs::write(&path, &original[..cut]).expect("write truncated fuzz segment");
+        assert!(
+            SegmentReader::open(dir).is_err(),
+            "case {case}: truncation at {cut} was not rejected"
+        );
+    }
+    fs::write(&path, &original).expect("restore fuzz segment");
 }

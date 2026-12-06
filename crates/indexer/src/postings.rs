@@ -197,6 +197,17 @@ pub fn encode_postings(postings: &[(u32, u32)]) -> Vec<u8> {
 /// strictly increasing), [`DecodeError::DocIdOverflow`] when a delta pushes a
 /// doc id past `u32::MAX`, and [`DecodeError::VarintOverflow`] for an over-long
 /// varint.
+///
+/// # Examples
+///
+/// ```
+/// use browspriv_indexer::postings::{decode_postings, encode_postings};
+///
+/// let postings = vec![(2, 1), (5, 4), (9, 2)];
+/// let bytes = encode_postings(&postings);
+/// assert_eq!(decode_postings(&bytes).expect("valid stream"), postings);
+/// assert!(decode_postings(&bytes[..bytes.len() - 1]).is_err());
+/// ```
 pub fn decode_postings(mut input: &[u8]) -> Result<Vec<(u32, u32)>, DecodeError> {
     let mut postings = Vec::new();
     let mut previous: Option<u32> = None;

@@ -357,8 +357,19 @@ impl SegmentReader {
         postings_section_len: usize,
         header_flags: u32,
     ) -> Result<Vec<TermEntry>, SegmentError> {
+        // Each entry needs at least a term-length u32, the two u64 posting
+        // fields, a doc-frequency u32 and the flags byte.
+        const MIN_TERM_ENTRY_SIZE: usize = 4 + 8 + 8 + 4 + 1;
         let capacity = usize::try_from(term_count)
             .map_err(|_| SegmentError::Corrupt("term count fits usize"))?;
+        // The footer's term count is not covered by the checksum, so bound it
+        // by the section size before allocating from it: a corrupted count
+        // must be a clean error, never an allocation failure.
+        if capacity > bytes.len() / MIN_TERM_ENTRY_SIZE {
+            return Err(SegmentError::Corrupt(
+                "term count exceeds what the dictionary section can hold",
+            ));
+        }
         let mut cursor = Cursor::new(bytes);
         let mut terms: Vec<TermEntry> = Vec::with_capacity(capacity);
         for _ in 0..term_count {

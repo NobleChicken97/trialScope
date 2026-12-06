@@ -144,6 +144,34 @@ fn write_store_and_rules(root: &Path, docs: &[Value]) -> (PathBuf, PathBuf) {
     }
     encoder.finish().expect("zstd finish");
 
+    // The real store ships the NCT id -> doc id map beside the records; the
+    // loader rebuilds the same map from line order, so write it here too
+    // (sorted keys, as the ingest pipeline does).
+    let nct_index: std::collections::BTreeMap<&str, usize> = docs
+        .iter()
+        .enumerate()
+        .map(|(id, doc)| {
+            (
+                doc.get("nct_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                id,
+            )
+        })
+        .collect();
+    let mut encoder = zstd::stream::write::Encoder::new(
+        File::create(store_dir.join("nct_index.json.zst")).expect("nct index"),
+        3,
+    )
+    .expect("zstd encoder");
+    write!(
+        encoder,
+        "{}",
+        serde_json::to_string(&nct_index).expect("nct index JSON")
+    )
+    .expect("nct index written");
+    encoder.finish().expect("zstd finish");
+
     let mut encoder = zstd::stream::write::Encoder::new(
         File::create(rules_dir.join(RULES_FILE)).expect("rules file"),
         3,

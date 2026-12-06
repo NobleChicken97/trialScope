@@ -73,6 +73,18 @@ impl InMemoryIndex {
     /// Panics if `doc_id` is already present. Document IDs are assumed
     /// unique; silently merging or replacing documents would make the term
     /// statistics ambiguous.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use browspriv_engine::index::InMemoryIndex;
+    ///
+    /// let mut index = InMemoryIndex::new();
+    /// index.add_document(7, "HER2-positive breast cancer");
+    /// assert_eq!(index.doc_count(), 1);
+    /// assert_eq!(index.document_frequency("her2-positive"), 1);
+    /// assert!(index.postings("missing").is_empty());
+    /// ```
     pub fn add_document(&mut self, doc_id: u32, text: &str) {
         assert!(
             !self.doc_lengths.contains_key(&doc_id),

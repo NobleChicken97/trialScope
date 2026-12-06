@@ -51,6 +51,18 @@ pub struct Token<'a> {
 /// `+`, and the result is lowercased. This function never panics: every byte
 /// position it slices at comes from decoding the input itself, so arbitrary
 /// UTF-8 (including mixed scripts and combining marks) is safe.
+///
+/// # Examples
+///
+/// ```
+/// use browspriv_engine::tokenizer::tokenize;
+///
+/// let tokens = tokenize("HER2-positive CD4+ cells");
+/// let terms: Vec<&str> = tokens.iter().map(|token| token.term.as_ref()).collect();
+/// assert_eq!(terms, ["her2-positive", "cd4+", "cells"]);
+/// assert_eq!(tokens[0].start, 0);
+/// assert_eq!(tokens[0].end, "HER2-positive".len());
+/// ```
 #[must_use]
 pub fn tokenize(input: &str) -> Vec<Token<'_>> {
     let mut tokens = Vec::new();

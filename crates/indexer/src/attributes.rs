@@ -221,6 +221,16 @@ fn phase_code(value: Option<&str>) -> u16 {
 /// Missing components default to the first day of the period. Returns `None`
 /// for malformed or out-of-range dates. Note that 1970-01-01 maps to day `0`,
 /// which the columns reserve for "absent"; v1 accepts that collision.
+///
+/// # Examples
+///
+/// ```
+/// use browspriv_indexer::attributes::days_since_epoch;
+///
+/// assert_eq!(days_since_epoch("1970-01-01"), Some(0));
+/// assert_eq!(days_since_epoch("2020-03-15"), Some(18_336));
+/// assert_eq!(days_since_epoch("2020-13-01"), None);
+/// ```
 #[must_use]
 pub fn days_since_epoch(date: &str) -> Option<i32> {
     let mut parts = date.trim().split('-');
@@ -822,10 +832,32 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        AGE_ABSENT, AttributeRow, PHASE_1, PHASE_2, PHASE_3, PHASE_NA, PHASE_NONE, SEX_ALL,
-        SEX_FEMALE, SEX_UNKNOWN, STATUS_COMPLETED, STATUS_RECRUITING, STATUS_UNKNOWN,
-        days_since_epoch,
+        AGE_ABSENT, AttributeRow, Attributes, AttributesBuilder, PHASE_1, PHASE_2, PHASE_3,
+        PHASE_NA, PHASE_NONE, SEX_ALL, SEX_FEMALE, SEX_MALE, SEX_UNKNOWN, STATUS_COMPLETED,
+        STATUS_RECRUITING, STATUS_SUSPENDED, STATUS_UNKNOWN, days_since_epoch,
     };
+
+    /// Deterministic LCG (MMIX constants), the generator the other fuzz loops
+    /// in this workspace use.
+    struct Lcg(u64);
+
+    impl Lcg {
+        const fn new(seed: u64) -> Self {
+            Self(seed)
+        }
+
+        fn next_u32(&mut self) -> u32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            u32::try_from(self.0 >> 32).expect("upper half fits u32")
+        }
+
+        fn below(&mut self, bound: usize) -> usize {
+            usize::try_from(self.next_u32()).expect("u32 fits usize") % bound
+        }
+    }
 
     #[test]
     fn days_since_epoch_handles_partial_and_full_dates() {
@@ -897,5 +929,107 @@ mod tests {
         assert_eq!(all.age_min_days, Some(0));
         assert_eq!(all.age_max_days, Some(40_000));
         assert_ne!(all.age_min_days, Some(AGE_ABSENT));
+    }
+
+    #[test]
+    fn random_rows_round_trip_with_sentinels() {
+        const SEXES: [(&str, u8); 4] = [
+            ("FEMALE", SEX_FEMALE),
+            ("MALE", SEX_MALE),
+            ("ALL", SEX_ALL),
+            ("OTHER", SEX_UNKNOWN),
+        ];
+        const STATUSES: [(&str, u8); 4] = [
+            ("RECRUITING", STATUS_RECRUITING),
+            ("COMPLETED", STATUS_COMPLETED),
+            ("SUSPENDED", STATUS_SUSPENDED),
+            ("BOGUS", STATUS_UNKNOWN),
+        ];
+        const PHASES: [(&str, u16); 4] = [
+            ("PHASE1,PHASE2", PHASE_1 | PHASE_2),
+            ("PHASE3", PHASE_3),
+            ("EARLY_PHASE1,NA", super::PHASE_EARLY_1 | PHASE_NA),
+            ("", PHASE_NONE),
+        ];
+
+        let mut rng = Lcg::new(0x5EED_0BAD_2026);
+        let dir = std::env::temp_dir().join(format!(
+            "browspriv-attributes-roundtrip-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut builder = AttributesBuilder::new();
+        let mut expected = Vec::new();
+        for _ in 0..500 {
+            // Every fifth row omits the age; every fifth stores the u32::MAX
+            // sentinel, which must decode as absent.
+            let age_min = match rng.below(5) {
+                0 => None,
+                1 => Some(AGE_ABSENT),
+                _ => Some(u32::try_from(rng.below(40_000)).expect("fits u32") + 1),
+            };
+            let age_max = match rng.below(5) {
+                0 => None,
+                1 => Some(AGE_ABSENT),
+                _ => Some(u32::try_from(rng.below(60_000)).expect("fits u32") + 1),
+            };
+            let (sex_text, sex_code) = SEXES[rng.below(SEXES.len())];
+            let (status_text, status_code) = STATUSES[rng.below(STATUSES.len())];
+            let (phase_text, phase_code) = PHASES[rng.below(PHASES.len())];
+            // 1970-01-01 is day 0, reserved for "absent" in v1: it is stored
+            // but decodes as None.
+            let start_date: Option<String> = match rng.below(4) {
+                0 => None,
+                1 => Some("1970-01-01".to_owned()),
+                _ => Some(format!(
+                    "{}-{:02}-{:02}",
+                    1970 + rng.below(130),
+                    1 + rng.below(12),
+                    1 + rng.below(28)
+                )),
+            };
+            let enrollment = match rng.below(4) {
+                0 => None,
+                1 => Some(0),
+                _ => Some(u32::try_from(rng.below(10_000)).expect("fits u32") + 1),
+            };
+
+            builder.push(&json!({
+                "min_age": age_min,
+                "max_age": age_max,
+                "sex": sex_text,
+                "status": status_text,
+                "phase": phase_text,
+                "start_date": start_date,
+                "enrollment": enrollment,
+            }));
+            expected.push(AttributeRow {
+                age_min_days: age_min.filter(|&value| value != AGE_ABSENT),
+                age_max_days: age_max.filter(|&value| value != AGE_ABSENT),
+                sex: sex_code,
+                status: status_code,
+                phase: phase_code,
+                start_date_days: start_date
+                    .as_deref()
+                    .and_then(days_since_epoch)
+                    .filter(|&days| days != 0),
+                enrollment: enrollment.filter(|&value| value != 0),
+            });
+        }
+
+        builder.finish(&dir).expect("write attribute columns");
+        let attributes = Attributes::open(&dir).expect("open attribute columns");
+        assert_eq!(attributes.doc_count(), 500);
+        for (doc_id, expected) in expected.iter().enumerate() {
+            let doc_id = u32::try_from(doc_id).expect("fits u32");
+            assert_eq!(
+                &attributes.row(doc_id).expect("row"),
+                expected,
+                "row {doc_id}"
+            );
+        }
+        assert_eq!(attributes.row(500), None, "out-of-range rows are absent");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

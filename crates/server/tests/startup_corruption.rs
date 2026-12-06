@@ -128,6 +128,31 @@ fn load_refuses_a_corrupted_segment_with_a_checksum_error() {
 }
 
 #[test]
+fn binary_refuses_a_missing_index_directory() {
+    let dir = fixture();
+    let stderr_path = dir.path().join("missing-stderr.txt");
+    let stderr = File::create(&stderr_path).expect("stderr file");
+    let status = Command::new(env!("CARGO_BIN_EXE_browspriv-server"))
+        .arg("--index")
+        .arg(dir.path().join("absent"))
+        .arg("--store")
+        .arg(dir.path().join("store"))
+        .arg("--rules")
+        .arg(dir.path().join("rules"))
+        .arg("--addr")
+        .arg("127.0.0.1:0")
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(stderr))
+        .status()
+        .expect("run browspriv-server");
+
+    assert!(!status.success(), "server started without an index");
+    let stderr = fs::read_to_string(&stderr_path).expect("server stderr");
+    assert!(stderr.contains("cannot load server state"), "{stderr}");
+    assert!(!stderr.to_lowercase().contains("panicked"), "{stderr}");
+}
+
+#[test]
 fn binary_exits_with_the_error_instead_of_panicking() {
     let dir = fixture();
     let index_dir = dir.path().join("index");

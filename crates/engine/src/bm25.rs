@@ -234,6 +234,22 @@ impl<'a> Bm25<'a> {
     /// ascending. Repeated query terms are scored once per occurrence.
     /// Selection uses a bounded min-heap, so memory beyond the accumulated
     /// scores is `O(k)`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use browspriv_engine::bm25::{Bm25, Bm25Params};
+    /// use browspriv_engine::index::InMemoryIndex;
+    ///
+    /// let mut index = InMemoryIndex::new();
+    /// index.add_document(1, "asthma inhaler");
+    /// index.add_document(2, "asthma control study");
+    ///
+    /// let query = vec!["asthma".to_string()];
+    /// let results = Bm25::new(&index, Bm25Params::default()).search(&query, 2);
+    /// assert_eq!(results.len(), 2);
+    /// assert!(results[0].score >= results[1].score);
+    /// ```
     #[must_use]
     pub fn search(&self, query_terms: &[String], k: usize) -> Vec<ScoredDoc> {
         self.search_with_phrases(query_terms, &[], k)

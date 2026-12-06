@@ -66,6 +66,15 @@ pub enum LabComparator {
 
 impl LabComparator {
     /// The mathematical symbol for the comparator.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use browspriv_eligibility::LabComparator;
+    ///
+    /// assert_eq!(LabComparator::Ge.symbol(), ">=");
+    /// assert_eq!(LabComparator::Lt.symbol(), "<");
+    /// ```
     #[must_use]
     pub const fn symbol(self) -> &'static str {
         match self {
@@ -132,6 +141,22 @@ pub struct Criterion {
 impl Criterion {
     /// Builds a criterion with empty slots, full confidence and a span
     /// covering the whole text.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use browspriv_eligibility::{Criterion, CriterionKind, Polarity};
+    ///
+    /// let criterion = Criterion::new(
+    ///     7,
+    ///     Polarity::Exclusion,
+    ///     CriterionKind::Pregnancy,
+    ///     "Pregnant or nursing",
+    /// );
+    /// assert_eq!(criterion.id, 7);
+    /// assert!(criterion.slots.conditions.is_empty());
+    /// assert_eq!(criterion.confidence, 1.0);
+    /// ```
     #[must_use]
     pub fn new(id: u32, polarity: Polarity, kind: CriterionKind, text: impl Into<String>) -> Self {
         let text = text.into();

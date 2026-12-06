@@ -2215,4 +2215,84 @@ mod tests {
             assert_eq!(pruned, exhaustive, "query {query}");
         }
     }
+
+    /// Deterministic LCG (MMIX constants), the workspace fuzz generator.
+    struct Lcg(u64);
+
+    impl Lcg {
+        const fn new(seed: u64) -> Self {
+            Self(seed)
+        }
+
+        fn next_u32(&mut self) -> u32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            u32::try_from(self.0 >> 32).expect("upper half fits u32")
+        }
+
+        fn below(&mut self, bound: usize) -> usize {
+            usize::try_from(self.next_u32()).expect("u32 fits usize") % bound
+        }
+    }
+
+    #[test]
+    fn pruned_top_k_matches_exhaustive_ranking_with_and_without_filters() {
+        const TERMS: [&str; 8] = [
+            "breast",
+            "cancer",
+            "diabetes",
+            "metformin",
+            "study",
+            "adults",
+            "prevention",
+            "placebo",
+        ];
+        // Status codes present in the corpus: ACTIVE_NOT_RECRUITING,
+        // COMPLETED and RECRUITING.
+        const STATUS_CODES: [u16; 3] = [1, 4, 8];
+
+        let (_dir, state) = state_from_docs(&regression_corpus());
+        let mut rng = Lcg::new(0x005E_EDF1_17E2_2026);
+        for case in 0..200 {
+            let query = (0..=rng.below(4))
+                .map(|_| TERMS[rng.below(TERMS.len())])
+                .collect::<Vec<&str>>()
+                .join(" ");
+            let filter = match rng.below(5) {
+                0 | 1 => None,
+                2 => Some((
+                    AttributeFilter {
+                        status_mask: Some(1 << STATUS_CODES[rng.below(STATUS_CODES.len())]),
+                        ..AttributeFilter::default()
+                    },
+                    FilterMode::Pre,
+                )),
+                3 => Some((
+                    AttributeFilter {
+                        phase_mask: Some(1 << rng.below(4)),
+                        ..AttributeFilter::default()
+                    },
+                    FilterMode::Pre,
+                )),
+                _ => Some((
+                    AttributeFilter {
+                        age_days: Some(u32::try_from(rng.below(40_000)).expect("fits u32")),
+                        ..AttributeFilter::default()
+                    },
+                    FilterMode::Post,
+                )),
+            };
+            // The same differential as the engine's, over the integrated
+            // ranking path: a corpus-sized k cannot prune.
+            let pruned = rank(&state, &query, 10, filter).expect("rank");
+            let mut exhaustive = rank(&state, &query, 200, filter).expect("rank");
+            exhaustive.truncate(10);
+            assert_eq!(
+                pruned, exhaustive,
+                "case {case}: query {query:?}, filter {filter:?}"
+            );
+        }
+    }
 }

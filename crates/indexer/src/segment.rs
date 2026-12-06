@@ -216,6 +216,15 @@ fn crc32_table() -> &'static [u32; 256] {
 ///
 /// This is the reflected CRC-32 used by zlib and PNG: polynomial
 /// `0xEDB88320`, initial value `0xFFFFFFFF`, final XOR `0xFFFFFFFF`.
+///
+/// # Examples
+///
+/// ```
+/// use browspriv_indexer::crc32;
+///
+/// assert_eq!(crc32(b""), 0);
+/// assert_eq!(crc32(b"123456789"), 0xCBF4_3926); // the standard check value
+/// ```
 #[must_use]
 pub fn crc32(bytes: &[u8]) -> u32 {
     let table = crc32_table();
@@ -319,6 +328,29 @@ impl SegmentManifest {
     ///
     /// Returns [`SegmentError::Manifest`] for a missing, duplicated or
     /// malformed key.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use browspriv_indexer::SegmentManifest;
+    ///
+    /// let text = "format=browspriv-segment-manifest\n\
+    ///             format_version=3\n\
+    ///             flags=0\n\
+    ///             positions=0\n\
+    ///             doc_count=2\n\
+    ///             term_count=1\n\
+    ///             block_count=1\n\
+    ///             data_file=segment.bpvs\n\
+    ///             data_size=64\n\
+    ///             data_crc32=0x00000000\n\
+    ///             dictionary_size=8\n\
+    ///             postings_size=16\n\
+    ///             block_meta_size=20\n";
+    /// let manifest = SegmentManifest::parse(text).expect("valid manifest");
+    /// assert_eq!(manifest.doc_count, 2);
+    /// assert_eq!(manifest.render(), text);
+    /// ```
     pub fn parse(text: &str) -> Result<Self, SegmentError> {
         let mut fields = BTreeMap::new();
         for line in text.lines() {

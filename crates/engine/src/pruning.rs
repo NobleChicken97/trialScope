@@ -290,6 +290,23 @@ impl<'a> Wand<'a> {
     }
 
     /// Returns the same top-k as [`Bm25::search`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use browspriv_engine::bm25::{Bm25, Bm25Params};
+    /// use browspriv_engine::index::InMemoryIndex;
+    /// use browspriv_engine::pruning::Wand;
+    ///
+    /// let mut index = InMemoryIndex::new();
+    /// index.add_document(1, "asthma inhaler");
+    /// index.add_document(2, "asthma control study");
+    ///
+    /// let query = vec!["asthma".to_string()];
+    /// let exhaustive = Bm25::new(&index, Bm25Params::default()).search(&query, 10);
+    /// let pruned = Wand::new(&index, Bm25Params::default()).search(&query, 10);
+    /// assert_eq!(pruned, exhaustive);
+    /// ```
     #[must_use]
     pub fn search(&self, query_terms: &[String], k: usize) -> Vec<ScoredDoc> {
         self.search_with_stats(query_terms, k).0
@@ -691,69 +708,144 @@ mod tests {
         }
     }
 
-    #[test]
-    fn random_cases_match_the_exhaustive_scorer() {
+    /// Queries in the fast differential run that every `cargo test` executes.
+    const FAST_DIFFERENTIAL_QUERIES: usize = 5_000;
+    /// Queries in the pre-registered correctness gate (`docs/checkpoints.md`:
+    /// zero top-k mismatches vs exhaustive on 100,000 randomized queries).
+    /// Run in release with
+    /// `cargo test --release -p browspriv-engine -- --ignored`.
+    const FULL_DIFFERENTIAL_QUERIES: usize = 100_000;
+    /// Corpora built once per run and shared by every query. Rebuilding the
+    /// corpus per query was the cost the old 200-case loop paid.
+    const SHARED_CORPORA: usize = 8;
+
+    /// First mismatch between `actual` and `expected`, if any.
+    fn top_k_mismatch(actual: &[ScoredDoc], expected: &[ScoredDoc]) -> Option<String> {
+        if actual.len() != expected.len() {
+            return Some(format!(
+                "result length {} != {}",
+                actual.len(),
+                expected.len()
+            ));
+        }
+        for (rank, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+            if actual.doc_id != expected.doc_id {
+                return Some(format!(
+                    "rank {rank}: doc {} != {}",
+                    actual.doc_id, expected.doc_id
+                ));
+            }
+            if (actual.score - expected.score).abs() > TOLERANCE {
+                return Some(format!(
+                    "rank {rank}: score {} != {}",
+                    actual.score, expected.score
+                ));
+            }
+        }
+        None
+    }
+
+    /// Runs `queries` randomized differential cases (WAND, `MaxScore` and
+    /// Block-Max WAND against the exhaustive scorer) over the shared corpora
+    /// and returns the documents each strategy scored in total.
+    ///
+    /// The corpora are built once from the LCG stream, so the per-query cost
+    /// is retrieval, not corpus construction. Assertions are batched:
+    /// mismatches are formatted only on failure and reported once, keeping the
+    /// success path of the hot loop allocation-free.
+    fn run_differential(queries: usize) -> [usize; 3] {
         let params = Bm25Params::default();
-        let vocab = 30;
         let mut rng = Lcg::new(0x5EED_1234_ABCD);
+        let corpora: Vec<(InMemoryIndex, usize)> = (0..SHARED_CORPORA)
+            .map(|corpus| {
+                let vocab = 8 + corpus * 6;
+                (random_corpus(&mut rng, vocab), vocab)
+            })
+            .collect();
         let ks = [1, 5, 10, 50];
-        let mut wand_pruned = false;
-        let mut maxscore_pruned = false;
-        let mut bmw_pruned = false;
-        let mut wand_total = 0usize;
-        let mut maxscore_total = 0usize;
-        let mut bmw_total = 0usize;
-        for case in 0..200 {
-            let index = random_corpus(&mut rng, vocab);
-            let bm25 = Bm25::new(&index, params);
-            let wand = Wand::new(&index, params);
-            let maxscore = MaxScore::new(&index, params);
-            let bmw = BlockMaxWand::new(&index, params);
-            let query = random_query(&mut rng, vocab);
+        let mut pruned = [false; 3];
+        let mut totals = [0_usize; 3];
+        let mut mismatch_count = 0_usize;
+        let mut failures: Vec<String> = Vec::new();
+        for case in 0..queries {
+            let (index, vocab) = &corpora[rng.below(corpora.len())];
+            let query = random_query(&mut rng, *vocab);
             let k = ks[rng.below(ks.len())];
+            let bm25 = Bm25::new(index, params);
             let expected = bm25.search(&query, k);
             let exhaustive_docs = matching_docs(&bm25, &query);
-            let (wand_results, wand_stats) = wand.search_with_stats(&query, k);
-            let (maxscore_results, maxscore_stats) = maxscore.search_with_stats(&query, k);
-            let (bmw_results, bmw_stats) = bmw.search_with_stats(&query, k);
-            let context = format!("case {case}: query {query:?}, k {k}");
-            assert_same_top_k(&wand_results, &expected, &format!("WAND {context}"));
-            assert_same_top_k(&maxscore_results, &expected, &format!("MaxScore {context}"));
-            assert_same_top_k(&bmw_results, &expected, &format!("BMW {context}"));
-            assert!(
-                wand_stats.docs_scored <= exhaustive_docs,
-                "WAND scored more documents than exhaustive in {context}"
-            );
-            assert!(
-                maxscore_stats.docs_scored <= exhaustive_docs,
-                "MaxScore scored more documents than exhaustive in {context}"
-            );
-            assert!(
-                bmw_stats.docs_scored <= exhaustive_docs,
-                "BMW scored more documents than exhaustive in {context}"
-            );
-            wand_pruned |= wand_stats.docs_scored < exhaustive_docs;
-            maxscore_pruned |= maxscore_stats.docs_scored < exhaustive_docs;
-            bmw_pruned |= bmw_stats.docs_scored < exhaustive_docs;
-            wand_total += wand_stats.docs_scored;
-            maxscore_total += maxscore_stats.docs_scored;
-            bmw_total += bmw_stats.docs_scored;
+            let outcomes = [
+                (
+                    "WAND",
+                    Wand::new(index, params).search_with_stats(&query, k),
+                ),
+                (
+                    "MaxScore",
+                    MaxScore::new(index, params).search_with_stats(&query, k),
+                ),
+                (
+                    "BlockMaxWand",
+                    BlockMaxWand::new(index, params).search_with_stats(&query, k),
+                ),
+            ];
+            for (strategy, (name, (results, stats))) in outcomes.into_iter().enumerate() {
+                totals[strategy] += stats.docs_scored;
+                pruned[strategy] |= stats.docs_scored < exhaustive_docs;
+                let mismatch = top_k_mismatch(&results, &expected).or_else(|| {
+                    (stats.docs_scored > exhaustive_docs).then(|| {
+                        format!(
+                            "scored {} documents, exhaustive scores {exhaustive_docs}",
+                            stats.docs_scored
+                        )
+                    })
+                });
+                if let Some(mismatch) = mismatch {
+                    mismatch_count += 1;
+                    if failures.len() < 10 {
+                        failures.push(format!(
+                            "case {case} {name}: query {query:?}, k {k}: {mismatch}"
+                        ));
+                    }
+                }
+            }
         }
-        assert!(wand_pruned, "WAND never pruned across the 200 cases");
-        assert!(
-            maxscore_pruned,
-            "MaxScore never pruned across the 200 cases"
+        assert_eq!(
+            mismatch_count,
+            0,
+            "{mismatch_count} differential mismatches; first {}:\n{}",
+            failures.len(),
+            failures.join("\n")
         );
-        assert!(bmw_pruned, "BMW never pruned across the 200 cases");
+        assert!(pruned[0], "WAND never pruned across {queries} cases");
+        assert!(pruned[1], "MaxScore never pruned across {queries} cases");
+        assert!(
+            pruned[2],
+            "BlockMaxWand never pruned across {queries} cases"
+        );
         // Block maxima never exceed a term's maximum, so BMW's bound is at
         // least as tight as WAND's and it must not score more documents.
         assert!(
-            bmw_total <= wand_total,
-            "BMW scored {bmw_total} documents over 200 cases, more than WAND's {wand_total}"
+            totals[2] <= totals[0],
+            "BlockMaxWand scored {} documents, more than WAND's {} over {queries} cases",
+            totals[2],
+            totals[0]
         );
         eprintln!(
-            "docs scored over 200 random cases: WAND {wand_total}, MaxScore {maxscore_total}, BMW {bmw_total}"
+            "docs scored over {queries} random queries: WAND {}, MaxScore {}, BlockMaxWand {}",
+            totals[0], totals[1], totals[2]
         );
+        totals
+    }
+
+    #[test]
+    fn random_cases_match_the_exhaustive_scorer() {
+        run_differential(FAST_DIFFERENTIAL_QUERIES);
+    }
+
+    #[test]
+    #[ignore = "pre-registered 100k-query gate; run in release: cargo test --release -p browspriv-engine -- --ignored"]
+    fn hundred_thousand_queries_match_the_exhaustive_scorer() {
+        run_differential(FULL_DIFFERENTIAL_QUERIES);
     }
 
     #[test]

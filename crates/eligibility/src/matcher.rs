@@ -169,6 +169,28 @@ pub const fn may_be_eligible_wording() -> &'static str {
 /// matches a profile entry when all of its word tokens appear in the entry
 /// (so `diabetes` matches `type 2 diabetes`, while `breast cancer` does not
 /// match a bare `cancer` entry).
+///
+/// # Examples
+///
+/// ```
+/// use browspriv_eligibility::{
+///     Criterion, CriterionKind, Evaluation, PatientProfile, Polarity, evaluate_criterion,
+/// };
+///
+/// let criterion =
+///     Criterion::new(1, Polarity::Inclusion, CriterionKind::Age, "18 years or older");
+/// let profile = PatientProfile {
+///     age_days: Some(30 * 365),
+///     ..PatientProfile::default()
+/// };
+/// assert_eq!(evaluate_criterion(&criterion, &profile).result, Evaluation::Satisfied);
+///
+/// // An empty profile is unknown, never violated.
+/// assert_eq!(
+///     evaluate_criterion(&criterion, &PatientProfile::default()).result,
+///     Evaluation::Unknown
+/// );
+/// ```
 #[must_use]
 pub fn evaluate_criterion(criterion: &Criterion, profile: &PatientProfile) -> CriterionResult {
     let base = match criterion.kind {
@@ -207,6 +229,33 @@ pub fn evaluate_criterion(criterion: &Criterion, profile: &PatientProfile) -> Cr
 /// See the module documentation for the verdict table. Reordering criteria
 /// never changes the verdict or the counts, and unknown criteria alone never
 /// produce [`Verdict::LikelyIneligible`].
+///
+/// # Examples
+///
+/// ```
+/// use browspriv_eligibility::{
+///     Criterion, CriterionKind, MatchConfig, PatientProfile, Polarity, RuleSet,
+///     evaluate_ruleset,
+/// };
+///
+/// let mut criterion =
+///     Criterion::new(1, Polarity::Inclusion, CriterionKind::Condition, "Diagnosis of diabetes");
+/// criterion.slots.conditions = vec!["diabetes".to_string()];
+/// let mut rules = RuleSet::new("NCT00000001");
+/// rules.criteria.push(criterion);
+///
+/// let profile = PatientProfile {
+///     conditions: vec!["type 2 diabetes".to_string()],
+///     ..PatientProfile::default()
+/// };
+/// let outcome = evaluate_ruleset(&rules, &profile, &MatchConfig::default());
+/// assert_eq!(outcome.verdict.label(), "likely eligible");
+/// assert_eq!(outcome.unknown_count, 0);
+///
+/// // With no profile information at all the trial is not excluded.
+/// let empty = evaluate_ruleset(&rules, &PatientProfile::default(), &MatchConfig::default());
+/// assert_eq!(empty.violated_count, 0);
+/// ```
 #[must_use]
 pub fn evaluate_ruleset(
     rules: &RuleSet,

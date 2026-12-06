@@ -46,6 +46,15 @@ impl Field {
     ];
 
     /// The prefix used in a query, e.g. `"condition"`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use browspriv_engine::query::Field;
+    ///
+    /// assert_eq!(Field::Country.as_str(), "country");
+    /// assert_eq!(Field::Title.as_str(), "title");
+    /// ```
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -161,6 +170,22 @@ impl Query {
 ///
 /// This function never panics: it scans the input by decoded characters and
 /// only slices at character boundaries.
+///
+/// # Examples
+///
+/// ```
+/// use browspriv_engine::query::{parse, Clause, Field};
+///
+/// let query = parse("condition:diabetes \"beta cell\" -placebo");
+/// assert_eq!(query.clauses.len(), 3);
+/// assert!(matches!(
+///     &query.clauses[0],
+///     Clause::Filter { field: Field::Condition, value, negated: false } if value == "diabetes"
+/// ));
+/// let (terms, phrases) = query.text_terms();
+/// assert!(terms.is_empty());
+/// assert_eq!(phrases, vec![vec!["beta".to_string(), "cell".to_string()]]);
+/// ```
 #[must_use]
 pub fn parse(input: &str) -> Query {
     let mut clauses = Vec::new();
@@ -546,6 +571,88 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Renders one clause back to query text; the round-trip generator only
+    /// produces clauses this rendering reproduces exactly.
+    fn render(clause: &Clause) -> String {
+        let sign = |negated: bool| if negated { "-" } else { "" };
+        match clause {
+            Clause::Term { term, negated } => format!("{}{term}", sign(*negated)),
+            Clause::Phrase { text, negated, .. } => format!("{}\"{text}\"", sign(*negated)),
+            Clause::Filter {
+                field,
+                value,
+                negated,
+            } => {
+                let prefix = format!("{}{}", sign(*negated), field.as_str());
+                if value.chars().any(char::is_whitespace) {
+                    format!("{prefix}:\"{value}\"")
+                } else {
+                    format!("{prefix}:{value}")
+                }
+            }
+        }
+    }
+
+    /// Random clause that is representable as query text: single-token terms,
+    /// quote-free phrase text, and non-empty quote-free filter values.
+    fn random_clause(rng: &mut Rng) -> Clause {
+        const TERMS: [&str; 8] = [
+            "alpha", "beta", "her2", "cd4", "diabetes", "breast", "cell", "asthma",
+        ];
+        const VALUES: [&str; 6] = [
+            "diabetes",
+            "United States",
+            "phase-3",
+            "germany",
+            "type 2",
+            "x",
+        ];
+        const FIELDS: [Field; 6] = [
+            Field::Condition,
+            Field::Intervention,
+            Field::Phase,
+            Field::Status,
+            Field::Country,
+            Field::Title,
+        ];
+        let negated = rng.below(2) == 0;
+        match rng.below(3) {
+            0 => Clause::Term {
+                term: TERMS[rng.below(TERMS.len())].to_string(),
+                negated,
+            },
+            1 => {
+                let terms: Vec<String> = (0..=rng.below(3))
+                    .map(|_| TERMS[rng.below(TERMS.len())].to_string())
+                    .collect();
+                Clause::Phrase {
+                    text: terms.join(" "),
+                    terms,
+                    negated,
+                }
+            }
+            _ => Clause::Filter {
+                field: FIELDS[rng.below(FIELDS.len())],
+                value: VALUES[rng.below(VALUES.len())].to_string(),
+                negated,
+            },
+        }
+    }
+
+    #[test]
+    fn ast_round_trips_through_text() {
+        let mut rng = Rng::new(0x5EED_0BAD_CAFE);
+        for case in 0..2_000 {
+            let clauses: Vec<Clause> = (0..rng.below(5)).map(|_| random_clause(&mut rng)).collect();
+            let text = clauses
+                .iter()
+                .map(render)
+                .collect::<Vec<String>>()
+                .join(" ");
+            assert_eq!(parse(&text).clauses, clauses, "case {case}: {text:?}");
         }
     }
 }
