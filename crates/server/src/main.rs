@@ -4,7 +4,9 @@
 //! Arguments (all optional, environment variables in brackets):
 //! `--index DIR` (`BROWS_PRIV_INDEX_DIR`), `--store DIR`
 //! (`BROWS_PRIV_STORE_DIR`), `--rules DIR` (`BROWS_PRIV_RULES_DIR`) and
-//! `--addr HOST:PORT` (`BROWS_PRIV_ADDR`).
+//! `--addr HOST:PORT` (`BROWS_PRIV_ADDR`). Rate limits come from
+//! `BROWS_PRIV_RATE_LIMIT_RPS` / `BROWS_PRIV_RATE_LIMIT_BURST` (see
+//! [`browspriv_server::rate_limit`]).
 
 use std::env;
 use std::net::SocketAddr;
@@ -61,12 +63,22 @@ async fn run() -> Result<(), String> {
         .map_err(|error| format!("cannot bind {}: {error}", config.addr))?;
     println!("listening on http://{}", config.addr);
 
-    axum::serve(listener, routes::router(Arc::new(state)))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await
-        .map_err(|error| format!("server error: {error}"))
+    let router_config = routes::ServerConfig::from_env();
+    println!(
+        "rate limit: {:.1} req/s, burst {}",
+        router_config.limiter.rps(),
+        router_config.limiter.burst()
+    );
+    let router = routes::router_with_config(Arc::new(state), router_config);
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await
+    .map_err(|error| format!("server error: {error}"))
 }
 
 /// Parses `--flag value` arguments, falling back to environment variables and

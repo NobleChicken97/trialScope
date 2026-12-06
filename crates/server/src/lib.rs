@@ -16,7 +16,10 @@
 //! plus the match endpoint that evaluates a patient profile against the parsed
 //! eligibility rules and groups the explained verdicts.
 
+pub mod logging;
 pub mod matching;
+pub mod metrics;
+pub mod rate_limit;
 pub mod routes;
 pub mod rules;
 pub mod search;

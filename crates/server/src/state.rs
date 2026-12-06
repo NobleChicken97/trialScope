@@ -14,7 +14,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use browspriv_eligibility::RuleSet;
 use browspriv_indexer::SegmentError;
@@ -23,6 +23,7 @@ use browspriv_indexer::fields::{Field, for_each_token};
 use browspriv_indexer::segment_reader::SegmentReader;
 use serde_json::Value;
 
+use crate::metrics::Metrics;
 use crate::rules::{self, RulesError};
 use crate::search::SearchResult;
 
@@ -124,6 +125,8 @@ pub struct AppState {
     pub snapshot_date: String,
     /// Number of dictionary entries, summed over segments.
     pub term_count: usize,
+    /// Per-instance metrics registry served at `/metrics`.
+    pub metrics: Arc<Metrics>,
     /// Query result cache, tied to the index version through [`CacheKey`].
     cache: Mutex<HashMap<CacheKey, Vec<SearchResult>>>,
 }
@@ -301,6 +304,8 @@ impl AppState {
 
         let rules = rules::load_rules(&rules_dir.join(rules::RULES_FILE))?;
 
+        let metrics = Arc::new(Metrics::new(index_version.clone()));
+
         Ok(Self {
             index_dir,
             rules_dir,
@@ -315,6 +320,7 @@ impl AppState {
             index_version,
             snapshot_date,
             term_count,
+            metrics,
             cache: Mutex::new(HashMap::new()),
         })
     }

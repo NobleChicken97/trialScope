@@ -7,12 +7,14 @@
 //! [`crate::matching::MAX_MATCH_BODY_BYTES`] bytes, and every request runs
 //! under a global [`REQUEST_TIMEOUT`].
 
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, Request, State};
-use axum::http::StatusCode;
+use axum::extract::{ConnectInfo, Extension, MatchedPath, Path, Query, Request, State};
+use axum::http::{StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -21,7 +23,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::SAFETY_STATEMENT;
+use crate::logging::{LogEvent, Logger, RequestContext};
 use crate::matching;
+use crate::rate_limit::{self, RateDecision, RateLimiter};
 use crate::search::{self, SearchResult};
 use crate::state::{AppState, CacheKey};
 
@@ -83,16 +87,74 @@ pub struct ErrorResponse {
     pub safety: &'static str,
 }
 
-/// Builds the application router with `state` attached.
+/// Runtime configuration of the router.
+#[derive(Clone)]
+pub struct ServerConfig {
+    /// Token-bucket limiter shared by every request of this router.
+    pub limiter: Arc<RateLimiter>,
+    /// Structured log destination.
+    pub logger: Logger,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            limiter: Arc::new(RateLimiter::new(
+                rate_limit::DEFAULT_RPS,
+                rate_limit::DEFAULT_BURST,
+            )),
+            logger: Logger::stdout(),
+        }
+    }
+}
+
+impl ServerConfig {
+    /// Reads the rate-limit overrides from the environment
+    /// (`BROWS_PRIV_RATE_LIMIT_RPS`, `BROWS_PRIV_RATE_LIMIT_BURST`) and logs to
+    /// standard output.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self {
+            limiter: Arc::new(RateLimiter::from_env()),
+            logger: Logger::stdout(),
+        }
+    }
+}
+
+/// Builds the application router with `state` attached and default
+/// configuration (default rate limits, stdout logs).
 pub fn router(state: Arc<AppState>) -> Router {
+    router_with_config(state, ServerConfig::default())
+}
+
+/// Builds the application router with `state` and explicit `config`.
+pub fn router_with_config(state: Arc<AppState>, config: ServerConfig) -> Router {
+    let observability = Arc::new(Observability {
+        metrics: Arc::clone(&state.metrics),
+        limiter: config.limiter,
+        logger: config.logger,
+    });
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/metrics", get(metrics_handler))
         .route("/api/v1/search", get(search_handler))
         .route("/api/v1/match", post(match_handler))
         .route("/api/v1/trial/{nct_id}", get(trial_handler))
         .route("/api/v1/stats", get(stats_handler))
         .layer(axum::middleware::from_fn(timeout_middleware))
+        .layer(axum::middleware::from_fn_with_state(observability, observe))
         .with_state(state)
+}
+
+/// Everything the observability middleware needs, shared behind an `Arc`.
+#[derive(Clone)]
+struct Observability {
+    /// Per-instance metrics registry.
+    metrics: Arc<crate::metrics::Metrics>,
+    /// Token-bucket limiter.
+    limiter: Arc<RateLimiter>,
+    /// Structured log destination.
+    logger: Logger,
 }
 
 /// Liveness probe.
@@ -100,11 +162,25 @@ async fn healthz() -> &'static str {
     "ok"
 }
 
+/// Prometheus scrape endpoint, text exposition format 0.0.4.
+///
+/// Unauthenticated by design: it is meant for a private network scrape (the
+/// deployed instance has no public load balancer in front of it), see
+/// [`crate::metrics`].
+async fn metrics_handler(State(state): State<Arc<AppState>>) -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
+        state.metrics.render(),
+    )
+        .into_response()
+}
+
 /// Search handler: validates the query, then serves cached or fresh results.
 async fn search_handler(
     State(state): State<Arc<AppState>>,
     Query(params): Query<SearchParams>,
 ) -> Response {
+    state.metrics.search_query();
     let Some(query) = params.q else {
         return bad_request("q is required");
     };
@@ -120,8 +196,10 @@ async fn search_handler(
     let started = Instant::now();
 
     let results = if let Some(cached) = state.cache_get(&key) {
+        state.metrics.cache_hit();
         cached
     } else {
+        state.metrics.cache_miss();
         match search::search(&state, &query, k) {
             Ok(results) => {
                 state.cache_put(key, results.clone());
@@ -142,9 +220,14 @@ async fn search_handler(
 
 /// Match handler: caps the body size, parses the profile, then matches it.
 ///
-/// The body is never logged or stored: the only log line comes from
-/// [`matching::audit_line`], which carries counts and timing.
-async fn match_handler(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+/// The body is never logged or stored: the audit event carries counts and
+/// timing only, and profile fields are redacted even in `Debug` output.
+async fn match_handler(
+    State(state): State<Arc<AppState>>,
+    Extension(context): Extension<RequestContext>,
+    body: Bytes,
+) -> Response {
+    state.metrics.match_request();
     if body.len() > matching::MAX_MATCH_BODY_BYTES {
         return bad_request(&format!(
             "request body must be at most {} bytes",
@@ -156,7 +239,28 @@ async fn match_handler(State(state): State<Arc<AppState>>, body: Bytes) -> Respo
     };
     match matching::run_match(&state, &request) {
         Ok(outcome) => {
-            eprintln!("{}", matching::audit_line(&outcome));
+            let response = &outcome.response;
+            for (verdict, entries) in [
+                ("likely_eligible", &response.likely_eligible),
+                ("possibly_eligible", &response.possibly_eligible),
+                ("likely_ineligible", &response.likely_ineligible),
+            ] {
+                for _ in entries {
+                    state.metrics.match_verdict(verdict);
+                }
+            }
+            context.logger.event(
+                &LogEvent::info("match")
+                    .route("/api/v1/match")
+                    .status(200)
+                    .took_ms(response.took_ms)
+                    .request_id(&context.request_id)
+                    .field_u64(
+                        "trials",
+                        u64::try_from(outcome.evaluated).unwrap_or(u64::MAX),
+                    )
+                    .field_u64("k", u64::try_from(outcome.k).unwrap_or(u64::MAX)),
+            );
             Json(outcome.response).into_response()
         }
         Err(error) => server_error(&error.to_string()),
@@ -191,6 +295,112 @@ async fn stats_handler(State(state): State<Arc<AppState>>) -> Json<StatsResponse
         segments: state.segments.len(),
         safety: SAFETY_STATEMENT,
     })
+}
+
+/// Process-wide request counter, used when the client sends no valid
+/// `X-Request-Id`.
+static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Maximum accepted length of a client-supplied request ID, in characters.
+const MAX_REQUEST_ID_CHARS: usize = 64;
+
+/// Middleware: rate limit, then record metrics and one JSON access log line.
+///
+/// The log line carries the matched route pattern (never the raw path or the
+/// peer address), the status, the duration and the request ID - never query
+/// text, profile text or any other user input.
+async fn observe(
+    State(observability): State<Arc<Observability>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let started = Instant::now();
+    let route = request.extensions().get::<MatchedPath>().map_or_else(
+        || "unmatched".to_owned(),
+        |matched| matched.as_str().to_owned(),
+    );
+    let request_id = request_id(&request);
+    let _ = request.extensions_mut().insert(RequestContext {
+        request_id: request_id.clone(),
+        logger: observability.logger.clone(),
+    });
+
+    if !is_exempt(&route)
+        && let RateDecision::Limited { retry_after } =
+            observability.limiter.check(peer_ip(&request))
+    {
+        let elapsed = started.elapsed();
+        observability.metrics.rate_limited();
+        observability.metrics.observe_request(
+            &route,
+            StatusCode::TOO_MANY_REQUESTS.as_u16(),
+            elapsed,
+        );
+        observability.logger.event(
+            &LogEvent::warn("request")
+                .route(&route)
+                .status(StatusCode::TOO_MANY_REQUESTS.as_u16())
+                .took_ms(elapsed_ms(elapsed))
+                .request_id(&request_id),
+        );
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, format!("{retry_after:.0}"))],
+            Json(ErrorResponse {
+                error: "rate limit exceeded; retry later".to_owned(),
+                safety: SAFETY_STATEMENT,
+            }),
+        )
+            .into_response();
+    }
+
+    let response = next.run(request).await;
+    let elapsed = started.elapsed();
+    let status = response.status().as_u16();
+    observability
+        .metrics
+        .observe_request(&route, status, elapsed);
+    observability.logger.event(
+        &LogEvent::info("request")
+            .route(&route)
+            .status(status)
+            .took_ms(elapsed_ms(elapsed))
+            .request_id(&request_id),
+    );
+    response
+}
+
+/// Probes and the metrics scrape are not rate limited: a limited Prometheus
+/// scrape or health check would page the operator and blind the dashboard.
+fn is_exempt(route: &str) -> bool {
+    matches!(route, "/healthz" | "/metrics")
+}
+
+/// Direct peer address, or the unspecified address when connect info is
+/// absent (in-process tests). Never a forwarded header, which a client
+/// controls; the address is used as a bucket key and never logged.
+fn peer_ip(request: &Request) -> IpAddr {
+    request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |connect| connect.0.ip())
+}
+
+/// Correlation ID: a sane `X-Request-Id` header, else the process counter.
+fn request_id(request: &Request) -> String {
+    let from_header = request
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(MAX_REQUEST_ID_CHARS).collect::<String>());
+    from_header.unwrap_or_else(|| REQUEST_COUNTER.fetch_add(1, Ordering::Relaxed).to_string())
+}
+
+/// Elapsed milliseconds, saturating.
+fn elapsed_ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Global timeout middleware: answers 504 when a request exceeds
@@ -253,13 +463,15 @@ mod tests {
 
     use axum::Router;
     use axum::body::Body;
-    use axum::http::{Request, StatusCode};
+    use axum::http::{HeaderMap, Request, StatusCode};
     use http_body_util::BodyExt as _;
     use tower::ServiceExt as _;
 
-    use super::router;
+    use super::{ServerConfig, router, router_with_config};
     use crate::fixtures::test_state;
+    use crate::logging::LogBuffer;
     use crate::matching::{self, MatchRequest};
+    use crate::rate_limit::RateLimiter;
 
     async fn get(app: &Router, uri: &str) -> (StatusCode, String) {
         let response = app
@@ -307,6 +519,36 @@ mod tests {
             .to_bytes();
         (
             status,
+            String::from_utf8(bytes.to_vec()).expect("utf-8 body"),
+        )
+    }
+
+    /// GET with an optional extra header; returns status, headers and body.
+    async fn get_response(
+        app: &Router,
+        uri: &str,
+        header: Option<(&str, &str)>,
+    ) -> (StatusCode, HeaderMap, String) {
+        let mut builder = Request::builder().uri(uri);
+        if let Some((name, value)) = header {
+            builder = builder.header(name, value);
+        }
+        let response = app
+            .clone()
+            .oneshot(builder.body(Body::empty()).expect("request"))
+            .await
+            .expect("response");
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        (
+            status,
+            headers,
             String::from_utf8(bytes.to_vec()).expect("utf-8 body"),
         )
     }
@@ -531,5 +773,164 @@ mod tests {
 
         // Match results are not cached, so no profile-derived data is either.
         assert_eq!(state.cache_len(), 0);
+    }
+
+    #[tokio::test]
+    async fn metrics_endpoint_serves_the_exposition_format() {
+        let (_dir, state) = test_state();
+        let app = router(Arc::clone(&state));
+
+        let (status, headers, body) = get_response(&app, "/metrics", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get("content-type").expect("content-type"),
+            "text/plain; version=0.0.4"
+        );
+        assert!(
+            body.contains("# TYPE http_requests_total counter"),
+            "{body}"
+        );
+        assert!(body.contains("index_version{version=\"test\"} 1"), "{body}");
+
+        // Every non-comment line is `name[{labels}] value`.
+        let mut samples = 0;
+        for line in body.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            samples += 1;
+            let (head, value) = line.rsplit_once(' ').expect("sample has a value");
+            assert!(value.parse::<f64>().is_ok(), "{line}");
+            assert!(
+                head.chars().next().is_some_and(|c| c.is_ascii_alphabetic()),
+                "{line}"
+            );
+            assert!(!head.contains(' '), "{line}");
+        }
+        assert!(samples > 0, "{body}");
+    }
+
+    #[tokio::test]
+    async fn rate_limiter_allows_the_burst_then_returns_429() {
+        let (_dir, state) = test_state();
+        let app = router_with_config(
+            state,
+            ServerConfig {
+                limiter: Arc::new(RateLimiter::new(0.001, 1)),
+                ..ServerConfig::default()
+            },
+        );
+
+        let (status, _, _) = get_response(&app, "/api/v1/stats", None).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, headers, body) = get_response(&app, "/api/v1/stats", None).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(headers.get("retry-after").expect("retry-after"), "1000");
+        let value: serde_json::Value = serde_json::from_str(&body).expect("429 JSON");
+        assert!(
+            value["error"]
+                .as_str()
+                .expect("error")
+                .contains("rate limit"),
+            "{body}"
+        );
+        assert_eq!(value["safety"], crate::SAFETY_STATEMENT);
+
+        // Probes and the metrics scrape stay available under load.
+        assert_eq!(get_response(&app, "/healthz", None).await.0, StatusCode::OK);
+        assert_eq!(get_response(&app, "/metrics", None).await.0, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn logs_never_contain_query_or_profile_text() {
+        const MARKER: &str = "LOG_PRIVACY_MARKER_9c1e";
+        let (_dir, state) = test_state();
+        let buffer = LogBuffer::default();
+        let app = router_with_config(
+            Arc::clone(&state),
+            ServerConfig {
+                logger: buffer.logger(),
+                ..ServerConfig::default()
+            },
+        );
+
+        let (status, _) = get(&app, &format!("/api/v1/search?q=breast%20{MARKER}")).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let profile = serde_json::json!({
+            "age_years": 41,
+            "conditions": [format!("condition {MARKER}")],
+            "notes": format!("notes {MARKER}"),
+        })
+        .to_string();
+        let (status, _) = post_json(&app, "/api/v1/match", &profile).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let logs = buffer.contents();
+        assert!(!logs.contains(MARKER), "marker leaked into logs:\n{logs}");
+        let lines: Vec<serde_json::Value> = logs
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("JSON log line"))
+            .collect();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line["route"] == "/api/v1/search" && line["status"] == 200),
+            "{logs}"
+        );
+        assert!(lines.iter().any(|line| line["msg"] == "match"), "{logs}");
+        for line in &lines {
+            assert!(line["ts"].is_string(), "{line}");
+            assert!(line["level"].is_string(), "{line}");
+            assert!(line["request_id"].is_string(), "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn request_id_header_is_used_when_present() {
+        let (_dir, state) = test_state();
+        let buffer = LogBuffer::default();
+        let app = router_with_config(
+            state,
+            ServerConfig {
+                logger: buffer.logger(),
+                ..ServerConfig::default()
+            },
+        );
+
+        let (status, _, _) =
+            get_response(&app, "/healthz", Some(("x-request-id", "req-abc-123"))).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let logs = buffer.contents();
+        let line: serde_json::Value =
+            serde_json::from_str(logs.lines().next().expect("one line")).expect("JSON");
+        assert_eq!(line["request_id"], "req-abc-123");
+    }
+
+    #[tokio::test]
+    async fn search_metrics_count_queries_and_cache_outcomes() {
+        let (_dir, state) = test_state();
+        let app = router(Arc::clone(&state));
+
+        for _ in 0..2 {
+            let (status, _) = get(&app, "/api/v1/search?q=breast%20cancer").await;
+            assert_eq!(status, StatusCode::OK);
+        }
+
+        let (status, _, body) = get_response(&app, "/metrics", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("search_queries_total 2"), "{body}");
+        assert!(body.contains("cache_misses_total 1"), "{body}");
+        assert!(body.contains("cache_hits_total 1"), "{body}");
+        assert!(
+            body.contains("http_requests_total{route=\"/api/v1/search\",status=\"200\"} 2"),
+            "{body}"
+        );
+        assert!(
+            body.contains("http_request_duration_seconds_count{route=\"/api/v1/search\"} 2"),
+            "{body}"
+        );
     }
 }
