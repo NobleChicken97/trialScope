@@ -160,4 +160,26 @@ describe('App', () => {
       await screen.findByRole('heading', { name: /find a clinical trial/i }),
     ).toBeInTheDocument()
   })
+
+  it('restores the previous and next page on back and forward', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    render(<App />)
+    const nav = screen.getByRole('navigation', { name: 'Main' })
+
+    await user.click(within(nav).getByRole('link', { name: 'Match' }))
+    await screen.findByRole('heading', { name: /match a profile to trials/i })
+    await user.click(within(nav).getByRole('link', { name: 'About' }))
+    await screen.findByRole('heading', { name: /about browspriv/i })
+
+    window.history.back()
+    expect(
+      await screen.findByRole('heading', { name: /match a profile to trials/i }),
+    ).toBeInTheDocument()
+
+    window.history.forward()
+    expect(
+      await screen.findByRole('heading', { name: /about browspriv/i }),
+    ).toBeInTheDocument()
+  })
 })

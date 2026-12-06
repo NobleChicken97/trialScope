@@ -1,9 +1,9 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { MatchPage } from './MatchPage'
 import { expectNoA11yViolations } from '../test/a11y'
-import { MATCH_WORDING, mockApi } from '../test/helpers'
+import { MATCH_WORDING, jsonResponse, matchResponse, mockApi } from '../test/helpers'
 
 /** Fills the minimum profile needed for a valid submit. */
 async function fillMinimalProfile(user: ReturnType<typeof userEvent.setup>) {
@@ -31,6 +31,51 @@ describe('MatchPage', () => {
       </main>,
     )
 
+    await expectNoA11yViolations(container)
+  })
+
+  it('passes axe on the API error state', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({ error: 'The profile is too large' }, 413)),
+    )
+    const user = userEvent.setup()
+    const { container } = render(
+      <main>
+        <MatchPage />
+      </main>,
+    )
+
+    await fillMinimalProfile(user)
+    await user.click(screen.getByRole('button', { name: 'Match trials' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The profile is too large',
+    )
+    await expectNoA11yViolations(container)
+  })
+
+  it('passes axe on the empty-results state', async () => {
+    mockApi({
+      match: {
+        ...matchResponse,
+        likely_eligible: [],
+        possibly_eligible: [],
+        likely_ineligible: [],
+      },
+    })
+    const user = userEvent.setup()
+    const { container } = render(
+      <main>
+        <MatchPage />
+      </main>,
+    )
+
+    await fillMinimalProfile(user)
+    await user.click(screen.getByRole('button', { name: 'Match trials' }))
+
+    expect(await screen.findByText(/Showing 0 matched trials/)).toBeInTheDocument()
+    expect(screen.getAllByText('No trials in this group.')).toHaveLength(3)
     await expectNoA11yViolations(container)
   })
 
@@ -146,6 +191,30 @@ describe('MatchPage', () => {
 
     await user.click(within(card).getByRole('button', { name: 'Hide criteria' }))
     expect(within(card).queryByText('Age')).not.toBeInTheDocument()
+  })
+
+  it('passes axe with a result card expanded', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    const { container } = render(
+      <main>
+        <MatchPage />
+      </main>,
+    )
+
+    await fillMinimalProfile(user)
+    await user.click(screen.getByRole('button', { name: 'Match trials' }))
+
+    const card = await screen.findByRole('article', {
+      name: /example therapy for breast cancer/i,
+    })
+    await user.click(within(card).getByRole('button', { name: 'Show criteria' }))
+    expect(within(card).getByRole('button', { name: 'Hide criteria' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    )
+
+    await expectNoA11yViolations(container)
   })
 
   it('adds and removes lab rows', async () => {

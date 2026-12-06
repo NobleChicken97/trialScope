@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { expectNoA11yViolations } from '../test/a11y'
-import { mockApi } from '../test/helpers'
+import { mockApi, searchResponse } from '../test/helpers'
 import { SearchPage } from './SearchPage'
 
 describe('SearchPage', () => {
@@ -20,6 +20,23 @@ describe('SearchPage', () => {
     // Let the statistics request settle before scanning the rendered tree.
     expect(await screen.findByText('1,000')).toBeInTheDocument()
 
+    await expectNoA11yViolations(container)
+  })
+
+  it('passes axe on the empty-results state', async () => {
+    mockApi({ search: { ...searchResponse, results: [] } })
+    const user = userEvent.setup()
+    const { container } = render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByText('1,000')
+
+    await user.type(screen.getByLabelText('Search clinical trials'), 'zzz')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+
+    expect(await screen.findByText(/No trials matched/)).toBeInTheDocument()
     await expectNoA11yViolations(container)
   })
 
