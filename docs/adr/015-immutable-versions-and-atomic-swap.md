@@ -1,6 +1,6 @@
 # ADR 015: Immutable versions and atomic swap
 
-- Status: Accepted (CP13); pointer-flip procedure documented, zero-downtime swap not yet demonstrated
+- Status: Accepted (CP13); zero-downtime swap demonstrated (drill: 1500 requests, 0 errors, p95 0.59 ms across swap + rollback, docs/logs/CP13.md)
 - Related: PRD v1.1 sections 4.6, 7.4 (F8) and 15.4, `docs/runbooks/rollback.md`,
   `docs/runbooks/rebuild-index.md`, `docs/runbooks/refresh-snapshot.md`,
   `docs/logs/CP12.md`, `crates/server/src/state.rs`, ADR 007
@@ -56,12 +56,13 @@ instance (ADR 016) with S3-published artifacts.
 
 ## Consequences
 
-- The current flip requires a restart: it is atomic in the sense that a version is
-  never half-written and rollback is one symlink, but it is **not** zero-downtime under
-  continuous load, so PRD F8's acceptance ("zero failed requests") is not yet
-  demonstrated. This is recorded as a gap, not claimed.
+- The swap is now hot: the server holds the active index behind `RwLock<Arc<AppState>>`,
+  each request takes one `Arc` snapshot, and `POST /admin/reload` (admin token) loads
+  and swaps a new version atomically; a failed load leaves the old version serving
+  (crates/server/src/swap.rs). The drill under continuous load recorded zero failed
+  requests, so PRD F8's acceptance is met (docs/logs/CP13.md).
 - Versioned directories cost disk; the ledger only keeps one active version plus one
   previous, and storage is the tight resource.
-- The pointer is a deployment-level artifact (symlink on the instance), not something
-  the server API mutates; the server has no admin swap endpoint in v1.
-- A drill with recorded output is still owed at CP13/CP22.
+- The pointer is a deployment-level artifact (a pointer file on the instance) that the
+  admin reload reads; rollback is repointing it and reloading.
+- The drill is recorded in docs/logs/CP13.md and scripts/swap_drill.sh reruns it.
