@@ -74,9 +74,9 @@ def test_kappa_length_mismatch_raises() -> None:
 
 def test_kappa_chance_agreement_is_zero() -> None:
     # Observed agreement 0.5 equals expected agreement 0.5 for these ratings.
-    assert import_labels.cohens_kappa(
-        ["a", "b", "a", "b"], ["a", "b", "b", "a"]
-    ) == pytest.approx(0.0)
+    assert import_labels.cohens_kappa(["a", "b", "a", "b"], ["a", "b", "b", "a"]) == pytest.approx(
+        0.0
+    )
 
 
 def test_kappa_one_annotator_only_has_no_pairs() -> None:

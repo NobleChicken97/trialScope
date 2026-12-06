@@ -118,9 +118,7 @@ def write_jsonl_zst(
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = "".join(canonical_json(record) + "\n" for record in records).encode("utf-8")
-    compressor = zstd.ZstdCompressor(
-        level=level, write_checksum=False, write_content_size=True
-    )
+    compressor = zstd.ZstdCompressor(level=level, write_checksum=False, write_content_size=True)
     tmp = path.with_name(path.name + ".tmp")
     with open(tmp, "wb") as handle:
         handle.write(compressor.compress(payload))

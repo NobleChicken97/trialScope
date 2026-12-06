@@ -83,8 +83,7 @@ FRAGMENTS = [
 
 def random_text(rng: random.Random) -> str:
     return "".join(
-        rng.choice(FRAGMENTS) + rng.choice(["", " ", "\n"])
-        for _ in range(rng.randint(0, 25))
+        rng.choice(FRAGMENTS) + rng.choice(["", " ", "\n"]) for _ in range(rng.randint(0, 25))
     )
 
 

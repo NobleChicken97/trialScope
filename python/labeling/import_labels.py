@@ -283,9 +283,7 @@ def import_csv(csv_path: str | Path, out_dir: str | Path) -> dict[str, Any]:
         "coverage": None if allowed is None else len(labeled_keys & allowed) / len(allowed),
         "relabel_rows": len(relabel_keys),
         "relabel_labeled": len(relabel_labeled),
-        "double_labeled_rows": sum(
-            1 for names in labelers_by_key.values() if len(names) >= 2
-        ),
+        "double_labeled_rows": sum(1 for names in labelers_by_key.values() if len(names) >= 2),
         "labelers": dict(sorted(Counter(record["labeler"] for record in merged).items())),
         "kappa": agreement(merged),
     }

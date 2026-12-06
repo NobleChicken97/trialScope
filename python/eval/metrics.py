@@ -127,9 +127,7 @@ def evaluate(run: Run, qrels: Qrels, metrics: Sequence[str]) -> EvalResult:
     per_query: dict[str, dict[str, float]] = {}
     for qid in sorted(qrels):
         ranked = _rank_docs(run.get(qid, {}))
-        per_query[qid] = {
-            spec: METRICS[name](ranked, qrels[qid], k) for spec, (name, k) in parsed
-        }
+        per_query[qid] = {spec: METRICS[name](ranked, qrels[qid], k) for spec, (name, k) in parsed}
 
     judged = len(qrels)
     # Built-in sum() (not a running total) matches scripts/eval_ndcg.py bit for bit.

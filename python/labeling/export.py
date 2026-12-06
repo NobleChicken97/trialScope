@@ -307,9 +307,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
-        manifest = write_export(
-            args.input, args.out, args.trials, args.seed, args.relabel_fraction
-        )
+        manifest = write_export(args.input, args.out, args.trials, args.seed, args.relabel_fraction)
     except LabelingError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

@@ -87,9 +87,7 @@ def main(argv: list[str] | None = None) -> int:
         "sha256": store.sha256_file(input_path),
     }
     stats = parse.ParseStats()
-    records = parse.parse_file(
-        str(input_path), args.snapshot, stats, args.max_field_chars
-    )
+    records = parse.parse_file(str(input_path), args.snapshot, stats, args.max_field_chars)
     result = store.write_store(
         records,
         args.out,
@@ -102,10 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     throughput = result.records / elapsed if elapsed > 0 else 0.0
 
     print(f"ingested {result.records} records -> {result.out_dir}")
-    print(
-        f"  input:   {input_path} ({stats.input_lines} lines, "
-        f"{input_info['bytes']} bytes)"
-    )
+    print(f"  input:   {input_path} ({stats.input_lines} lines, {input_info['bytes']} bytes)")
     print(
         "  dropped: "
         f"duplicate_nct_id={stats.duplicate_nct_id} "

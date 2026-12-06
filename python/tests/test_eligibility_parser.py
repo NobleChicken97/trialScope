@@ -402,8 +402,7 @@ def test_continuation_lines_join_the_previous_item() -> None:
 
 def test_abbreviations_do_not_split_sentences() -> None:
     segments = segment(
-        "Inclusion Criteria:\n"
-        "* Prior treatment with warfarin (e.g. Coumadin) is allowed.\n"
+        "Inclusion Criteria:\n* Prior treatment with warfarin (e.g. Coumadin) is allowed.\n"
     )
     assert len(segments) == 1
 

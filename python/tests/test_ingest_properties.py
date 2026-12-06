@@ -68,9 +68,7 @@ MODULE_KEYS = [
 
 
 def random_unicode_text(rng: random.Random, min_len: int = 0, max_len: int = 40) -> str:
-    return "".join(
-        rng.choice(UNICODE_POOL) for _ in range(rng.randint(min_len, max_len))
-    )
+    return "".join(rng.choice(UNICODE_POOL) for _ in range(rng.randint(min_len, max_len)))
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
@@ -173,23 +171,18 @@ def test_unicode_survives_parse_and_store_round_trip(tmp_path) -> None:
                 assert value.encode("utf-8") in payload
 
     index = json.loads(
-        zstd.ZstdDecompressor().decompress(
-            (tmp_path / "store" / store.NCT_INDEX_FILE).read_bytes()
-        )
+        zstd.ZstdDecompressor().decompress((tmp_path / "store" / store.NCT_INDEX_FILE).read_bytes())
     )
     assert index == {record["nct_id"]: position for position, record in enumerate(records)}
 
 
 def random_nested(rng: random.Random, depth: int = 0) -> object:
     if depth >= 6 or rng.random() < 0.35:
-        return rng.choice(
-            [None, True, False, 0, 1, -5, 3.5, "", "x", "NCT00000001", [], {}]
-        )
+        return rng.choice([None, True, False, 0, 1, -5, 3.5, "", "x", "NCT00000001", [], {}])
     if rng.random() < 0.5:
         return [random_nested(rng, depth + 1) for _ in range(rng.randint(0, 3))]
     return {
-        rng.choice(MODULE_KEYS): random_nested(rng, depth + 1)
-        for _ in range(rng.randint(0, 6))
+        rng.choice(MODULE_KEYS): random_nested(rng, depth + 1) for _ in range(rng.randint(0, 6))
     }
 
 
@@ -319,9 +312,7 @@ def test_ten_thousand_record_fuzz_never_crashes_and_accounts_for_every_line(
             expected["malformed_utf8"] += 1
             bad_line_numbers.add(line_number)
         elif roll < 0.14:
-            lines.append(
-                rng.choice([b'{"protocolSection": \n', b"{broken\n", b"[1,\n"])
-            )
+            lines.append(rng.choice([b'{"protocolSection": \n', b"{broken\n", b"[1,\n"]))
             expected["malformed_json"] += 1
             bad_line_numbers.add(line_number)
         elif roll < 0.20:

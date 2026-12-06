@@ -113,9 +113,7 @@ def _consensus(values: list[Any], key: Any = canonical_json) -> Any:
     return values[0] if len(distinct) == 1 else DISPUTED
 
 
-def consensus_labels(
-    parser: dict[str, Any], labels: list[dict[str, Any]]
-) -> dict[str, Any]:
+def consensus_labels(parser: dict[str, Any], labels: list[dict[str, Any]]) -> dict[str, Any]:
     """Per-field consensus of several labelers after resolving blanks against the parser."""
     effective = [effective_label(parser, label) for label in labels]
     return {
@@ -166,9 +164,7 @@ def compute_report(
     kind_tp: Counter[str] = Counter()
     kind_fp: Counter[str] = Counter()
     kind_fn: Counter[str] = Counter()
-    slot_counts: dict[str, Counter[str]] = {
-        slot: Counter() for slot in ITEM_SLOTS + UNIT_SLOTS
-    }
+    slot_counts: dict[str, Counter[str]] = {slot: Counter() for slot in ITEM_SLOTS + UNIT_SLOTS}
     lab_field_hits: Counter[str] = Counter()
     lab_field_total: Counter[str] = Counter()
     negation_evaluated = 0
@@ -312,8 +308,7 @@ def compute_report(
     kind_correct = sum(kind_tp.values())
 
     slots_report = {
-        slot: _prf(counts["tp"], counts["fp"], counts["fn"])
-        for slot, counts in slot_counts.items()
+        slot: _prf(counts["tp"], counts["fp"], counts["fn"]) for slot, counts in slot_counts.items()
     }
     slots_report["lab"]["subfield_accuracy"] = {
         name: _ratio(lab_field_hits[name], lab_field_total[name]) for name in lab_field_total
@@ -353,9 +348,7 @@ def compute_report(
         "labeled_criteria": len(by_key),
         "rows_with_multiple_labelers": rows_with_multiple_labelers,
         "exported_rows": exported_rows,
-        "coverage": None
-        if exported_rows is None
-        else _ratio(len(by_key), exported_rows),
+        "coverage": None if exported_rows is None else _ratio(len(by_key), exported_rows),
         "missing_in_rules": missing_in_rules,
         "disputed": dict(disputed),
         "segmentation": {

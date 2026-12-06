@@ -286,9 +286,7 @@ def _enrollment(ps: dict) -> int | None:
 def compute_content_hash(record: TrialRecord) -> str:
     """sha256 of the canonical record JSON, excluding ingest metadata."""
     payload = {
-        key: value
-        for key, value in record.items()
-        if key not in ("content_hash", "snapshot_date")
+        key: value for key, value in record.items() if key not in ("content_hash", "snapshot_date")
     }
     canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

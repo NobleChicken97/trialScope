@@ -123,9 +123,7 @@ class _StatsAccumulator:
 
     def to_dict(self, parse_stats: ParseStats) -> dict[str, object]:
         total = self.records or 1
-        top_conditions = sorted(
-            self.conditions.items(), key=lambda item: (-item[1], item[0])
-        )[:20]
+        top_conditions = sorted(self.conditions.items(), key=lambda item: (-item[1], item[0]))[:20]
         return {
             "records": self.records,
             "status_distribution": dict(
@@ -262,9 +260,7 @@ def write_store(
     }
     manifest_path = out / MANIFEST_FILE
     manifest_tmp = manifest_path.with_name(manifest_path.name + ".tmp")
-    manifest_tmp.write_text(
-        canonical_json(manifest) + "\n", encoding="utf-8", newline="\n"
-    )
+    manifest_tmp.write_text(canonical_json(manifest) + "\n", encoding="utf-8", newline="\n")
     os.replace(manifest_tmp, manifest_path)
 
     return StoreResult(

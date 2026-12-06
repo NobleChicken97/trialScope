@@ -217,9 +217,7 @@ _UNIT_ALIASES: tuple[tuple[str, str, float], ...] = (
 )
 
 #: Count phrases accepted in a time window ("within 6 months").
-_TIME_COUNTS = (
-    r"\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty-four"
-)
+_TIME_COUNTS = r"\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty-four"
 #: Time units accepted in a time window.
 _TIME_UNITS = r"hours?|days?|weeks?|months?|years?"
 #: "within 6 months", "in the past 5 years", "over the last 2 weeks", ...
@@ -280,9 +278,7 @@ _CONDITION_LOOKUP = _term_lookup(CONDITION_TERMS)
 _DRUG_LOOKUP = _term_lookup(DRUG_TERMS)
 _ANALYTE_LOOKUP = _term_lookup(LAB_ANALYTES)
 
-_CONDITION_RE = re.compile(
-    r"(?i)(?<![\w-])(?:" + _alternation(CONDITION_TERMS) + r")(?![\w-])"
-)
+_CONDITION_RE = re.compile(r"(?i)(?<![\w-])(?:" + _alternation(CONDITION_TERMS) + r")(?![\w-])")
 _DRUG_RE = re.compile(r"(?i)(?<![\w-])(?:" + _alternation(DRUG_TERMS) + r")(?![\w-])")
 _ANALYTE_RE = re.compile(r"(?i)(?<![\w-])(?:" + _alternation(LAB_ANALYTES) + r")(?![\w-])")
 

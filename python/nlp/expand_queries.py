@@ -48,11 +48,7 @@ def read_dictionary(paths: list[Path]) -> dict[tuple[str, ...], dict]:
     concepts: dict[tuple[str, ...], dict] = {}
     for path in paths:
         raw = path.read_bytes()
-        data = (
-            zstandard.ZstdDecompressor().decompress(raw)
-            if path.suffix == ".zst"
-            else raw
-        )
+        data = zstandard.ZstdDecompressor().decompress(raw) if path.suffix == ".zst" else raw
         for line in data.decode("utf-8").splitlines():
             if not line or line.startswith("#"):
                 continue
@@ -88,7 +84,7 @@ def expand_query(
     tokens = tokenize(text)
     longest = max((len(key) for key in concepts), default=1)
     present = {
-        " ".join(tokens[index:index + size])
+        " ".join(tokens[index : index + size])
         for index in range(len(tokens))
         for size in range(1, min(longest, len(tokens) - index) + 1)
     }
@@ -98,7 +94,7 @@ def expand_query(
     while index < len(tokens):
         matched = None
         for size in range(min(longest, len(tokens) - index), 0, -1):
-            key = tuple(tokens[index:index + size])
+            key = tuple(tokens[index : index + size])
             if key in concepts:
                 matched = concepts[key]
                 index += size

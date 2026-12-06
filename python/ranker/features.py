@@ -297,9 +297,7 @@ def _step_4(word: list[str]) -> list[str]:
             suffix_len = len(suffix)
             stem_len = len(word) - suffix_len
             if _measure(word[:stem_len]) > 1:
-                stem_ends_ok = suffix != "ion" or (
-                    stem_len > 0 and word[stem_len - 1] in "st"
-                )
+                stem_ends_ok = suffix != "ion" or (stem_len > 0 and word[stem_len - 1] in "st")
                 if stem_ends_ok:
                     del word[stem_len:]
             return word
@@ -399,9 +397,7 @@ class Bm25Index:
         contributions: dict[str, float] = {}
         for doc_id, tf in postings.items():
             length = self.doc_lengths[doc_id]
-            length_norm = (
-                1.0 - b + b * (length / average_length) if average_length > 0.0 else 1.0
-            )
+            length_norm = 1.0 - b + b * (length / average_length) if average_length > 0.0 else 1.0
             contributions[doc_id] = idf * tf * (k1 + 1.0) / (tf + k1 * length_norm)
         return contributions
 

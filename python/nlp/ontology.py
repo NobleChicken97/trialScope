@@ -84,8 +84,7 @@ ICD10_CHAPTERS: tuple[tuple[str, str], ...] = (
     ("Q00-Q99", "Congenital malformations, deformations and chromosomal abnormalities"),
     (
         "R00-R99",
-        "Symptoms, signs and abnormal clinical and laboratory findings, "
-        "not elsewhere classified",
+        "Symptoms, signs and abnormal clinical and laboratory findings, not elsewhere classified",
     ),
     ("S00-T98", "Injury, poisoning and certain other consequences of external causes"),
     ("V01-Y98", "External causes of morbidity and mortality"),

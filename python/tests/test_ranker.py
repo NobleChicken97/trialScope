@@ -112,20 +112,14 @@ def test_labels_cap_graded_relevance_at_two(tmp_path):
         {"qid": "unjudged", "docid": "d4", "rank": 1, "features": [0.0] * len(F.FEATURES)},
     ]
     features_path = tmp_path / "features.jsonl"
-    features_path.write_text(
-        "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
-    )
-    groups = train.load_collection(
-        "test", {"features": str(features_path), "qrels": str(qrels)}
-    )
+    features_path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    groups = train.load_collection("test", {"features": str(features_path), "qrels": str(qrels)})
     assert [group.qid for group in groups] == ["q1"]
     assert [pair.label for pair in groups[0].pairs] == [2, 1, 0]
 
 
 def test_topic_folds_cover_every_topic_exactly_once():
-    items = [("nfcorpus", f"q{i}") for i in range(23)] + [
-        ("scifact", f"s{i}") for i in range(17)
-    ]
+    items = [("nfcorpus", f"q{i}") for i in range(23)] + [("scifact", f"s{i}") for i in range(17)]
     folds = train.topic_folds(items, 5, seed=42)
     assert len(folds) == 5
     flat = [item for fold in folds for item in fold]

@@ -184,9 +184,7 @@ def _split_region(text: str, start: int, end: int, polarity: str) -> list[Segmen
     for piece_start, piece_end in pieces:
         piece_start, piece_end = _trim(text, piece_start, piece_end)
         if piece_start < piece_end:
-            segments.append(
-                Segment(piece_start, piece_end, text[piece_start:piece_end], polarity)
-            )
+            segments.append(Segment(piece_start, piece_end, text[piece_start:piece_end], polarity))
     return segments
 
 

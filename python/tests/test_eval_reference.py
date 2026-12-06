@@ -103,9 +103,7 @@ def test_evaluate_matches_the_brute_force_reference(seed: int) -> None:
             docs = [f"d{index}" for index in range(rng.randint(0, 6))]
             qrels[qid] = {doc: rng.choice([0, 1, 2, 3]) for doc in docs if rng.random() < 0.7}
             run[qid] = {
-                doc: rng.choice([0.0, 0.5, 1.0, rng.random()])
-                for doc in docs
-                if rng.random() < 0.8
+                doc: rng.choice([0.0, 0.5, 1.0, rng.random()]) for doc in docs if rng.random() < 0.8
             }
         if rng.random() < 0.5:  # a run query with no judgments is skipped
             run["q-extra"] = {"d0": 1.0}
@@ -118,9 +116,7 @@ def test_evaluate_matches_the_brute_force_reference(seed: int) -> None:
         for qid in qrels:
             ranked = [
                 doc
-                for doc, _ in sorted(
-                    run.get(qid, {}).items(), key=lambda item: (-item[1], item[0])
-                )
+                for doc, _ in sorted(run.get(qid, {}).items(), key=lambda item: (-item[1], item[0]))
             ]
             for spec in dict.fromkeys(specs):
                 name, k = parse_metric(spec)
@@ -129,9 +125,7 @@ def test_evaluate_matches_the_brute_force_reference(seed: int) -> None:
 
         for spec in dict.fromkeys(specs):
             expected_mean = (
-                sum(result.per_query[qid][spec] for qid in qrels) / len(qrels)
-                if qrels
-                else 0.0
+                sum(result.per_query[qid][spec] for qid in qrels) / len(qrels) if qrels else 0.0
             )
             assert result.mean[spec] == pytest.approx(expected_mean, abs=1e-12)
 
