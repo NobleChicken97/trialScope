@@ -41,6 +41,10 @@ scripts/       Developer scripts, including the disk report
 
 The engine library is deterministic and does no network I/O. The Python tooling is offline: ingestion, text processing, eligibility parsing and ranker training run at build time and hand versioned artifacts to the Rust serving path.
 
+## Release safety
+
+The pipeline enforces pre-registered gates on relevance, eligibility, latency and size. A demo branch with an intentionally harmful change (Porter stemming turned off) is blocked by the relevance gate in CI: [run 47625558081](https://github.com/NobleChicken97/browsPriv/actions/runs/47625558081) on `demo/harmful-change` fails while `main` stays green.
+
 ## Documentation
 
 - [docs/PRD.md](docs/PRD.md) - what to build (product requirements, v1.1)
