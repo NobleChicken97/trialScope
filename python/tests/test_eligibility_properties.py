@@ -20,12 +20,15 @@ from eligibility_parser import (
     segment,
     to_json_line,
 )
-from eligibility_parser.parser import CONFIDENCE_FULL, CONFIDENCE_PARTIAL, CONFIDENCE_UNSTRUCTURED
+from eligibility_parser.calibration import CALIBRATION_TABLE, PRIOR_CONFIDENCE
 from eligibility_parser.segment import EXCLUSION, INCLUSION
 
 SLOT_KEYS = {"conditions", "drugs", "lab", "time_window", "negated"}
 LAB_KEYS = {"name", "comparator", "threshold", "unit"}
 COMPARATORS = {"<", "<=", ">", ">=", "="}
+
+#: Every confidence the parser can emit: a committed bucket value or the prior.
+CONFIDENCE_VALUES = {entry[2] for entry in CALIBRATION_TABLE.values()} | {PRIOR_CONFIDENCE}
 
 FRAGMENTS = [
     "Inclusion Criteria:",
@@ -106,11 +109,7 @@ def test_random_fragment_texts_never_crash_and_spans_stay_inside() -> None:
             assert criterion["span"] == [candidate.start, candidate.end]
             assert criterion["text"] == candidate.text
             assert criterion["kind"] in KINDS
-            assert criterion["confidence"] in (
-                CONFIDENCE_FULL,
-                CONFIDENCE_PARTIAL,
-                CONFIDENCE_UNSTRUCTURED,
-            )
+            assert criterion["confidence"] in CONFIDENCE_VALUES
             assert set(criterion["slots"]) == SLOT_KEYS
             assert classify(candidate.text) in KINDS
             assert set(extract_slots(candidate.text)) == SLOT_KEYS

@@ -13,15 +13,14 @@ Enum values serialize as lower-case strings: ``polarity`` is ``inclusion`` or
 symbol (``<``, ``<=``, ``>``, ``>=``, ``=``), matching
 ``LabComparator::symbol``. ``span`` is a two-element array ``[start, end]``.
 
-The Rust ``Slots`` model holds a single lab check. When a criterion lists
-several, ``parse_trial`` keeps the first in ``lab`` and also writes the whole
-list to an extra ``labs`` field. The Rust reader (``crates/server/src/rules.rs``)
-ignores unknown fields, and the labeling evaluator reads only the known slots,
-so ``labs`` is informational: ``lab`` remains the model-visible check.
+``Slots`` carries every lab check in ``labs`` and mirrors the first one in
+``lab`` for readers that predate multi-lab support; ``extract_slots`` keeps the
+canonical five-key shape unless asked for the extra field.
 
-Confidence is 1.0 when the kind is known and slots were extracted, 0.6 when
-only part of it parsed (a kind but no slots), and 0.3 for unstructured text
-(kind ``other`` with no slots).
+Confidence is the measured accuracy of the criterion's feature bucket
+(``eligibility_parser.calibration``): how often segmentation, kind, every slot
+and negation match exactly, shrunk toward 0.5 with a Laplace prior. It is a
+routing signal, not a statement that the criterion is well parsed.
 """
 
 from __future__ import annotations
@@ -30,16 +29,13 @@ import json
 import re
 from typing import Any
 
+from eligibility_parser.calibration import calibrated_confidence
 from eligibility_parser.classify import OTHER, classify
 from eligibility_parser.segment import Segment, segment
 from eligibility_parser.slots import extract_slots, is_negation_heading
 
 #: Version of this parser; recorded in the CLI manifest.
 PARSER_VERSION = "1.0.0"
-
-CONFIDENCE_FULL = 1.0
-CONFIDENCE_PARTIAL = 0.6
-CONFIDENCE_UNSTRUCTURED = 0.3
 
 #: Definition of "unstructured" used by the CLI manifest.
 UNSTRUCTURED_DEFINITION = "criterion kind is other and no slots were extracted"
@@ -64,11 +60,13 @@ def _has_slots(slots: dict[str, object]) -> bool:
     )
 
 
+def is_unstructured(kind: str, slots: dict[str, object]) -> bool:
+    """Whether the criterion is unstructured text: kind ``other``, no slots."""
+    return kind == OTHER and not _has_slots(slots)
+
+
 def _confidence(kind: str, slots: dict[str, object]) -> float:
-    has_slots = _has_slots(slots)
-    if kind == OTHER:
-        return CONFIDENCE_PARTIAL if has_slots else CONFIDENCE_UNSTRUCTURED
-    return CONFIDENCE_FULL if has_slots else CONFIDENCE_PARTIAL
+    return calibrated_confidence(kind, slots)
 
 
 def parse_criterion(

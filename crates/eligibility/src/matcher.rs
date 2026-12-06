@@ -40,7 +40,7 @@
 //! The crate never states eligibility as a fact. The only affirmative
 //! user-facing sentence is [`MAY_BE_ELIGIBLE_WORDING`].
 
-use crate::criterion::{Criterion, CriterionKind, LabComparator, Polarity, RuleSet};
+use crate::criterion::{Criterion, CriterionKind, LabCheck, LabComparator, Polarity, RuleSet};
 use crate::explanation::CriterionEvaluation;
 use crate::profile::{PatientProfile, Sex};
 
@@ -420,10 +420,43 @@ fn approx_eq(left: f64, right: f64) -> bool {
     (left - right).abs() <= 1e-9 * scale
 }
 
+/// Evaluates a lab-value criterion against the profile.
+///
+/// A criterion may carry several lab checks ([`crate::criterion::Slots::labs`]).
+/// Every check must be satisfied (AND): one violated check violates the
+/// criterion, otherwise one unknown check makes it unknown, and only
+/// all-satisfied is satisfied. A single check keeps the plain per-check reason.
 fn evaluate_lab_value(criterion: &Criterion, profile: &PatientProfile) -> CriterionResult {
-    let Some(check) = criterion.slots.lab.as_ref() else {
+    let checks = criterion.slots.lab_checks();
+    if checks.is_empty() {
         return CriterionResult::unknown("the criterion has no structured lab check", Some("labs"));
-    };
+    }
+    if let [check] = checks {
+        return evaluate_lab_check(check, profile);
+    }
+    let mut unknown: Option<CriterionResult> = None;
+    for check in checks {
+        let result = evaluate_lab_check(check, profile);
+        match result.result {
+            Evaluation::Satisfied => {}
+            Evaluation::Violated => return result,
+            Evaluation::Unknown => {
+                if unknown.is_none() {
+                    unknown = Some(result);
+                }
+            }
+        }
+    }
+    unknown.unwrap_or_else(|| {
+        CriterionResult::satisfied(
+            format!("all {} lab checks are satisfied", checks.len()),
+            Some("labs"),
+        )
+    })
+}
+
+/// Evaluates one laboratory check against the profile's lab values.
+fn evaluate_lab_check(check: &LabCheck, profile: &PatientProfile) -> CriterionResult {
     if !check.threshold.is_finite() {
         return CriterionResult::unknown("the lab threshold is not a finite number", Some("labs"));
     }
@@ -981,6 +1014,55 @@ mod tests {
         rule.slots.lab = None;
         assert_eq!(
             evaluate_criterion(&rule, &profile()).result,
+            Evaluation::Unknown
+        );
+    }
+
+    #[test]
+    fn multi_lab_requires_every_check() {
+        let mut rule = criterion(CriterionKind::LabValue, "creatinine and platelets");
+        rule.slots.labs = vec![
+            lab_check("mg/dL", 1.5),
+            LabCheck {
+                name: "platelets".to_string(),
+                comparator: LabComparator::Ge,
+                threshold: 100.0,
+                unit: "K/uL".to_string(),
+            },
+        ];
+        let multi = PatientProfile {
+            labs: vec![
+                LabValue {
+                    name: "creatinine".to_string(),
+                    value: 1.2,
+                    unit: "mg/dL".to_string(),
+                },
+                LabValue {
+                    name: "platelets".to_string(),
+                    value: 150.0,
+                    unit: "K/uL".to_string(),
+                },
+            ],
+            ..profile()
+        };
+        assert_eq!(
+            evaluate_criterion(&rule, &multi).result,
+            Evaluation::Satisfied
+        );
+
+        // One violated check violates the criterion even when the other holds.
+        let mut violated = rule.clone();
+        violated.slots.labs[1].threshold = 200.0;
+        assert_eq!(
+            evaluate_criterion(&violated, &multi).result,
+            Evaluation::Violated
+        );
+
+        // One unknown check, no violation: the criterion is unknown.
+        let mut unknown = rule.clone();
+        unknown.slots.labs[1].name = "hemoglobin".to_string();
+        assert_eq!(
+            evaluate_criterion(&unknown, &multi).result,
             Evaluation::Unknown
         );
     }

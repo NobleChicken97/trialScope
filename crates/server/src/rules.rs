@@ -61,9 +61,14 @@ struct RawSlots {
     /// Drugs mentioned by the criterion.
     #[serde(default)]
     drugs: Vec<String>,
-    /// Laboratory check, when one was extracted.
+    /// First laboratory check, when one was extracted.
     #[serde(default)]
     lab: Option<RawLab>,
+    /// Every laboratory check, when the parser extracted more than one.
+    ///
+    /// Defaulted so rule files written before multi-lab support still load.
+    #[serde(default)]
+    labs: Vec<RawLab>,
     /// Time window as written.
     #[serde(default)]
     time_window: Option<String>,
@@ -179,10 +184,17 @@ impl From<RawLab> for LabCheck {
 
 impl From<RawSlots> for Slots {
     fn from(raw: RawSlots) -> Self {
+        // `lab` mirrors the first entry of `labs`: old rule files carry only
+        // `lab`, new ones carry both, so normalise to the full list once.
+        let mut labs: Vec<LabCheck> = raw.labs.into_iter().map(LabCheck::from).collect();
+        if labs.is_empty() {
+            labs.extend(raw.lab.map(LabCheck::from));
+        }
         Self {
             conditions: raw.conditions,
             drugs: raw.drugs,
-            lab: raw.lab.map(LabCheck::from),
+            lab: labs.first().cloned(),
+            labs,
             time_window: raw.time_window,
             negated: raw.negated,
         }
@@ -312,7 +324,10 @@ mod tests {
     use std::io::Write as _;
     use std::path::{Path, PathBuf};
 
-    use browspriv_eligibility::{CriterionKind, LabComparator, Polarity};
+    use browspriv_eligibility::{
+        CriterionKind, Evaluation, LabComparator, LabValue, PatientProfile, Polarity,
+        evaluate_criterion,
+    };
 
     use super::{RULES_FILE, RulesError, load_rules};
 
@@ -361,11 +376,71 @@ mod tests {
         assert_eq!(lab.comparator, LabComparator::Le);
         assert!((lab.threshold - 1.5).abs() < f64::EPSILON);
         assert_eq!(lab.unit, "mg/dL");
+        // The legacy single-lab shape is normalised into the multi-lab list.
+        assert_eq!(criterion.slots.labs, vec![lab.clone()]);
         assert!((criterion.confidence - 0.6).abs() < f32::EPSILON);
         assert_eq!(criterion.span, (4, 40));
         assert_eq!(criterion.text, "creatinine below 1.5 mg/dL");
 
         assert_eq!(rules["NCT00000002"].criteria.len(), 0);
+    }
+
+    #[test]
+    fn loads_the_multi_lab_shape_and_keeps_lab_as_the_first_check() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = write_rules(
+            dir.path(),
+            &[
+                r#"{"trial_nct":"NCT00000004","criteria":[{"id":3,"polarity":"inclusion","kind":"lab_value","slots":{"lab":{"name":"hemoglobin","comparator":">=","threshold":9.0,"unit":"g/dL"},"labs":[{"name":"hemoglobin","comparator":">=","threshold":9.0,"unit":"g/dL"},{"name":"platelets","comparator":">=","threshold":100000.0,"unit":"cells/uL"}]}}]}"#,
+            ],
+        );
+        let rules = load_rules(&path).expect("rules load");
+        let criterion = &rules["NCT00000004"].criteria[0];
+        let slots = &criterion.slots;
+        assert_eq!(slots.labs.len(), 2);
+        assert_eq!(slots.lab.as_ref(), Some(&slots.labs[0]));
+        assert_eq!(slots.labs[1].name, "platelets");
+        assert_eq!(slots.labs[1].comparator, LabComparator::Ge);
+
+        // End to end: the loaded rule evaluates every lab, not just the first.
+        let profile = PatientProfile {
+            labs: vec![
+                LabValue {
+                    name: "hemoglobin".to_string(),
+                    value: 9.5,
+                    unit: "g/dL".to_string(),
+                },
+                LabValue {
+                    name: "platelets".to_string(),
+                    value: 120_000.0,
+                    unit: "cells/uL".to_string(),
+                },
+            ],
+            ..PatientProfile::default()
+        };
+        assert_eq!(
+            evaluate_criterion(criterion, &profile).result,
+            Evaluation::Satisfied
+        );
+        let low_platelets = PatientProfile {
+            labs: vec![
+                LabValue {
+                    name: "hemoglobin".to_string(),
+                    value: 9.5,
+                    unit: "g/dL".to_string(),
+                },
+                LabValue {
+                    name: "platelets".to_string(),
+                    value: 90_000.0,
+                    unit: "cells/uL".to_string(),
+                },
+            ],
+            ..PatientProfile::default()
+        };
+        assert_eq!(
+            evaluate_criterion(criterion, &low_platelets).result,
+            Evaluation::Violated
+        );
     }
 
     #[test]

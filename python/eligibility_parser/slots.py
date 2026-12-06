@@ -1,8 +1,8 @@
 """Structured slot extraction from one eligibility criterion.
 
 Extracts the slots of the Rust rule model (``crates/eligibility/src/criterion.rs``,
-``Slots``): conditions, drugs, a single lab check (name, comparator, threshold,
-unit), a time window and NegEx-style negation.
+``Slots``): conditions, drugs, lab checks (name, comparator, threshold, unit), a
+time window and NegEx-style negation.
 
 Concept recognition combines a built-in list of common condition and drug
 names and lab analytes with the MeSH/ICD-10 and RxNorm dictionaries of
@@ -576,9 +576,8 @@ def has_lab_analyte(text: str) -> bool:
 def _parse_labs(text: str) -> list[dict[str, object]]:
     """All complete lab checks (name, comparator, number, optional unit), in order.
 
-    The Rust ``Slots`` model holds one ``lab`` check, so the first one is
-    exposed as ``lab`` and the whole list as the extra ``labs`` field that the
-    Rust reader ignores (serde drops unknown fields).
+    ``extract_slots`` exposes the first as ``lab`` and, when asked, the whole
+    list as ``labs`` so the Rust matcher can evaluate every check.
     """
     labs: list[dict[str, object]] = []
     # Markdown escapes ("\\< 100 mg/dL") are not part of the measurement.
@@ -673,11 +672,11 @@ def extract_slots(
     ``inherited_negation`` is set when a preceding list heading asserted
     absence ("No history of:") and the current item is part of that list.
 
-    ``extra_labs`` adds a ``labs`` list with every lab check when the text has
-    more than one: the Rust ``Slots`` model holds a single ``lab``, so the
-    first check goes there and the rest are only reachable through the extra
-    field, which the Rust reader ignores (serde drops unknown fields). The
-    default is off so the canonical five-key shape is unchanged.
+    ``extra_labs`` adds a ``labs`` list with every lab check: ``lab`` keeps the
+    first check for readers that predate multi-lab support, and ``labs`` is the
+    full list (the first entry is the same check) for the matcher, which
+    evaluates all of them. The default is off so the canonical five-key shape
+    is unchanged.
     """
     labs = _parse_labs(text)
     slots: dict[str, object] = {
@@ -687,6 +686,6 @@ def extract_slots(
         "time_window": _time_window(text),
         "negated": inherited_negation or _negated(text, _anchor_spans(text)),
     }
-    if extra_labs and len(labs) > 1:
+    if extra_labs and labs:
         slots["labs"] = labs
     return slots

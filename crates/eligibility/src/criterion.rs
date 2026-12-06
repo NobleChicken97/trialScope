@@ -110,13 +110,39 @@ pub struct Slots {
     pub conditions: Vec<String>,
     /// Drugs mentioned by the criterion.
     pub drugs: Vec<String>,
-    /// Laboratory check, when one was extracted.
+    /// First laboratory check, when one was extracted.
+    ///
+    /// Mirrors the first entry of [`Slots::labs`]; kept for wire compatibility
+    /// with rule files written before multi-lab support. Prefer
+    /// [`Slots::lab_checks`] when evaluating.
     pub lab: Option<LabCheck>,
+    /// Every laboratory check extracted from the criterion, in source order.
+    ///
+    /// The first entry is the same check as [`Slots::lab`]. A lab-value
+    /// criterion is satisfied only when *every* check is satisfied (AND).
+    pub labs: Vec<LabCheck>,
     /// Time window as written (`within 6 months`).
     pub time_window: Option<String>,
     /// Whether the criterion text negates the extracted concepts
     /// (`no history of`).
     pub negated: bool,
+}
+
+impl Slots {
+    /// Every laboratory check, falling back to the legacy single `lab` field.
+    ///
+    /// `labs` is the full list; `lab` is only read when `labs` is empty, so
+    /// rule files written before multi-lab support keep working.
+    #[must_use]
+    pub fn lab_checks(&self) -> &[LabCheck] {
+        if !self.labs.is_empty() {
+            return &self.labs;
+        }
+        match &self.lab {
+            Some(check) => std::slice::from_ref(check),
+            None => &[],
+        }
+    }
 }
 
 /// One structured eligibility criterion.
@@ -195,7 +221,7 @@ impl RuleSet {
 
 #[cfg(test)]
 mod tests {
-    use super::{Criterion, CriterionKind, LabComparator, Polarity, RuleSet, Slots};
+    use super::{Criterion, CriterionKind, LabCheck, LabComparator, Polarity, RuleSet, Slots};
 
     #[test]
     fn new_fills_defaults_and_covers_the_text() {
@@ -228,5 +254,31 @@ mod tests {
         assert_eq!(LabComparator::Gt.symbol(), ">");
         assert_eq!(LabComparator::Ge.symbol(), ">=");
         assert_eq!(LabComparator::Eq.symbol(), "=");
+    }
+
+    #[test]
+    fn lab_checks_prefers_labs_and_falls_back_to_lab() {
+        let check = LabCheck {
+            name: "creatinine".to_string(),
+            comparator: LabComparator::Lt,
+            threshold: 1.5,
+            unit: "mg/dL".to_string(),
+        };
+        let mut slots = Slots::default();
+        let empty: [LabCheck; 0] = [];
+        assert_eq!(slots.lab_checks(), empty);
+
+        slots.lab = Some(check.clone());
+        assert_eq!(slots.lab_checks(), std::slice::from_ref(&check));
+
+        let second = LabCheck {
+            name: "platelets".to_string(),
+            comparator: LabComparator::Ge,
+            threshold: 100_000.0,
+            unit: "cells/uL".to_string(),
+        };
+        slots.labs = vec![check, second.clone()];
+        assert_eq!(slots.lab_checks().len(), 2);
+        assert_eq!(slots.lab_checks()[1], second);
     }
 }

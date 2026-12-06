@@ -175,3 +175,112 @@ PYTHONPATH=python .venv/bin/python -m labeling.evaluate \
 PYTHONPATH=python .venv/bin/python -m labeling.evaluate \
     --labels /tmp/labels_dsv.jsonl.zst --rules /tmp/rules_v2final/rules.jsonl.zst --out /tmp/report_dsv
 ```
+
+## Follow-up: evidence-derived confidence and multi-lab end-to-end
+
+> Same label caveat as the top of this file: the labels come from LLM annotators following the
+> protocol, not from humans. Every number below is agreement with that proxy.
+
+### Multi-lab is no longer schema-limited
+
+The earlier note ("Multi-lab is schema-limited") is superseded:
+
+- `Slots` (`crates/eligibility/src/criterion.rs`) now carries `labs: Vec<LabCheck>` next to the
+  legacy `lab: Option<LabCheck>`. `lab` mirrors `labs[0]`; `Slots::lab_checks()` returns `labs`
+  and falls back to `lab` when `labs` is empty, so callers that only built the old field keep
+  working.
+- `crates/server/src/rules.rs` deserializes `labs` with `#[serde(default)]`: old rule files
+  (`lab` only) load and are normalised to a one-element `labs`, new files load both and `lab` is
+  forced to `labs[0]`.
+- The matcher evaluates every check with AND semantics: one violated check violates the
+  criterion, otherwise one unknown check makes it unknown, and only all-satisfied is satisfied.
+  A single check keeps the old per-check reason. This is documented on `evaluate_lab_value` and
+  on `Slots::labs`.
+- The parser emits `labs` for every non-empty lab list in `parse_trial` (first check still in
+  `lab`). `extract_slots` keeps the canonical five-key shape by default; the property tests
+  that pin that shape were updated deliberately, not by accident.
+
+Tests: two-lab matcher cases (both satisfied / one violated / one unknown),
+`Slots::lab_checks` fallback, rules loading of the old and new JSON shapes, and an
+end-to-end check that loads the on-disk JSON and evaluates both labs.
+
+### Confidence calibration
+
+The old confidence was 1.0 whenever a kind and any slot were extracted, while exact slot
+matching stayed strict - so after parser v2 the high-confidence bucket was the least accurate
+one. The new confidence is derived from evidence:
+
+- Bucket key: `(kind, has_slots, negated, lab_unit_present)` from the parser output.
+- A row is correct when segmentation is usable and kind, every slot and negation all match the
+  label - the same definition `labeling.evaluate` uses for calibration.
+- Accuracy is shrunk toward 0.5 with a Laplace prior, `(correct + 1) / (rows + 2)`.
+- Both LLM passes are pooled (820 v1 rows + 824 dsv rows). Buckets with fewer than 20 rows are
+  not committed; the lookup drops features from the right until it finds a committed parent
+  (`(kind, has_slots, negated, lab_unit)` -> `... negated` -> `... has_slots` -> `kind` -> global).
+- The 59 committed buckets live in `python/eligibility_parser/calibration.py` with their
+  `(rows, correct, confidence)`.
+
+| metric | v1 before | v1 after | dsv before | dsv after |
+|---|---:|---:|---:|---:|
+| ECE | 0.586 | **0.017** | 0.607 | **0.030** |
+| Brier | 0.632 | **0.173** | 0.630 | **0.170** |
+
+Before is the flat parser confidence on the rule store rebuilt from `data/parsed/v1`; after is
+the calibrated confidence on the same store. `labeling.evaluate` reports the ECE
+(`0.017` / `0.030`); the Brier score is the mean squared error of confidence against the
+exact-match outcome.
+
+Kind-level buckets (all prefixes, and the full-key buckets, are in `calibration.py`):
+
+| kind | n | accuracy | confidence |
+|---|---:|---:|---:|
+| age | 98 | 0.929 | 0.920 |
+| comorbidity | 40 | 0.325 | 0.333 |
+| condition | 533 | 0.263 | 0.264 |
+| consent | 173 | 0.468 | 0.469 |
+| lab_value | 80 | 0.212 | 0.220 |
+| lifestyle | 61 | 0.164 | 0.175 |
+| medication | 108 | 0.167 | 0.173 |
+| other | 150 | 0.533 | 0.533 |
+| pregnancy | 86 | 0.279 | 0.284 |
+| prior_treatment | 146 | 0.274 | 0.277 |
+| procedure | 137 | 0.139 | 0.144 |
+
+Full-key buckets with at least 20 rows:
+
+| kind | has_slots | negated | lab unit | n | accuracy | confidence |
+|---|---|---|---|---|---:|---:|---:|
+| age | False | False | False | 92 | 0.989 | 0.979 |
+| comorbidity | True | False | False | 22 | 0.364 | 0.375 |
+| condition | False | False | False | 28 | 0.107 | 0.133 |
+| condition | True | False | False | 459 | 0.275 | 0.275 |
+| condition | True | True | False | 46 | 0.239 | 0.250 |
+| consent | False | False | False | 111 | 0.712 | 0.708 |
+| consent | True | False | False | 56 | 0.036 | 0.052 |
+| lab_value | True | False | False | 28 | 0.000 | 0.033 |
+| lab_value | True | False | True | 46 | 0.283 | 0.292 |
+| lifestyle | True | False | False | 45 | 0.000 | 0.021 |
+| medication | True | False | False | 74 | 0.095 | 0.105 |
+| medication | True | True | False | 24 | 0.167 | 0.192 |
+| other | False | False | False | 148 | 0.541 | 0.540 |
+| pregnancy | False | False | False | 44 | 0.432 | 0.435 |
+| pregnancy | True | False | False | 34 | 0.088 | 0.111 |
+| prior_treatment | True | False | False | 110 | 0.218 | 0.223 |
+| procedure | True | False | False | 107 | 0.056 | 0.064 |
+
+The remaining full-key buckets have fewer than 20 rows and inherit a parent, e.g.
+`('age', True, False, False)` (n=6) inherits the age-level 0.920,
+`('lab_value', False, False, False)` (n=6) inherits 0.220, and `performance_status`
+(no bucket of its own, n=14) inherits the global 0.336.
+
+### Honest caveat
+
+- **LLM proxy labels.** The table is agreement with two LLM annotators, not human-verified
+  quality, and it is fitted and scored on the same rows: the ECE/Brier after numbers are
+  in-sample. Treat confidence as a routing signal, not a quality certificate.
+- **Low values are the point.** Exact slot matching is strict (unit normalisation, surface
+  names), so the measured probability that everything matches is low for most buckets. The
+  number now says that honestly instead of claiming 1.0.
+- The table is derived from the current parser's feature buckets; changing the features or the
+  parser output distribution means re-deriving it.
+

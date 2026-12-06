@@ -14,6 +14,11 @@ from dataclasses import dataclass
 import pytest
 import zstandard as zstd
 
+from eligibility_parser.calibration import (
+    CALIBRATION_TABLE,
+    MIN_BUCKET_ROWS,
+    calibrated_confidence,
+)
 from eligibility_parser.classify import KINDS, OTHER, classify
 from eligibility_parser.cli import MANIFEST_FILE, RULES_FILE, parse_store
 from eligibility_parser.concepts import (
@@ -21,13 +26,7 @@ from eligibility_parser.concepts import (
     condition_mentions,
     normalise_phrase,
 )
-from eligibility_parser.parser import (
-    CONFIDENCE_FULL,
-    CONFIDENCE_PARTIAL,
-    CONFIDENCE_UNSTRUCTURED,
-    parse_trial,
-    to_json_line,
-)
+from eligibility_parser.parser import parse_trial, to_json_line
 from eligibility_parser.segment import (
     _MARKER,
     _SEMICOLON,
@@ -486,12 +485,33 @@ def test_confidence_levels() -> None:
         "* Within 6 months\n"
     )
     rules = parse_trial({"nct_id": "NCT00000001", "eligibility_text": text})
+    # Measured bucket accuracies: lab with unit, age without slots,
+    # unstructured other, other with a time window (parent-filled).
     assert [criterion["confidence"] for criterion in rules["criteria"]] == [
-        CONFIDENCE_FULL,
-        CONFIDENCE_PARTIAL,
-        CONFIDENCE_UNSTRUCTURED,
-        CONFIDENCE_PARTIAL,
+        0.291667,
+        0.978723,
+        0.54,
+        0.532895,
     ]
+
+
+def test_calibration_table_entries_are_shrunk_accuracies() -> None:
+    for key, (rows, correct, confidence) in CALIBRATION_TABLE.items():
+        assert len(key) <= 4, key
+        assert rows >= MIN_BUCKET_ROWS, key
+        assert 0 <= correct <= rows, key
+        assert confidence == pytest.approx((correct + 1) / (rows + 2), abs=1e-6), key
+
+
+def test_calibration_lookup_uses_the_nearest_committed_parent() -> None:
+    # 'age' with slots but no lab unit has only 6 rows: not committed, so it
+    # inherits the kind-level value.
+    assert ("age", True, False, False) not in CALIBRATION_TABLE
+    assert calibrated_confidence("age", {"time_window": "within 6 months"}) == 0.92
+    # A committed full bucket wins over its ancestors.
+    assert calibrated_confidence("consent", {"conditions": ["x"]}) == 0.051724
+    # Nothing measured for this kind: the global bucket.
+    assert calibrated_confidence("sex", {}) == 0.335966
 
 
 def test_parse_trial_mirrors_the_rust_rule_model() -> None:
@@ -509,11 +529,19 @@ def test_parse_trial_mirrors_the_rust_rule_model() -> None:
     assert list(rules) == ["trial_nct", "criteria"]
     assert rules["trial_nct"] == "NCT01234567"
     assert [criterion["id"] for criterion in rules["criteria"]] == [0, 1, 2]
-    assert rules["criteria"][1]["confidence"] == CONFIDENCE_FULL
+    assert rules["criteria"][1]["confidence"] == 0.291667
     assert rules["criteria"][2]["polarity"] == EXCLUSION
     first = rules["criteria"][0]
     assert list(first) == ["id", "polarity", "kind", "slots", "confidence", "span", "text"]
     assert list(first["slots"]) == ["conditions", "drugs", "lab", "time_window", "negated"]
+    assert list(rules["criteria"][1]["slots"]) == [
+        "conditions",
+        "drugs",
+        "lab",
+        "time_window",
+        "negated",
+        "labs",
+    ]
     assert first["span"] == [22, 41]
     assert json.loads(to_json_line(rules)) == rules
 
@@ -792,6 +820,11 @@ def test_multi_lab_extra_field_with_flag() -> None:
     assert labs[0] == slots["lab"]
     assert labs[1]["name"] == "platelets"
     assert labs[1]["threshold"] == 100000.0
+
+
+def test_single_lab_extra_field_mirrors_lab() -> None:
+    slots = extract_slots("Creatinine < 1.5 mg/dL", extra_labs=True)
+    assert slots["labs"] == [slots["lab"]]
 
 
 def test_parse_trial_emits_the_extra_lab_field() -> None:

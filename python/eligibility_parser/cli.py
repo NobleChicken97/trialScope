@@ -34,9 +34,9 @@ from typing import Any
 import zstandard as zstd
 
 from eligibility_parser.parser import (
-    CONFIDENCE_UNSTRUCTURED,
     PARSER_VERSION,
     UNSTRUCTURED_DEFINITION,
+    is_unstructured,
     parse_trial,
     to_json_line,
 )
@@ -98,6 +98,7 @@ def parse_store(
     kind_counts: Counter[str] = Counter()
     polarity_counts: Counter[str] = Counter()
     confidence_counts: Counter[float] = Counter()
+    unstructured = 0
 
     rules_path = out / RULES_FILE
     rules_tmp = rules_path.with_name(rules_path.name + ".tmp")
@@ -122,12 +123,14 @@ def parse_store(
                     kind_counts[criterion["kind"]] += 1
                     polarity_counts[criterion["polarity"]] += 1
                     confidence_counts[criterion["confidence"]] += 1
+                    unstructured += int(
+                        is_unstructured(criterion["kind"], criterion["slots"])
+                    )
                 payload = (to_json_line(rule_set) + "\n").encode("utf-8")
                 stream.write(payload)
                 uncompressed_bytes += len(payload)
     os.replace(rules_tmp, rules_path)
 
-    unstructured = confidence_counts[CONFIDENCE_UNSTRUCTURED]
     manifest: dict[str, Any] = {
         "format_version": FORMAT_VERSION,
         "parser_version": PARSER_VERSION,
