@@ -1,0 +1,11 @@
+--- a/crates/tools/src/bin/beir_eval.rs
++++ b/crates/tools/src/bin/beir_eval.rs
+@@ -41,7 +41,7 @@
+         },
+         "porter" => AnalyzerConfig {
+             stopwords: false,
+-            stemming: Stemmer::Porter,
++            stemming: Stemmer::None,
+         },
+         "stop+light" => AnalyzerConfig {
+             stopwords: true,

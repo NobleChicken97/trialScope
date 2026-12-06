@@ -195,8 +195,123 @@ jobs:
         if: steps.detect.outputs.exists == 'no'
         run: echo "No scripts/disk_check.sh - skipping storage check."
 
-      # TODO(CP20): make this blocking once storage thresholds are settled.
-      # Report mode only for now: a fresh repo must stay green.
+      # Report mode here; the blocking storage gate is the "Disk check
+      # (blocking)" step in the gates job below (CP20).
       - name: Disk check (report mode)
         if: steps.detect.outputs.exists == 'yes'
         run: bash scripts/disk_check.sh || true
+
+  # CP20 release gates: relevance, eligibility, latency and size on the
+  # trimmed judged fixture, plus the blocking storage check. The thresholds
+  # are pre-registered in fixtures/judged/thresholds.json (docs/checkpoints.md)
+  # and the relevance baseline lives in fixtures/judged/baseline.json. See
+  # docs/benchmarks/ci-fixture.md and docs/logs/CP20.md.
+  gates:
+    name: Release gates
+    runs-on: ubuntu-latest
+    needs: [rust, python]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect the trimmed judged fixture
+        id: detect
+        run: |
+          if [ -f fixtures/judged/nfcorpus/corpus.jsonl ] && [ -f fixtures/judged/scifact/corpus.jsonl ]; then
+            echo "exists=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Skip (no trimmed judged fixture)
+        if: steps.detect.outputs.exists == 'no'
+        run: echo "No fixtures/judged fixture - skipping the release gates."
+
+      - name: Set up Python
+        if: steps.detect.outputs.exists == 'yes'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned Rust toolchain
+        if: steps.detect.outputs.exists == 'yes'
+        run: |
+          rustup show
+          cargo --version
+
+      # The BEIR zips live under data/, which is not committed. When they are
+      # present the fixture is rebuilt from them (deterministic output);
+      # otherwise the committed fixture is used as-is.
+      - name: Rebuild the fixture from BEIR zips (when present)
+        if: steps.detect.outputs.exists == 'yes'
+        run: |
+          if compgen -G "data/judged/beir/*.zip" > /dev/null; then
+            PYTHON=python bash scripts/make_fixture.sh
+          else
+            echo "No BEIR zips under data/judged/beir - using the committed fixture."
+          fi
+
+      - name: Build beir_eval
+        if: steps.detect.outputs.exists == 'yes'
+        run: cargo build --release -p browspriv-tools --bin beir_eval
+
+      # Times both fixture runs and scores them with the eval CLI. The latency
+      # number is wall time on a shared runner, so the gate is a gross
+      # regression check at 3x the recorded baseline, not a benchmark.
+      - name: Run the fixture and evaluate (timed)
+        if: steps.detect.outputs.exists == 'yes'
+        run: |
+          set -eu
+          mkdir -p target/gates/runs target/gates/metrics
+          total=0
+          for name in nfcorpus scifact; do
+            start=$(date +%s%N)
+            ./target/release/beir_eval \
+              --corpus "fixtures/judged/$name/corpus.jsonl" \
+              --queries "fixtures/judged/$name/queries.jsonl" \
+              --out "target/gates/runs/$name.run" \
+              --k1 0.9 --b 0.4 --hits 1000 --analysis porter
+            end=$(date +%s%N)
+            total=$(( total + (end - start) / 1000000 ))
+            PYTHONPATH=python python -m eval.cli \
+              --run "target/gates/runs/$name.run" \
+              --qrels "fixtures/judged/$name/qrels.tsv" \
+              --qrels-format beir \
+              --metrics ndcg@10 | tee "target/gates/metrics/$name.txt"
+          done
+          echo "GATE_LATENCY_MS=$total" >> "$GITHUB_ENV"
+
+      # The parsed store is not committed either; the index-size check runs
+      # only where one exists, the same detect-and-skip rule as the other
+      # jobs. build_index writes under target/, never into data/.
+      - name: Build the tiny index (when a parsed store is present)
+        if: steps.detect.outputs.exists == 'yes'
+        run: |
+          if [ -f data/parsed/v1/docs.jsonl.zst ]; then
+            cargo build --release -p browspriv-indexer --bin build_index
+            ./target/release/build_index --store data/parsed/v1 --out target/gates/index
+            echo "GATE_INDEX_BYTES=$(du -sb target/gates/index | awk '{print $1}')" >> "$GITHUB_ENV"
+          else
+            echo "No data/parsed/v1 store - skipping the index-size gate."
+          fi
+
+      - name: Evaluate the release gates
+        if: steps.detect.outputs.exists == 'yes'
+        run: |
+          set -eu
+          set -- --metrics target/gates/metrics
+          if [ -n "${GATE_LATENCY_MS:-}" ]; then
+            set -- "$@" --latency-ms "$GATE_LATENCY_MS"
+          fi
+          if [ -n "${GATE_INDEX_BYTES:-}" ]; then
+            set -- "$@" --index-bytes "$GATE_INDEX_BYTES"
+          fi
+          if [ -f fixtures/judged/eligibility.json ]; then
+            set -- "$@" --eligibility fixtures/judged/eligibility.json
+          fi
+          python scripts/eval_gate.py "$@"
+
+      # Blocking, unlike the report-mode storage job: the ledger's 15 GB CI
+      # threshold is a release gate, not advice.
+      - name: Disk check (blocking)
+        if: steps.detect.outputs.exists == 'yes'
+        run: bash scripts/disk_check.sh

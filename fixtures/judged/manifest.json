@@ -1,0 +1,32 @@
+{
+  "collections": {
+    "nfcorpus": {
+      "documents": 300,
+      "files": {
+        "corpus.jsonl": "717d53e0455a5f0507e752066c0f052b3a9c23fb0ab681e203366284848a9309",
+        "qrels.tsv": "1f6de2244880eee758a124722bb9c2808858777ac00c47d9b7b6411d89d2ed4b",
+        "queries.jsonl": "0c1282a57496910f1c0cfd79c949ce2989f675dee4b82cb96e17fadad0ae6069"
+      },
+      "judgments": 797,
+      "queries": 69,
+      "source_zip": "data/judged/beir/nfcorpus.zip",
+      "source_zip_sha256": "efe5be03f8c5b86a5870102d0599d227c8c6e2484328e68c6522560385671b0b"
+    },
+    "scifact": {
+      "documents": 300,
+      "files": {
+        "corpus.jsonl": "d340b0c8cad1e7fbfc76a1b4463c9f5e550c1036e80724f2c3fee5b7f0a44635",
+        "qrels.tsv": "3f6f18d4e7e6ddea2857d5c3e03a6e39ce6ed8f8edd47008c977f89bdbf80d5b",
+        "queries.jsonl": "5cb6141aa77bc957485e9b0b37e9b78cbf6e9bc397907a53c7313a697f4131ed"
+      },
+      "judgments": 60,
+      "queries": 50,
+      "source_zip": "data/judged/beir/scifact.zip",
+      "source_zip_sha256": "536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165"
+    }
+  },
+  "docs_per_collection": 300,
+  "rule": "judged-first corpus order truncated to 300 docs; judged queries keeping >=1 judgment after truncation",
+  "source": "BEIR test split (corpus.jsonl, queries.jsonl, qrels/test.tsv)",
+  "version": 1
+}
