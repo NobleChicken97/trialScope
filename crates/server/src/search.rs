@@ -224,12 +224,49 @@ enum MetaFilter {
     },
 }
 
+/// Sex requested by the searcher.
+///
+/// The registry records a trial's sex eligibility as female only, male only,
+/// both (`ALL`) or nothing (absent or unrecognized). The matching rule is:
+///
+/// - a trial that accepts both sexes, or records no sex restriction, is open
+///   to every searcher;
+/// - a trial restricted to one sex accepts that sex and no other;
+/// - [`SexFilter::Other`] therefore matches only the open trials, because no
+///   registry code represents a non-binary restriction;
+/// - [`SexFilter::All`] places no restriction at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SexFilter {
+    /// The searcher is female.
+    Female,
+    /// The searcher is male.
+    Male,
+    /// The searcher is neither female nor male.
+    Other,
+    /// No sex restriction.
+    All,
+}
+
+impl SexFilter {
+    /// Whether a trial whose sex code is `trial_sex` accepts this searcher.
+    #[must_use]
+    pub fn matches(self, trial_sex: u8) -> bool {
+        use browspriv_indexer::attributes::{SEX_ALL, SEX_FEMALE, SEX_MALE, SEX_UNKNOWN};
+        match self {
+            Self::All => true,
+            Self::Female => matches!(trial_sex, SEX_ALL | SEX_UNKNOWN | SEX_FEMALE),
+            Self::Male => matches!(trial_sex, SEX_ALL | SEX_UNKNOWN | SEX_MALE),
+            Self::Other => matches!(trial_sex, SEX_ALL | SEX_UNKNOWN),
+        }
+    }
+}
+
 /// A structured filter over the index attribute columns.
 ///
 /// The trial index stores age window, sex, status, phase, start date and
 /// enrollment as columnar attributes per document; this filter keeps the
 /// documents that match every set criterion.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct AttributeFilter {
     /// Allowed recruitment status codes as a bitmask (`1 << code`); `None`
     /// accepts every status.
@@ -240,6 +277,8 @@ pub struct AttributeFilter {
     /// Patient age in days; a trial matches when its age window contains it
     /// (a missing bound is open).
     pub age_days: Option<u32>,
+    /// Requested sex; `None` accepts every trial.
+    pub sex: Option<SexFilter>,
 }
 
 impl AttributeFilter {
@@ -262,6 +301,11 @@ impl AttributeFilter {
         if let Some(age) = self.age_days
             && (row.age_min_days.is_some_and(|minimum| age < minimum)
                 || row.age_max_days.is_some_and(|maximum| age > maximum))
+        {
+            return false;
+        }
+        if let Some(sex) = self.sex
+            && !sex.matches(row.sex)
         {
             return false;
         }
@@ -306,6 +350,24 @@ struct Ranked {
 ///
 /// Returns [`SearchError`] when a segment posting list is malformed.
 pub fn search(state: &AppState, query: &str, k: usize) -> Result<Vec<SearchResult>, SearchError> {
+    search_with_filter(state, query, k, None)
+}
+
+/// Like [`search`], keeping only documents that satisfy `attribute_filter`.
+///
+/// The filter is applied in [`FilterMode::Pre`] by the caller (`Pre` is the
+/// default: it is 1.7-2.1x faster than [`FilterMode::Post`] on the benchmark
+/// corpus, see `filter_bench`), but both modes are accepted for measurement.
+///
+/// # Errors
+///
+/// Returns [`SearchError`] when a segment posting list is malformed.
+pub fn search_with_filter(
+    state: &AppState,
+    query: &str,
+    k: usize,
+    attribute_filter: Option<(AttributeFilter, FilterMode)>,
+) -> Result<Vec<SearchResult>, SearchError> {
     let parsed = browspriv_engine::parse_query(query);
     let Ranked {
         candidates,
@@ -315,7 +377,7 @@ pub fn search(state: &AppState, query: &str, k: usize) -> Result<Vec<SearchResul
         state,
         &parsed,
         k,
-        None,
+        attribute_filter,
         POST_FILTER_POOL,
         &state.ranking,
         expand_dictionary(),
@@ -1684,7 +1746,10 @@ mod tests {
     use browspriv_indexer::fields::Field;
     use serde_json::json;
 
-    use super::{AttributeFilter, FilterMode, POST_FILTER_POOL, rank, rank_with_ranking, search};
+    use super::{
+        AttributeFilter, FilterMode, POST_FILTER_POOL, SexFilter, rank, rank_with_ranking, search,
+        search_with_filter,
+    };
     use crate::fixtures::{state_from_docs, test_state};
     use crate::ranking::RankingConfig;
 
@@ -1862,8 +1927,7 @@ mod tests {
         let (_dir, state) = test_state();
         let filter = AttributeFilter {
             status_mask: Some(1 << STATUS_RECRUITING),
-            phase_mask: None,
-            age_days: None,
+            ..AttributeFilter::default()
         };
         for query in ["breast cancer", "diabetes", "breast"] {
             let pre = rank(&state, query, 10, Some((filter, FilterMode::Pre))).expect("rank");
@@ -1878,6 +1942,135 @@ mod tests {
             rank(&state, "diabetes", 10, Some((filter, FilterMode::Post))).expect("rank");
         assert_eq!(unfiltered.len(), 1, "the completed diabetes trial matches");
         assert!(filtered.is_empty(), "but it is not recruiting");
+    }
+
+    #[test]
+    fn attribute_filter_checks_sex() {
+        let docs = vec![
+            json!({"nct_id": "NCT00000001", "brief_title": "female only", "sex": "FEMALE"}),
+            json!({"nct_id": "NCT00000002", "brief_title": "male only", "sex": "MALE"}),
+            json!({"nct_id": "NCT00000003", "brief_title": "both sexes", "sex": "ALL"}),
+            json!({"nct_id": "NCT00000004", "brief_title": "sex not recorded"}),
+        ];
+        let (_dir, state) = state_from_docs(&docs);
+
+        let female = AttributeFilter {
+            sex: Some(SexFilter::Female),
+            ..AttributeFilter::default()
+        };
+        assert!(female.matches(&state.attributes, 0));
+        assert!(!female.matches(&state.attributes, 1));
+        assert!(female.matches(&state.attributes, 2));
+        assert!(female.matches(&state.attributes, 3), "absent is open");
+
+        let male = AttributeFilter {
+            sex: Some(SexFilter::Male),
+            ..AttributeFilter::default()
+        };
+        assert!(!male.matches(&state.attributes, 0));
+        assert!(male.matches(&state.attributes, 1));
+        assert!(male.matches(&state.attributes, 2));
+        assert!(male.matches(&state.attributes, 3));
+
+        // No registry code represents a non-binary restriction, so `Other`
+        // matches only open trials.
+        let other = AttributeFilter {
+            sex: Some(SexFilter::Other),
+            ..AttributeFilter::default()
+        };
+        assert!(!other.matches(&state.attributes, 0));
+        assert!(!other.matches(&state.attributes, 1));
+        assert!(other.matches(&state.attributes, 2));
+        assert!(other.matches(&state.attributes, 3));
+
+        let all = AttributeFilter {
+            sex: Some(SexFilter::All),
+            ..AttributeFilter::default()
+        };
+        for doc_id in 0..4 {
+            assert!(all.matches(&state.attributes, doc_id));
+        }
+    }
+
+    #[test]
+    fn attribute_filter_combines_with_status_and_bm25() {
+        use browspriv_indexer::attributes::STATUS_RECRUITING;
+
+        let docs = vec![
+            json!({"nct_id": "NCT00000001", "brief_title": "breast cancer young",
+                "status": "RECRUITING", "sex": "FEMALE", "min_age": 18 * 365, "max_age": 45 * 365}),
+            json!({"nct_id": "NCT00000002", "brief_title": "breast cancer open",
+                "status": "RECRUITING", "sex": "ALL", "min_age": 18 * 365}),
+            json!({"nct_id": "NCT00000003", "brief_title": "breast cancer young closed",
+                "status": "COMPLETED", "sex": "ALL", "min_age": 18 * 365, "max_age": 45 * 365}),
+            json!({"nct_id": "NCT00000004", "brief_title": "diabetes young",
+                "status": "RECRUITING", "sex": "MALE", "min_age": 18 * 365, "max_age": 45 * 365}),
+        ];
+        let (_dir, state) = state_from_docs(&docs);
+
+        let filter = AttributeFilter {
+            status_mask: Some(1 << STATUS_RECRUITING),
+            age_days: Some(30 * 365),
+            sex: Some(SexFilter::Female),
+            ..AttributeFilter::default()
+        };
+        let results =
+            search_with_filter(&state, "breast cancer", 10, Some((filter, FilterMode::Pre)))
+                .expect("search");
+        let mut ids: Vec<&str> = results
+            .iter()
+            .map(|result| result.nct_id.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["NCT00000001", "NCT00000002"]);
+
+        // The same query with only the age filter drops the 46+ trial.
+        let older = AttributeFilter {
+            age_days: Some(50 * 365),
+            ..AttributeFilter::default()
+        };
+        let results =
+            search_with_filter(&state, "breast cancer", 10, Some((older, FilterMode::Pre)))
+                .expect("search");
+        let ids: Vec<&str> = results
+            .iter()
+            .map(|result| result.nct_id.as_str())
+            .collect();
+        assert_eq!(ids, ["NCT00000002"], "only the open-ended trial reaches 50");
+    }
+
+    #[test]
+    fn pre_and_post_attribute_filters_agree_with_age_and_sex() {
+        use browspriv_indexer::attributes::STATUS_RECRUITING;
+
+        let docs = vec![
+            json!({"nct_id": "NCT00000001", "brief_title": "breast cancer recruitment",
+                "status": "RECRUITING", "sex": "FEMALE", "min_age": 18 * 365, "max_age": 45 * 365}),
+            json!({"nct_id": "NCT00000002", "brief_title": "breast cancer open",
+                "status": "RECRUITING", "sex": "ALL", "min_age": 18 * 365}),
+            json!({"nct_id": "NCT00000003", "brief_title": "breast cancer completed",
+                "status": "COMPLETED", "sex": "MALE", "min_age": 65 * 365}),
+            json!({"nct_id": "NCT00000004", "brief_title": "breast screening",
+                "status": "RECRUITING", "sex": "MALE", "max_age": 40 * 365}),
+        ];
+        let (_dir, state) = state_from_docs(&docs);
+
+        let filter = AttributeFilter {
+            status_mask: Some(1 << STATUS_RECRUITING),
+            age_days: Some(30 * 365),
+            sex: Some(SexFilter::Female),
+            ..AttributeFilter::default()
+        };
+        for query in ["breast cancer", "breast", "screening"] {
+            let pre = rank(&state, query, 10, Some((filter, FilterMode::Pre))).expect("rank");
+            let post = rank(&state, query, 10, Some((filter, FilterMode::Post))).expect("rank");
+            assert_eq!(pre, post, "query {query}");
+            for (doc_id, _) in &pre {
+                assert!(filter.matches(&state.attributes, *doc_id), "query {query}");
+            }
+        }
+        let pre = rank(&state, "breast", 10, Some((filter, FilterMode::Pre))).expect("rank");
+        assert_eq!(pre.len(), 2, "the female and the open recruiting trials");
     }
 
     #[test]

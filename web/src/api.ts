@@ -2,7 +2,7 @@
  * Typed client for the browsPriv public API v1.
  *
  * Contract (crates/server/src/routes.rs):
- * - GET /api/v1/search?q=&k=
+ * - GET /api/v1/search?q=&k=&age_years=&sex=
  * - POST /api/v1/match
  * - GET /api/v1/trial/{nct_id}
  * - GET /api/v1/stats
@@ -294,12 +294,28 @@ async function postJson<T>(
 }
 
 /** Searches trials. `k` is capped at 100 by the server. */
+/** Attribute filters of a search request, sent beside `q` and `k`. */
+export interface SearchAttributeFilters {
+  /** Age in whole years (`age_years`). */
+  ageYears?: number
+  /** `female`, `male` or `other` (`sex`). */
+  sex?: string
+}
+
+/** Runs a search query and returns ranked results. */
 export function searchTrials(
   query: string,
   k = 10,
+  filters: SearchAttributeFilters = {},
   signal?: AbortSignal,
 ): Promise<SearchResponse> {
   const params = new URLSearchParams({ q: query, k: String(k) })
+  if (filters.ageYears !== undefined) {
+    params.set('age_years', String(filters.ageYears))
+  }
+  if (filters.sex !== undefined) {
+    params.set('sex', filters.sex)
+  }
   return getJson<SearchResponse>(`/api/v1/search?${params.toString()}`, signal)
 }
 

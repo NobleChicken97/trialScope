@@ -53,6 +53,7 @@ fn strict_filter() -> AttributeFilter {
         status_mask: Some((1u16 << STATUS_RECRUITING) | (1u16 << STATUS_ENROLLING_BY_INVITATION)),
         phase_mask: Some(PHASE_2 | PHASE_3),
         age_days: Some(AGE_DAYS),
+        ..AttributeFilter::default()
     }
 }
 

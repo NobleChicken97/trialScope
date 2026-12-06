@@ -1,20 +1,12 @@
 import type { ChangeEvent } from 'react'
 import type { FilterValues } from '../lib/filters'
-import { FILTER_FIELDS, activeFilters } from '../lib/filters'
-
-/** Explanation shown on controls the search endpoint cannot honor. */
-const MATCH_ONLY_TITLE =
-  'Used by match mode only: the search endpoint does not filter on this.'
-
-/** Placeholder controls kept visible for the match-mode fields. */
-const MATCH_ONLY_FIELDS = [
-  {
-    id: 'filter-age',
-    label: 'Age',
-    options: ['Any age', 'Child', 'Adult', 'Older adult'],
-  },
-  { id: 'filter-sex', label: 'Sex', options: ['Any sex', 'Female', 'Male'] },
-]
+import {
+  FILTER_FIELDS,
+  MAX_AGE_YEARS,
+  MIN_AGE_YEARS,
+  SEX_OPTIONS,
+  activeFilters,
+} from '../lib/filters'
 
 interface FiltersProps {
   /** Selected filter values. */
@@ -27,12 +19,15 @@ interface FiltersProps {
   onClear: () => void
 }
 
-/** Search filters; status, phase and country are sent as query clauses. */
+/**
+ * Search filters: status, phase and country are sent as query clauses; age
+ * and sex are sent as the `age_years` and `sex` request parameters.
+ */
 export function Filters({ values, effectiveQuery, onChange, onClear }: FiltersProps) {
   const active = activeFilters(values)
 
   function handleChange(key: keyof FilterValues) {
-    return (event: ChangeEvent<HTMLSelectElement>) => {
+    return (event: ChangeEvent<HTMLSelectElement | HTMLInputElement>) => {
       onChange({ ...values, [key]: event.target.value })
     }
   }
@@ -58,28 +53,40 @@ export function Filters({ values, effectiveQuery, onChange, onClear }: FiltersPr
             </select>
           </div>
         ))}
-        {MATCH_ONLY_FIELDS.map((field) => (
-          <div className="filter" key={field.id}>
-            <label htmlFor={field.id}>{field.label}</label>
-            <select
-              id={field.id}
-              disabled
-              title={MATCH_ONLY_TITLE}
-              defaultValue={field.options[0]}
-            >
-              {field.options.map((option) => (
-                <option key={option} value={option}>
-                  {option}
-                </option>
-              ))}
-            </select>
-          </div>
-        ))}
+        <div className="filter">
+          <label htmlFor="filter-age">Age (years)</label>
+          <input
+            id="filter-age"
+            type="number"
+            inputMode="numeric"
+            min={MIN_AGE_YEARS}
+            max={MAX_AGE_YEARS}
+            placeholder="Any age"
+            value={values.age}
+            onChange={handleChange('age')}
+          />
+        </div>
+        <div className="filter">
+          <label htmlFor="filter-sex">Sex</label>
+          <select
+            id="filter-sex"
+            value={values.sex}
+            onChange={handleChange('sex')}
+          >
+            <option value="">Any sex</option>
+            {SEX_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       <p className="hint">
-        Status, phase and country are applied to your search. Age and sex are
-        used by match mode only.
+        Status, phase and country narrow the search text; age and sex are sent
+        as request parameters and matched against each trial&apos;s age window
+        and sex eligibility.
       </p>
 
       {active.length > 0 && (

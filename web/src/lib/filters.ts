@@ -1,12 +1,14 @@
 /**
  * Search filter model and query composition.
  *
- * The search endpoint (`GET /api/v1/search`) accepts only `q` and `k`, so a
- * filter is sent as a field-filter clause inside `q`. The clauses supported by
- * the engine query language (crates/engine/src/query.rs) are `condition:`,
- * `intervention:`, `phase:`, `status:`, `country:` and `title:`; the server
- * turns `status:`, `phase:` and `country:` into metadata post-filters
- * (crates/server/src/search.rs, `filter_matches`).
+ * The search endpoint (`GET /api/v1/search`) takes `q`, `k`, `age_years` and
+ * `sex`. Status, phase and country travel as field-filter clauses inside `q`
+ * (the clauses supported by the engine query language,
+ * crates/engine/src/query.rs: `condition:`, `intervention:`, `phase:`,
+ * `status:`, `country:` and `title:`; the server turns `status:`, `phase:` and
+ * `country:` into metadata post-filters, crates/server/src/search.rs
+ * `filter_matches`). Age and sex travel as the separate `age_years` and `sex`
+ * request parameters, which the server applies through its attribute filter.
  */
 
 /** Values of the filters the search UI offers. Empty string means "any". */
@@ -14,6 +16,10 @@ export interface FilterValues {
   status: string
   phase: string
   country: string
+  /** Whole years, as typed; empty means any age. */
+  age: string
+  /** `female`, `male`, `other`; empty means any sex. */
+  sex: string
 }
 
 /** No filter selected. */
@@ -21,6 +27,8 @@ export const EMPTY_FILTERS: FilterValues = {
   status: '',
   phase: '',
   country: '',
+  age: '',
+  sex: '',
 }
 
 /** One selectable filter value with its display label. */
@@ -225,9 +233,24 @@ export const COUNTRY_NAMES: string[] = [
   'Zimbabwe',
 ]
 
-/** The filter selects the search endpoint can honor, in query order. */
+/** Keys of the filters sent as `q` clauses. */
+export type QueryFilterKey = 'status' | 'phase' | 'country'
+
+/** Age bounds the UI accepts, in whole years. */
+export const MIN_AGE_YEARS = 0
+/** Upper age bound the UI accepts, in whole years. */
+export const MAX_AGE_YEARS = 120
+
+/** Sex values the search endpoint accepts (`sex` parameter). */
+export const SEX_OPTIONS: FilterOption[] = [
+  { value: 'female', label: 'Female' },
+  { value: 'male', label: 'Male' },
+  { value: 'other', label: 'Other' },
+]
+
+/** The filter selects the search endpoint can honor as `q` clauses, in query order. */
 export const FILTER_FIELDS: Array<{
-  key: keyof FilterValues
+  key: QueryFilterKey
   id: string
   label: string
   options: FilterOption[]
@@ -271,12 +294,56 @@ export interface ActiveFilter {
   optionLabel: string
 }
 
+/** Request parameters carrying the filters that are not `q` clauses. */
+export interface SearchParamValues {
+  /** Age in whole years (`age_years`). */
+  ageYears?: number
+  /** `female`, `male` or `other` (`sex`). */
+  sex?: string
+}
+
+/**
+ * Composes the `age_years` and `sex` request parameters: age when it is a
+ * whole number in the accepted range, sex when one is selected. Out-of-range
+ * age input is left out of the request.
+ */
+export function searchParams(filters: FilterValues): SearchParamValues {
+  const params: SearchParamValues = {}
+  const age = Number(filters.age)
+  if (
+    filters.age.trim() !== '' &&
+    Number.isInteger(age) &&
+    age >= MIN_AGE_YEARS &&
+    age <= MAX_AGE_YEARS
+  ) {
+    params.ageYears = age
+  }
+  if (filters.sex !== '') params.sex = filters.sex
+  return params
+}
+
 /** The selected filters with human-readable labels, in query order. */
 export function activeFilters(filters: FilterValues): ActiveFilter[] {
-  return FILTER_FIELDS.flatMap(({ key, label, options }) => {
+  const clauses: ActiveFilter[] = FILTER_FIELDS.flatMap(({ key, label, options }) => {
     const value = filters[key]
     if (value === '') return []
     const option = options.find((candidate) => candidate.value === value)
     return [{ key, label, value, optionLabel: option?.label ?? value }]
   })
+  const age = filters.age.trim()
+  const ageFilters: ActiveFilter[] =
+    age === '' ? [] : [{ key: 'age', label: 'Age', value: age, optionLabel: `${age} years` }]
+  const sex = filters.sex
+  const sexFilters: ActiveFilter[] =
+    sex === ''
+      ? []
+      : [
+          {
+            key: 'sex',
+            label: 'Sex',
+            value: sex,
+            optionLabel: SEX_OPTIONS.find((candidate) => candidate.value === sex)?.label ?? sex,
+          },
+        ]
+  return [...clauses, ...ageFilters, ...sexFilters]
 }

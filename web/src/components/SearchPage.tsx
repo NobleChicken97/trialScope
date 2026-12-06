@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 import { isAbortError, searchTrials } from '../api'
 import type { SearchResponse } from '../api'
 import type { FilterValues } from '../lib/filters'
-import { EMPTY_FILTERS, composeQuery } from '../lib/filters'
+import { EMPTY_FILTERS, composeQuery, searchParams } from '../lib/filters'
 import { Filters } from './Filters'
 import { ResultCard } from './ResultCard'
 import { SearchBar } from './SearchBar'
@@ -46,7 +46,12 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
       setLoading(true)
       setError(null)
       try {
-        const next = await searchTrials(effective, PAGE_SIZE, controller.signal)
+        const next = await searchTrials(
+          effective,
+          PAGE_SIZE,
+          searchParams(nextFilters),
+          controller.signal,
+        )
         setResponse(next)
       } catch (caught) {
         if (!isAbortError(caught)) {

@@ -19,7 +19,7 @@ function FilterHarness({ initial = EMPTY_FILTERS }: { initial?: FilterValues }) 
 }
 
 describe('Filters keyboard support', () => {
-  it('tabulates through the enabled selects in order and skips disabled ones', async () => {
+  it('tabulates through every enabled control in order', async () => {
     const user = userEvent.setup()
     render(<FilterHarness />)
 
@@ -29,30 +29,38 @@ describe('Filters keyboard support', () => {
     expect(screen.getByLabelText('Phase')).toHaveFocus()
     await user.tab()
     expect(screen.getByLabelText('Country')).toHaveFocus()
-
-    // Age and sex are disabled match-only placeholders: a keyboard user
-    // cannot land on them.
     await user.tab()
-    expect(screen.getByLabelText('Age')).not.toHaveFocus()
-    expect(screen.getByLabelText('Sex')).not.toHaveFocus()
+    expect(screen.getByLabelText('Age (years)')).toHaveFocus()
+    await user.tab()
+    expect(screen.getByLabelText('Sex')).toHaveFocus()
   })
 
-  it('activates Clear filters from the keyboard and resets every select', async () => {
+  it('activates Clear filters from the keyboard and resets every control', async () => {
     const user = userEvent.setup()
-    render(<FilterHarness initial={{ ...EMPTY_FILTERS, status: 'RECRUITING' }} />)
+    render(
+      <FilterHarness
+        initial={{ ...EMPTY_FILTERS, status: 'RECRUITING', age: '40', sex: 'female' }}
+      />,
+    )
 
     expect(screen.getByText('Status: Recruiting')).toBeInTheDocument()
+    expect(screen.getByText('Age: 40 years')).toBeInTheDocument()
+    expect(screen.getByText('Sex: Female')).toBeInTheDocument()
 
-    // Tab order: status, phase, country, then the clear button.
-    for (let stop = 0; stop < 4; stop += 1) await user.tab()
+    // Tab order: status, phase, country, age, sex, then the clear button.
+    for (let stop = 0; stop < 6; stop += 1) await user.tab()
     const clear = screen.getByRole('button', { name: 'Clear filters' })
     expect(clear).toHaveFocus()
 
     await user.keyboard('{Enter}')
 
     expect(screen.queryByText('Status: Recruiting')).not.toBeInTheDocument()
+    expect(screen.queryByText('Age: 40 years')).not.toBeInTheDocument()
+    expect(screen.queryByText('Sex: Female')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Clear filters' })).not.toBeInTheDocument()
     expect(screen.getByLabelText('Status')).toHaveValue('')
+    expect(screen.getByLabelText('Age (years)')).toHaveValue(null)
+    expect(screen.getByLabelText('Sex')).toHaveValue('')
   })
 
   it('reflects a selection in the composed query and the active filter list', async () => {
@@ -69,5 +77,21 @@ describe('Filters keyboard support', () => {
 
     expect(screen.getByText('Status: Recruiting')).toBeInTheDocument()
     expect(screen.getByText(/status:RECRUITING/)).toBeInTheDocument()
+  })
+
+  it('keeps age and sex out of the q text while listing them as active', async () => {
+    const user = userEvent.setup()
+    render(<FilterHarness />)
+
+    const age = screen.getByLabelText('Age (years)')
+    await user.clear(age)
+    await user.type(age, '40')
+    await user.selectOptions(screen.getByLabelText('Sex'), 'female')
+
+    expect(screen.getByText('Age: 40 years')).toBeInTheDocument()
+    expect(screen.getByText('Sex: Female')).toBeInTheDocument()
+    // The q debug panel shows only the free-text query: age and sex are
+    // request parameters, not query clauses.
+    expect(screen.getByText('diabetes')).toBeInTheDocument()
   })
 })

@@ -29,7 +29,7 @@ use crate::logging::{LogEvent, Logger, RequestContext};
 use crate::matching;
 use crate::profile;
 use crate::rate_limit::{self, RateDecision, RateLimiter};
-use crate::search::{self, SearchResult};
+use crate::search::{self, AttributeFilter, FilterMode, SearchResult, SexFilter};
 use crate::state::CacheKey;
 use crate::swap::ServerState;
 
@@ -55,6 +55,53 @@ pub struct SearchParams {
     pub q: Option<String>,
     /// Number of results, default [`DEFAULT_K`], capped at [`MAX_K`].
     pub k: Option<usize>,
+    /// Age of the searcher in whole years; a trial matches when its age
+    /// window contains it.
+    pub age_years: Option<u8>,
+    /// Sex of the searcher; a trial matches when it is open to that sex.
+    pub sex: Option<SexParam>,
+}
+
+/// Sex values accepted by the search endpoint.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SexParam {
+    /// Female searcher.
+    Female,
+    /// Male searcher.
+    Male,
+    /// Neither female nor male.
+    Other,
+    /// No restriction.
+    All,
+}
+
+impl From<SexParam> for SexFilter {
+    fn from(raw: SexParam) -> Self {
+        match raw {
+            SexParam::Female => Self::Female,
+            SexParam::Male => Self::Male,
+            SexParam::Other => Self::Other,
+            SexParam::All => Self::All,
+        }
+    }
+}
+
+impl SearchParams {
+    /// Builds the attribute filter from the search parameters.
+    ///
+    /// `None` when no attribute filter is requested. Years are converted to
+    /// days with 365 days per year, the same convention as the match request
+    /// (`crate::matching::MatchRequest`).
+    #[must_use]
+    pub fn attribute_filter(&self) -> Option<(AttributeFilter, FilterMode)> {
+        let filter = AttributeFilter {
+            age_days: self.age_years.map(|years| u32::from(years) * 365),
+            sex: self.sex.map(SexFilter::from),
+            ..AttributeFilter::default()
+        };
+        (filter != AttributeFilter::default()).then_some((filter, FilterMode::Pre))
+    }
 }
 
 /// Ranked results shared with the query cache: cloning the handle is cheap
@@ -225,6 +272,7 @@ async fn search_handler(
 ) -> Response {
     let state = shared.active();
     state.metrics.search_query();
+    let attribute_filter = params.attribute_filter();
     let Some(query) = params.q else {
         return bad_request("q is required");
     };
@@ -236,7 +284,8 @@ async fn search_handler(
     }
 
     let k = params.k.unwrap_or(DEFAULT_K).min(MAX_K);
-    let key = CacheKey::new(&state.index_version, &query, k);
+    let key = CacheKey::new(&state.index_version, &query, k)
+        .with_attribute_filter(attribute_filter.map(|(filter, _)| filter));
     let started = Instant::now();
 
     let results = if let Some(cached) = state.cache_get(&key) {
@@ -244,7 +293,7 @@ async fn search_handler(
         cached
     } else {
         state.metrics.cache_miss();
-        match search::search(&state, &query, k) {
+        match search::search_with_filter(&state, &query, k, attribute_filter) {
             Ok(results) => {
                 let results = Arc::new(results);
                 state.cache_put(key, Arc::clone(&results));
@@ -628,7 +677,7 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::{ServerConfig, router, router_with_config};
-    use crate::fixtures::{TEST_ADMIN_TOKEN, swap_fixture, test_state};
+    use crate::fixtures::{TEST_ADMIN_TOKEN, state_from_docs, swap_fixture, test_state};
     use crate::logging::LogBuffer;
     use crate::matching::{self, MatchRequest};
     use crate::rate_limit::RateLimiter;
@@ -821,6 +870,63 @@ mod tests {
 
         let long = "a".repeat(super::MAX_QUERY_CHARS + 1);
         let (status, _) = get(&app, &format!("/api/v1/search?q={long}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn search_filters_by_age_and_sex() {
+        let docs = vec![
+            serde_json::json!({"nct_id": "NCT00000001", "brief_title": "breast cancer young female",
+                "status": "RECRUITING", "sex": "FEMALE", "min_age": 18 * 365, "max_age": 45 * 365}),
+            serde_json::json!({"nct_id": "NCT00000002", "brief_title": "breast cancer older open",
+                "status": "RECRUITING", "sex": "ALL", "min_age": 18 * 365}),
+            serde_json::json!({"nct_id": "NCT00000003", "brief_title": "breast cancer male",
+                "status": "RECRUITING", "sex": "MALE", "min_age": 18 * 365}),
+        ];
+        let (_dir, state) = state_from_docs(&docs);
+        let app = router(server(Arc::clone(&state)));
+
+        // Age inside every window, then past the closed one.
+        let (status, body) = get(&app, "/api/v1/search?q=breast&age_years=30").await;
+        assert_eq!(status, StatusCode::OK);
+        for nct in ["NCT00000001", "NCT00000002", "NCT00000003"] {
+            assert!(body.contains(nct), "{body}");
+        }
+        let (status, body) = get(&app, "/api/v1/search?q=breast&age_years=50").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!body.contains("NCT00000001"), "{body}");
+        assert!(body.contains("NCT00000002"), "open max age, {body}");
+        assert!(body.contains("NCT00000003"), "{body}");
+
+        // Sex: female and male trials, open trials, and non-binary searchers.
+        let (_, body) = get(&app, "/api/v1/search?q=breast&sex=female").await;
+        assert!(
+            body.contains("NCT00000001") && body.contains("NCT00000002"),
+            "{body}"
+        );
+        assert!(!body.contains("NCT00000003"), "{body}");
+        let (_, body) = get(&app, "/api/v1/search?q=breast&sex=other").await;
+        assert!(
+            !body.contains("NCT00000001") && !body.contains("NCT00000003"),
+            "{body}"
+        );
+        assert!(body.contains("NCT00000002"), "{body}");
+
+        // Filters are part of the cache key: same q and k, different filter.
+        let (_, _) = get(&app, "/api/v1/search?q=breast&age_years=30").await;
+        assert_eq!(state.cache_len(), 4, "four distinct filter keys, one hit");
+    }
+
+    #[tokio::test]
+    async fn search_rejects_invalid_age_and_sex() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+
+        let (status, _) = get(&app, "/api/v1/search?q=breast&sex=banana").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = get(&app, "/api/v1/search?q=breast&age_years=300").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = get(&app, "/api/v1/search?q=breast&age_years=abc").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 

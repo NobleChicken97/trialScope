@@ -30,7 +30,7 @@ use crate::records::{
     Mode as RecordMode, RecordError, RecordStore, RecordStoreBuilder, STORE_FILE,
 };
 use crate::rules::{self, RulesError};
-use crate::search::{SearchResult, TermExplanation};
+use crate::search::{AttributeFilter, SearchResult, TermExplanation};
 
 /// Default index directory, relative to the working directory.
 pub const DEFAULT_INDEX_DIR: &str = "data/indexes/v2";
@@ -69,8 +69,11 @@ pub struct TrialMeta {
     pub conditions: Vec<String>,
 }
 
-/// Key of the query cache: the index version plus the normalized query and
-/// requested result count.
+/// Key of the query cache: the index version plus the normalized query,
+/// requested result count and attribute filter.
+///
+/// The filter is part of the key because two requests with the same `q` and
+/// `k` but different age/sex filters return different result sets.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CacheKey {
     /// Index version the cached results were computed against.
@@ -79,6 +82,8 @@ pub struct CacheKey {
     pub query: String,
     /// Requested number of results.
     pub k: usize,
+    /// Attribute filter applied to the results, if any.
+    pub attribute_filter: Option<AttributeFilter>,
 }
 
 impl CacheKey {
@@ -89,7 +94,15 @@ impl CacheKey {
             index_version: index_version.to_owned(),
             query: normalize_query(query),
             k,
+            attribute_filter: None,
         }
+    }
+
+    /// Adds the attribute filter to the key.
+    #[must_use]
+    pub fn with_attribute_filter(mut self, attribute_filter: Option<AttributeFilter>) -> Self {
+        self.attribute_filter = attribute_filter;
+        self
     }
 }
 
@@ -688,6 +701,7 @@ mod tests {
             index_version: "test".to_owned(),
             query: query.to_owned(),
             k: 10,
+            attribute_filter: None,
         }
     }
 

@@ -84,15 +84,19 @@ describe('SearchPage', () => {
     await user.selectOptions(screen.getByLabelText('Status'), 'RECRUITING')
     await user.selectOptions(screen.getByLabelText('Phase'), 'PHASE3')
     await user.selectOptions(screen.getByLabelText('Country'), 'United States')
+    await user.type(screen.getByLabelText('Age (years)'), '40')
+    await user.selectOptions(screen.getByLabelText('Sex'), 'female')
 
     const searchCalls = fetchMock.mock.calls
       .map(([input]) => String(input))
       .filter((url) => url.includes('/api/v1/search'))
-    expect(searchCalls.length).toBeGreaterThanOrEqual(4)
+    expect(searchCalls.length).toBeGreaterThanOrEqual(6)
     const last = new URL(searchCalls[searchCalls.length - 1])
     expect(last.searchParams.get('q')).toBe(
       'diabetes status:RECRUITING phase:PHASE3 country:"United States"',
     )
+    expect(last.searchParams.get('age_years')).toBe('40')
+    expect(last.searchParams.get('sex')).toBe('female')
   })
 
   it('waits for a text query before searching with filters alone', async () => {
@@ -127,6 +131,8 @@ describe('SearchPage', () => {
     await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
     await user.click(screen.getByRole('button', { name: 'Search' }))
     await user.selectOptions(screen.getByLabelText('Status'), 'RECRUITING')
+    await user.type(screen.getByLabelText('Age (years)'), '40')
+    await user.selectOptions(screen.getByLabelText('Sex'), 'female')
     expect(screen.getByText('Status: Recruiting')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Clear filters' }))
@@ -136,11 +142,15 @@ describe('SearchPage', () => {
       .filter((url) => url.includes('/api/v1/search'))
     const last = new URL(searchCalls[searchCalls.length - 1])
     expect(last.searchParams.get('q')).toBe('diabetes')
+    expect(last.searchParams.get('age_years')).toBeNull()
+    expect(last.searchParams.get('sex')).toBeNull()
     expect(screen.getByLabelText('Status')).toHaveValue('')
+    expect(screen.getByLabelText('Age (years)')).toHaveValue(null)
+    expect(screen.getByLabelText('Sex')).toHaveValue('')
     expect(screen.queryByText(/Active filters:/)).not.toBeInTheDocument()
   })
 
-  it('keeps age and sex disabled with an honest explanation', async () => {
+  it('enables the age and sex controls', async () => {
     mockApi()
     render(
       <main>
@@ -149,11 +159,11 @@ describe('SearchPage', () => {
     )
     await screen.findByText('1,000')
 
-    const age = screen.getByLabelText('Age')
+    const age = screen.getByLabelText('Age (years)')
     const sex = screen.getByLabelText('Sex')
-    expect(age).toBeDisabled()
-    expect(sex).toBeDisabled()
-    expect(age).toHaveAttribute('title', expect.stringMatching(/match mode only/i))
-    expect(sex).toHaveAttribute('title', expect.stringMatching(/match mode only/i))
+    expect(age).toBeEnabled()
+    expect(sex).toBeEnabled()
+    expect(age).not.toHaveAttribute('title')
+    expect(sex).not.toHaveAttribute('title')
   })
 })
