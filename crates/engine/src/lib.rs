@@ -20,6 +20,17 @@
 //! field-weighted BM25F scorer ([`bm25f`]) and the dynamic pruning retrievers
 //! ([`pruning`]), all re-exported at the crate root.
 
+// Test code uses concise assertion styles that the pedantic lint set flags;
+// production code keeps the strict set.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::assert_is_empty,
+        clippy::format_push_string,
+        clippy::manual_assert_eq
+    )
+)]
+
 pub mod analysis;
 pub mod bm25;
 pub mod bm25f;
