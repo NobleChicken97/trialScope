@@ -16,6 +16,11 @@ import zstandard as zstd
 
 from eligibility_parser.classify import KINDS, OTHER, classify
 from eligibility_parser.cli import MANIFEST_FILE, RULES_FILE, parse_store
+from eligibility_parser.concepts import (
+    ONTOLOGY_DIR_ENV,
+    condition_mentions,
+    normalise_phrase,
+)
 from eligibility_parser.parser import (
     CONFIDENCE_FULL,
     CONFIDENCE_PARTIAL,
@@ -31,7 +36,12 @@ from eligibility_parser.segment import (
     _find_headers,
     segment,
 )
-from eligibility_parser.slots import extract_slots
+from eligibility_parser.slots import (
+    extract_slots,
+    find_conditions,
+    find_drugs,
+    is_negation_heading,
+)
 
 
 @dataclass(frozen=True)
@@ -562,3 +572,249 @@ def test_cli_limit(tmp_path) -> None:
     manifest = parse_store(input_dir, tmp_path / "out", limit=2)
     assert manifest["counts"]["records"] == 2
     assert manifest["counts"]["criteria"] == 2
+
+
+# --- v2: negation inheritance, ontology concepts, lab lists, extra rules -------------------
+
+
+def test_heading_negation_inherits_into_list_items() -> None:
+    text = (
+        "Exclusion Criteria:\n"
+        "No concurrent uncontrolled illness, including, but not limited to, any of the following:\n"
+        "* Ongoing or active infection\n"
+        "* Cardiac arrhythmia\n"
+    )
+    rules = parse_trial({"nct_id": "NCT1", "eligibility_text": text})
+    assert [criterion["slots"]["negated"] for criterion in rules["criteria"]] == [True, True, True]
+
+
+def test_heading_negation_stops_at_sentence_like_item() -> None:
+    text = (
+        "Exclusion Criteria:\n"
+        "No history of:\n"
+        "* hepatitis\n"
+        "* Fertile patients must use effective contraception\n"
+        "* tuberculosis\n"
+    )
+    rules = parse_trial({"nct_id": "NCT2", "eligibility_text": text})
+    assert [criterion["slots"]["negated"] for criterion in rules["criteria"]] == [
+        False,
+        True,
+        False,
+        False,
+    ]
+
+
+def test_heading_negation_stops_at_period() -> None:
+    text = "No history of:\n* hepatitis.\n* tuberculosis\n"
+    rules = parse_trial({"nct_id": "NCT3", "eligibility_text": text})
+    negated = [criterion["slots"]["negated"] for criterion in rules["criteria"]]
+    assert negated == [False, True, False]
+
+
+def test_heading_negation_resets_at_new_heading() -> None:
+    text = "No history of:\n* hepatitis\nFollow-up requirements:\n* clinic visit\n"
+    rules = parse_trial({"nct_id": "NCT4", "eligibility_text": text})
+    assert [criterion["slots"]["negated"] for criterion in rules["criteria"]] == [
+        False,
+        False,
+        False,
+    ]
+
+
+def test_is_negation_heading_detects_negated_list_heading() -> None:
+    assert is_negation_heading("No history of:")
+    assert is_negation_heading("No concurrent uncontrolled illness, including:") is True
+    assert is_negation_heading("Exclusion Criteria:") is False
+    assert is_negation_heading("No more than 5 mg:") is False
+    assert is_negation_heading("History of hepatitis") is False
+
+
+def test_extract_slots_inherited_negation_marks_negated() -> None:
+    assert extract_slots("hepatitis", inherited_negation=True)["negated"] is True
+    assert extract_slots("hepatitis")["negated"] is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    ("No feeding tubes", "No requirement for IV alimentation"),
+)
+def test_negation_anchors_procedures(text: str) -> None:
+    assert extract_slots(text)["negated"] is True
+
+
+@pytest.mark.parametrize("text", ("non pregnant", "non smoking", "non breast feeding"))
+def test_negation_non_prefix(text: str) -> None:
+    assert extract_slots(text)["negated"] is True
+
+
+def test_non_prefix_does_not_negate_a_hyphenated_condition() -> None:
+    assert extract_slots("non-Hodgkin's lymphoma")["negated"] is False
+
+
+def test_negation_uses_ontology_anchors() -> None:
+    assert extract_slots("No malabsorption syndrome")["negated"] is True
+    assert extract_slots("No history of allergic reactions to lapatinib")["negated"] is True
+
+
+def test_negation_trigger_without_an_anchor_stays_false() -> None:
+    assert extract_slots("Not specified")["negated"] is False
+
+
+def test_condition_prefers_the_specific_concept() -> None:
+    assert find_conditions("pancreatic cancer") == ["pancreatic cancer"]
+    assert find_conditions("congestive heart failure") == ["congestive heart failure"]
+
+
+def test_condition_keeps_the_lexicon_over_a_generic_extension() -> None:
+    assert find_conditions("Known HIV infection") == ["HIV"]
+    assert find_conditions("History of seizure disorder") == ["seizure"]
+
+
+def test_generic_mesh_words_are_not_conditions() -> None:
+    assert find_conditions("The patient may move to Boston") == []
+    assert find_conditions("See Disease Characteristics") == []
+
+
+def test_drug_ontology_finds_rxnorm_names() -> None:
+    assert "lapatinib" in find_drugs("Treatment with lapatinib")
+    assert "immunosuppressants" in find_drugs("No concurrent glucocorticoids or immunosuppressants")
+
+
+def test_drug_ontology_noise_is_filtered() -> None:
+    assert find_drugs("radiation therapy") == []
+    assert "pci" not in find_drugs("Eligible for coronary intervention such as PCI or CABG")
+
+
+def test_normalise_phrase() -> None:
+    assert normalise_phrase("Non-Hodgkin's Lymphoma") == "non hodgkin s lymphoma"
+    assert normalise_phrase("  CRP,  mg/dL ") == "crp mg dl"
+
+
+def test_ontology_dir_override_falls_back_to_lexicon(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv(ONTOLOGY_DIR_ENV, str(tmp_path))
+    assert condition_mentions("pancreatic cancer") == []
+
+
+KIND_RULES: tuple[tuple[str, str], ...] = (
+    # Consent and logistics
+    ("Understand conversational English", "consent"),
+    ("Have the ability to use a telephone without assistance", "consent"),
+    ("covered by health insurance", "consent"),
+    ("Resident in the UK", "consent"),
+    ("unable to read English", "consent"),
+    # Procedure: devices, surgery, imaging, interventions
+    ("No feeding tubes", "procedure"),
+    ("Patient implanted (primo implantation or replacement) with an ICD", "procedure"),
+    ("requiring spinal anesthesia", "procedure"),
+    ("Eligible for coronary intervention such as PCI or CABG", "procedure"),
+    ("Arterial embolization", "procedure"),
+    ("Ever receiving blood transfusion in the past 12 months", "procedure"),
+    ("undergoing first IVF cycle with transfer", "procedure"),
+    # Lab values
+    ("SGOT or SGPT \u2264 2.5 times upper limit of normal (ULN)", "lab_value"),
+    ("Cardiac ejection fraction normal by echocardiogram or MUGA", "lab_value"),
+    ("Genotype 1 HCV RNA greater than or equal to 100,000 IU/mL.", "lab_value"),
+    ("INR greater than 1.5", "lab_value"),
+    ("ALT and/or AST > 1.5\u00d7 upper limit of normal", "lab_value"),
+    # Medication classes
+    ("no concurrent CYP3A4 inhibitors", "medication"),
+    ("herbal or dietary supplements", "medication"),
+    ("Concurrent bisphosphonates or epoetin alfa allowed", "medication"),
+    ("Patients currently on other protease inhibitors", "medication"),
+    # Prior treatment
+    ("must have had brain irradiation (whole brain or gamma knife)", "prior_treatment"),
+    ("Three or more prior lines of systemic therapy for GBM.", "prior_treatment"),
+    ("Previously received organ or stem cell transplantation", "prior_treatment"),
+    ("Vaccination within 14 days prior to screening", "prior_treatment"),
+    # Age
+    ("\\<= 3 days old", "age"),
+    ("Adults \\>/= 18 years", "age"),
+    ("Patients aged over 20", "age"),
+    ("18 years and above", "age"),
+    ("Adult", "age"),
+    ("Age <18 years or >80 years", "age"),
+    # Sex, stage, other
+    ("female", "sex"),
+    ("Male and female", "sex"),
+    ("Stage IIIB non-small cell lung cancer", "stage"),
+    ("See Disease Characteristics", "other"),
+)
+
+
+@pytest.mark.parametrize(("text", "kind"), KIND_RULES, ids=[text for text, _ in KIND_RULES])
+def test_kind_rule(text: str, kind: str) -> None:
+    assert classify(text) == kind
+
+
+def test_lab_keeps_markdown_escaped_comparator() -> None:
+    assert extract_slots("Creatinine \\< 1.5 mg/dL")["lab"] == {
+        "name": "creatinine",
+        "comparator": "<",
+        "threshold": 1.5,
+        "unit": "mg/dL",
+    }
+
+
+def test_lab_multiple_analytes_in_the_name() -> None:
+    lab = extract_slots("SGOT or SGPT \u2264 2.5 times upper limit of normal (ULN)")["lab"]
+    assert lab == {"name": "sgot", "comparator": "<=", "threshold": 2.5, "unit": "x ULN"}
+
+
+def test_lab_multiplication_sign_unit() -> None:
+    lab = extract_slots("ALT and/or AST > 1.5\u00d7 upper limit of normal (ULN)")["lab"]
+    assert lab == {"name": "alt", "comparator": ">", "threshold": 1.5, "unit": "x ULN"}
+
+
+def test_lab_without_unit() -> None:
+    lab = extract_slots("INR greater than 1.5")["lab"]
+    assert lab == {"name": "inr", "comparator": ">", "threshold": 1.5, "unit": ""}
+
+
+MULTI_LAB = "Hemoglobin >= 9 g/dL and platelets >= 100,000/mm3"
+
+
+def test_multi_lab_extra_field_is_absent_by_default() -> None:
+    slots = extract_slots(MULTI_LAB)
+    assert "labs" not in slots
+    assert slots["lab"] == {
+        "name": "hemoglobin",
+        "comparator": ">=",
+        "threshold": 9.0,
+        "unit": "g/dL",
+    }
+
+
+def test_multi_lab_extra_field_with_flag() -> None:
+    slots = extract_slots(MULTI_LAB, extra_labs=True)
+    labs = slots["labs"]
+    assert isinstance(labs, list) and len(labs) == 2
+    assert labs[0] == slots["lab"]
+    assert labs[1]["name"] == "platelets"
+    assert labs[1]["threshold"] == 100000.0
+
+
+def test_parse_trial_emits_the_extra_lab_field() -> None:
+    rules = parse_trial(
+        {"nct_id": "NCT5", "eligibility_text": f"Inclusion Criteria:\n* {MULTI_LAB}\n"}
+    )
+    slots = rules["criteria"][0]["slots"]
+    assert slots["lab"]["name"] == "hemoglobin"
+    assert [item["name"] for item in slots["labs"]] == ["hemoglobin", "platelets"]
+
+
+@pytest.mark.parametrize(
+    ("text", "window"),
+    (
+        ("More than 28 days since prior investigational agents", "More than 28 days"),
+        ("At least 6 months before enrollment", "At least 6 months"),
+        ("in the past year", "past year"),
+        ("\\>2 months", ">2 months"),
+    ),
+)
+def test_time_window_variants_v2(text: str, window: str) -> None:
+    assert extract_slots(text)["time_window"] == window
+
+
+def test_time_window_is_not_an_age_bound() -> None:
+    assert extract_slots("Age >= 18 years")["time_window"] is None
