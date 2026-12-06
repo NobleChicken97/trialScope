@@ -3,8 +3,10 @@
 //!
 //! Arguments (all optional, environment variables in brackets):
 //! `--index DIR` (`BROWS_PRIV_INDEX_DIR`), `--store DIR`
-//! (`BROWS_PRIV_STORE_DIR`), `--rules DIR` (`BROWS_PRIV_RULES_DIR`) and
-//! `--addr HOST:PORT` (`BROWS_PRIV_ADDR`). Rate limits come from
+//! (`BROWS_PRIV_STORE_DIR`), `--rules DIR` (`BROWS_PRIV_RULES_DIR`),
+//! `--addr HOST:PORT` (`BROWS_PRIV_ADDR`) and `--expand on|off`
+//! (`BROWS_PRIV_EXPAND`, default off: concept expansion on the search
+//! endpoint). Rate limits come from
 //! `BROWS_PRIV_RATE_LIMIT_RPS` / `BROWS_PRIV_RATE_LIMIT_BURST` (see
 //! [`browspriv_server::rate_limit`]). BM25F field weights come from
 //! `ranking.json` in the index directory and `BROWS_PRIV_FIELD_WEIGHTS`
@@ -32,6 +34,8 @@ struct Config {
     rules_dir: PathBuf,
     /// Listen address.
     addr: SocketAddr,
+    /// Concept expansion on the search endpoint (`--expand on|off`).
+    expand: Option<bool>,
 }
 
 /// Loads the state and serves until interrupted.
@@ -49,6 +53,17 @@ async fn main() -> ExitCode {
 /// Parses the configuration, loads the state and serves the router.
 async fn run() -> Result<(), String> {
     let config = parse_config()?;
+    if let Some(expand) = config.expand {
+        browspriv_server::search::set_expand(expand);
+    }
+    println!(
+        "concept expansion: {}",
+        if browspriv_server::search::expand_enabled() {
+            "on"
+        } else {
+            "off"
+        }
+    );
     let state = AppState::load(&config.index_dir, &config.store_dir, &config.rules_dir)
         .map_err(|error| format!("cannot load server state: {error}"))?;
     println!(
@@ -91,6 +106,7 @@ fn parse_config() -> Result<Config, String> {
     let mut store_dir = None;
     let mut rules_dir = None;
     let mut addr = None;
+    let mut expand = None;
 
     let mut arguments = env::args().skip(1);
     while let Some(flag) = arguments.next() {
@@ -102,6 +118,15 @@ fn parse_config() -> Result<Config, String> {
             "--store" => store_dir = Some(PathBuf::from(value)),
             "--rules" => rules_dir = Some(PathBuf::from(value)),
             "--addr" => addr = Some(value),
+            "--expand" => {
+                expand = Some(match value.as_str() {
+                    "on" | "1" | "true" => true,
+                    "off" | "0" | "false" => false,
+                    other => {
+                        return Err(format!("invalid --expand value: {other} (expected on|off)"));
+                    }
+                });
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -127,5 +152,6 @@ fn parse_config() -> Result<Config, String> {
         store_dir,
         rules_dir,
         addr,
+        expand,
     })
 }

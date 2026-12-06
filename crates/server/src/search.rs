@@ -19,9 +19,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
-use browspriv_engine::InMemoryIndex;
 use browspriv_engine::query::{Clause, Field as QueryField};
+use browspriv_engine::{ConceptDictionary, EXACT_WEIGHT, InMemoryIndex};
 use browspriv_indexer::SegmentError;
 use browspriv_indexer::fields::{FIELD_COUNT, Field};
 use browspriv_indexer::for_each_token;
@@ -62,6 +66,30 @@ const SNIPPET_ORDER: [Field; 8] = [
     Field::Description,
 ];
 
+/// Default directory of the compressed concept dictionaries.
+pub const DEFAULT_ONTOLOGY_DIR: &str = "data/ontologies";
+
+/// Dictionary files loaded from [`DEFAULT_ONTOLOGY_DIR`], in order.
+const ONTOLOGY_FILES: [&str; 2] = ["mesh_terms.tsv.zst", "rxnorm_terms.tsv.zst"];
+
+/// [`EXPAND`] value: read the environment on first use.
+const EXPAND_UNSET: u8 = 0;
+
+/// [`EXPAND`] value: expansion disabled.
+const EXPAND_OFF: u8 = 1;
+
+/// [`EXPAND`] value: expansion enabled.
+const EXPAND_ON: u8 = 2;
+
+/// Process-wide concept-expansion switch.
+///
+/// The binary sets it from `--expand on|off`; when unset, [`expand_enabled`]
+/// reads `BROWS_PRIV_EXPAND` once (`1`/`on`/`true`, default off).
+static EXPAND: AtomicU8 = AtomicU8::new(EXPAND_UNSET);
+
+/// Concept dictionary shared by every request, loaded on first use.
+static DICTIONARY: OnceLock<Option<ConceptDictionary>> = OnceLock::new();
+
 /// One term's contribution to one document's score in one field.
 ///
 /// A free-text term produces one entry per field it occurs in (fields with
@@ -84,6 +112,9 @@ pub struct TermExplanation {
     pub tf: u32,
     /// Weighted BM25F contribution of the term in this field.
     pub contribution: f32,
+    /// Query weight of the term: `1.0` for query terms, `0.5` for concept
+    /// expansions.
+    pub weight: f32,
 }
 
 /// The ranking explanation of one result.
@@ -144,6 +175,7 @@ impl From<SegmentError> for SearchError {
 }
 
 /// One expanded query term and how it constrains the result set.
+#[derive(Debug)]
 struct TermSpec {
     /// Index-normalized term.
     term: String,
@@ -153,6 +185,9 @@ struct TermSpec {
     required: bool,
     /// Whether documents containing the term are excluded.
     negated: bool,
+    /// Query weight of the term: `1.0` for query terms, `0.5` for concept
+    /// expansions.
+    weight: f32,
 }
 
 /// One quoted phrase clause with two or more terms.
@@ -275,7 +310,15 @@ pub fn search(state: &AppState, query: &str, k: usize) -> Result<Vec<SearchResul
         candidates,
         mut explanations,
         matched_fields,
-    } = rank_candidates(state, &parsed, k, None, POST_FILTER_POOL, &state.ranking)?;
+    } = rank_candidates(
+        state,
+        &parsed,
+        k,
+        None,
+        POST_FILTER_POOL,
+        &state.ranking,
+        expand_dictionary(),
+    )?;
 
     let snippet_terms = snippet_terms(&parsed);
     let mut results = Vec::with_capacity(candidates.len());
@@ -355,10 +398,22 @@ pub fn rank_with_ranking(
     ranking: &RankingConfig,
 ) -> Result<Vec<(u32, f32)>, SearchError> {
     let parsed = browspriv_engine::parse_query(query);
-    Ok(rank_candidates(state, &parsed, k, attribute_filter, post_pool, ranking)?.candidates)
+    Ok(rank_candidates(
+        state,
+        &parsed,
+        k,
+        attribute_filter,
+        post_pool,
+        ranking,
+        None,
+    )?
+    .candidates)
 }
 
 /// Expands `parsed` and ranks its clauses, optionally filtering attributes.
+///
+/// `expansion` adds the concept-expanded terms of the query at their lower
+/// weight; they are optional (never required) so they only widen recall.
 fn rank_candidates(
     state: &AppState,
     parsed: &browspriv_engine::Query,
@@ -366,6 +421,7 @@ fn rank_candidates(
     attribute_filter: Option<(AttributeFilter, FilterMode)>,
     post_pool: usize,
     ranking: &RankingConfig,
+    expansion: Option<&ConceptDictionary>,
 ) -> Result<Ranked, SearchError> {
     if k == 0 {
         return Ok(Ranked {
@@ -422,6 +478,10 @@ fn rank_candidates(
                 }),
             },
         }
+    }
+
+    if let Some(dictionary) = expansion {
+        add_expansion_specs(dictionary, parsed, &mut specs);
     }
 
     let pre_filter = match attribute_filter {
@@ -576,7 +636,7 @@ fn score_specs(
                 } else {
                     1.0
                 };
-                let contribution = weight * idf * term_frequency * (K1 + 1.0)
+                let contribution = spec.weight * weight * idf * term_frequency * (K1 + 1.0)
                     / (term_frequency + K1 * length_norm);
 
                 *scored.scores.entry(doc_id).or_insert(0.0) += contribution;
@@ -590,6 +650,7 @@ fn score_specs(
                         idf,
                         tf: frequency,
                         contribution,
+                        weight: spec.weight,
                     });
             }
         }
@@ -641,6 +702,7 @@ fn score_phrases(
                     idf: idf_sum,
                     tf: hit.count,
                     contribution,
+                    weight: 1.0,
                 });
             scored
                 .matched_fields
@@ -697,8 +759,135 @@ fn expand_term(
             fields,
             required,
             negated,
+            weight: 1.0,
         });
     });
+}
+
+/// Sets the process-wide expansion switch.
+///
+/// The binary calls this once after parsing `--expand on|off`; tests and
+/// library users can call it too. It overrides `BROWS_PRIV_EXPAND`.
+pub fn set_expand(enabled: bool) {
+    EXPAND.store(
+        if enabled { EXPAND_ON } else { EXPAND_OFF },
+        Ordering::Relaxed,
+    );
+}
+
+/// Whether concept expansion is enabled.
+///
+/// An explicit [`set_expand`] wins; otherwise `BROWS_PRIV_EXPAND`
+/// (`1`/`on`/`true`, case-insensitive) decides, and the default is off.
+#[must_use]
+pub fn expand_enabled() -> bool {
+    match EXPAND.load(Ordering::Relaxed) {
+        EXPAND_ON => true,
+        EXPAND_OFF => false,
+        _ => {
+            let enabled = std::env::var("BROWS_PRIV_EXPAND").is_ok_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "1" | "on" | "true" | "yes"
+                )
+            });
+            EXPAND.store(
+                if enabled { EXPAND_ON } else { EXPAND_OFF },
+                Ordering::Relaxed,
+            );
+            enabled
+        }
+    }
+}
+
+/// The expansion dictionary, when expansion is enabled.
+///
+/// Loaded once per process; a missing or unreadable artifact disables
+/// expansion instead of failing the request.
+fn expand_dictionary() -> Option<&'static ConceptDictionary> {
+    if !expand_enabled() {
+        return None;
+    }
+    DICTIONARY.get_or_init(load_concept_dictionary).as_ref()
+}
+
+/// Loads the zstd-compressed dictionaries from `BROWS_PRIV_ONTOLOGY_DIR`
+/// (default [`DEFAULT_ONTOLOGY_DIR`]).
+fn load_concept_dictionary() -> Option<ConceptDictionary> {
+    let directory = std::env::var_os("BROWS_PRIV_ONTOLOGY_DIR")
+        .map_or_else(|| PathBuf::from(DEFAULT_ONTOLOGY_DIR), PathBuf::from);
+    let mut texts: Vec<String> = Vec::new();
+    for name in ONTOLOGY_FILES {
+        let path = directory.join(name);
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(decoded) = zstd::decode_all(bytes.as_slice()) else {
+            eprintln!("concept expansion: cannot decompress {}", path.display());
+            continue;
+        };
+        match String::from_utf8(decoded) {
+            Ok(text) => texts.push(text),
+            Err(_) => eprintln!("concept expansion: {} is not UTF-8", path.display()),
+        }
+    }
+    if texts.is_empty() {
+        return None;
+    }
+    let borrowed: Vec<&str> = texts.iter().map(String::as_str).collect();
+    match ConceptDictionary::from_tsv(&borrowed) {
+        Ok(dictionary) => Some(dictionary),
+        Err(error) => {
+            eprintln!("concept expansion: {error}");
+            None
+        }
+    }
+}
+
+/// Appends `0.5`-weighted optional specs for the concepts matched in the
+/// query's positive free-text terms.
+///
+/// Terms already present in the query are skipped: the exact query term keeps
+/// its `1.0` weight.
+fn add_expansion_specs(
+    dictionary: &ConceptDictionary,
+    parsed: &browspriv_engine::Query,
+    specs: &mut Vec<TermSpec>,
+) {
+    let mut text = String::new();
+    for clause in &parsed.clauses {
+        if let Clause::Term {
+            term,
+            negated: false,
+        } = clause
+        {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(term);
+        }
+    }
+    if text.is_empty() {
+        return;
+    }
+    let tokens = browspriv_engine::tokenize(&text);
+    let mut present: BTreeSet<String> = specs.iter().map(|spec| spec.term.clone()).collect();
+    for expanded in dictionary.expand(&tokens) {
+        if expanded.weight >= EXACT_WEIGHT {
+            continue;
+        }
+        for_each_token(expanded.term, |term| {
+            if present.insert(term.to_owned()) {
+                specs.push(TermSpec {
+                    term: term.to_owned(),
+                    fields: &ALL_FIELDS,
+                    required: false,
+                    negated: false,
+                    weight: expanded.weight,
+                });
+            }
+        });
+    }
 }
 
 /// Converts a document id to an index into the in-memory vectors.
@@ -1300,6 +1489,7 @@ mod tests {
             None,
             POST_FILTER_POOL,
             &config,
+            None,
         )
         .expect("rank");
         let entries: Vec<&super::TermExplanation> =
@@ -1311,5 +1501,84 @@ mod tests {
                 .all(|entry| entry.field != Field::Summary.name()),
             "summary entries must be gone"
         );
+    }
+
+    #[test]
+    fn concept_expansion_retrieves_synonyms_at_half_weight() {
+        let docs =
+            vec![json!({"nct_id": "NCT00000001", "brief_title": "Myocardial infarction outcomes"})];
+        let (_dir, state) = state_from_docs(&docs);
+        let dictionary = browspriv_engine::ConceptDictionary::from_tsv(&[
+            "mesh\tMESH:D009203\tmyocardial infarction\theart attack\n",
+        ])
+        .expect("dictionary");
+        let query = browspriv_engine::parse_query("heart attack");
+
+        let plain = super::rank_candidates(
+            &state,
+            &query,
+            10,
+            None,
+            super::POST_FILTER_POOL,
+            &state.ranking,
+            None,
+        )
+        .expect("rank");
+        assert!(
+            plain.candidates.is_empty(),
+            "no document contains heart or attack"
+        );
+
+        let expanded = super::rank_candidates(
+            &state,
+            &query,
+            10,
+            None,
+            super::POST_FILTER_POOL,
+            &state.ranking,
+            Some(&dictionary),
+        )
+        .expect("rank");
+        assert_eq!(expanded.candidates.len(), 1);
+        let entries = expanded
+            .explanations
+            .get(&expanded.candidates[0].0)
+            .expect("explanation");
+        assert!(entries.iter().any(|entry| {
+            entry.term == "myocardial"
+                && entry.weight == browspriv_engine::EXPANDED_WEIGHT
+                && entry.contribution > 0.0
+        }));
+    }
+
+    #[test]
+    fn concept_expansion_does_not_duplicate_query_terms() {
+        let dictionary = browspriv_engine::ConceptDictionary::from_tsv(&[
+            "mesh\tMESH:D009203\tmyocardial infarction\tmyocardial infarction\n\
+             mesh\tMESH:D009203\tmyocardial infarction\theart attack\n",
+        ])
+        .expect("dictionary");
+        let parsed = browspriv_engine::parse_query("myocardial infarction");
+        let mut specs = Vec::new();
+        super::expand_term(
+            "myocardial infarction",
+            &super::ALL_FIELDS,
+            false,
+            false,
+            &mut specs,
+        );
+        super::add_expansion_specs(&dictionary, &parsed, &mut specs);
+        assert_eq!(
+            specs
+                .iter()
+                .filter(|spec| spec.term == "myocardial")
+                .count(),
+            1,
+            "an existing query term must not be added again: {specs:?}"
+        );
+        assert!(specs.iter().any(|spec| spec.term == "heart"
+            && spec.weight == browspriv_engine::EXPANDED_WEIGHT
+            && !spec.required
+            && !spec.negated));
     }
 }

@@ -23,6 +23,7 @@
 pub mod analysis;
 pub mod bm25;
 pub mod bm25f;
+pub mod concepts;
 pub mod index;
 pub mod pruning;
 pub mod query;
@@ -72,3 +73,12 @@ pub use analysis::{AnalyzerConfig, Stemmer, tokenize_with};
 /// See [`query::parse`] for the accepted syntax and its graceful degradation
 /// rules.
 pub use query::{Clause, Field, Query, parse as parse_query};
+
+/// Concept normalization and query expansion over an ontology dictionary.
+///
+/// See [`concepts`] for the TSV format, the Aho-Corasick matcher and the
+/// expansion weights.
+pub use concepts::{
+    ConceptDictionary, ConceptError, ConceptMatch, Concepts, EXACT_WEIGHT, EXPANDED_WEIGHT,
+    ExpandedTerm,
+};
