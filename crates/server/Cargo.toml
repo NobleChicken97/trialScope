@@ -8,9 +8,9 @@ license.workspace = true
 
 [dependencies]
 axum = "0.8"
-browspriv-eligibility = { path = "../eligibility" }
-browspriv-engine = { path = "../engine" }
-browspriv-indexer = { path = "../indexer" }
+browspriv-eligibility = { path = "../eligibility", version = "0.1.0" }
+browspriv-engine = { path = "../engine", version = "0.1.0" }
+browspriv-indexer = { path = "../indexer", version = "0.1.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }

@@ -9,6 +9,8 @@ confidence levels, the Rust-shaped JSON output and the CLI store writer.
 from __future__ import annotations
 
 import json
+import os
+import pathlib
 from dataclasses import dataclass
 
 import pytest
@@ -23,6 +25,7 @@ from eligibility_parser.calibration import (
 from eligibility_parser.classify import KINDS, OTHER, classify
 from eligibility_parser.cli import MANIFEST_FILE, RULES_FILE, _confidence_key, parse_store
 from eligibility_parser.concepts import (
+    DEFAULT_ONTOLOGY_DIR,
     ONTOLOGY_DIR_ENV,
     condition_mentions,
     normalise_phrase,
@@ -711,6 +714,16 @@ def test_non_prefix_does_not_negate_a_hyphenated_condition() -> None:
     assert extract_slots("non-Hodgkin's lymphoma")["negated"] is False
 
 
+# The full MeSH/RxNorm tables live in data/ontologies, which is gitignored, so
+# ontology-backed cases are skipped where the data is absent (e.g. CI).
+_ONTOLOGY_DIR = pathlib.Path(os.environ.get(ONTOLOGY_DIR_ENV) or DEFAULT_ONTOLOGY_DIR)
+requires_ontology = pytest.mark.skipif(
+    not (_ONTOLOGY_DIR / "mesh_terms.tsv.zst").exists(),
+    reason="ontology data absent (data/ontologies is gitignored); run scripts/fetch_ontology.sh",
+)
+
+
+@requires_ontology
 def test_negation_uses_ontology_anchors() -> None:
     assert extract_slots("No malabsorption syndrome")["negated"] is True
     assert extract_slots("No history of allergic reactions to lapatinib")["negated"] is True
@@ -720,6 +733,7 @@ def test_negation_trigger_without_an_anchor_stays_false() -> None:
     assert extract_slots("Not specified")["negated"] is False
 
 
+@requires_ontology
 def test_condition_prefers_the_specific_concept() -> None:
     assert find_conditions("pancreatic cancer") == ["pancreatic cancer"]
     assert find_conditions("congestive heart failure") == ["congestive heart failure"]
@@ -735,6 +749,7 @@ def test_generic_mesh_words_are_not_conditions() -> None:
     assert find_conditions("See Disease Characteristics") == []
 
 
+@requires_ontology
 def test_drug_ontology_finds_rxnorm_names() -> None:
     assert "lapatinib" in find_drugs("Treatment with lapatinib")
     assert "immunosuppressants" in find_drugs("No concurrent glucocorticoids or immunosuppressants")
