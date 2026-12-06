@@ -13,7 +13,7 @@ This project is independent and not affiliated with any company or sponsor.
 | ClinicalTrials.gov | public trial registry (U.S. Government) | in use, snapshot 2026-12-06 | public registry data; site terms to review |
 | BEIR nfcorpus, scifact | judged evaluation collections | in use | check each dataset card |
 | Anserini / Lucene | benchmark baseline only | baseline only | Apache-2.0 |
-| MeSH, RxNorm, ICD | ontologies / terminologies | planned, not downloaded | NLM terms to be checked |
+| MeSH, RxNorm, ICD | ontologies / terminologies | in use (concept dictionary, CP10) | NLM terms to be checked |
 | PubMed | optional secondary corpus | off (PRD D3) | NLM terms to be checked |
 
 ## ClinicalTrials.gov
@@ -51,9 +51,13 @@ This project is independent and not affiliated with any company or sponsor.
   Library of Medicine (NLM).
 - ICD-10 and its variants: World Health Organization / CDC, each with its own
   terms.
-- Status: planned, not downloaded yet. NLM terms to be checked before use.
-  UMLS and SNOMED CT are avoided by default because of their license
-  restrictions (PRD D8).
+- Status: in use. MeSH descriptor XML was streamed into a compact term table
+  (data/ontologies/mesh_terms.tsv.zst, 31,184 concepts) and RxNorm drug names
+  were resolved via the public RxNav API (data/ontologies/rxnorm_terms.tsv.zst,
+  1,178 concepts) at CP10; the source archives were deleted. NLM terms must be
+  checked before redistribution; the derived term tables stay in data/
+  (gitignored, not redistributed). UMLS and SNOMED CT are avoided by default
+  because of their license restrictions (PRD D8).
 
 ### PubMed (optional)
 

@@ -2,7 +2,7 @@
 
 A from-scratch search and eligibility-matching engine over the public ClinicalTrials.gov registry.
 
-Status: **CP1 in progress**. Progress is counted in sequential checkpoints, not dates; the map and the pre-registered gates live in [docs/checkpoints.md](docs/checkpoints.md).
+Status: **checkpoints 1-21 substantially complete** (see docs/logs/ for per-checkpoint evidence; storage cap and labeled eligibility evaluation remain open). Progress is counted in sequential checkpoints, not dates; the map and the pre-registered gates live in [docs/checkpoints.md](docs/checkpoints.md).
 
 ## What it is
 
@@ -19,11 +19,11 @@ Measured on the 9,000-study registry sample (full registry blocked by the storag
 | Trials indexed | 9,000 (API sample; registry total is larger) |
 | Registry snapshot date | 2026-12-06 |
 | Index size | 21.2 MB with positions (17.4 MB without, +21.3%) for 9,000 trials |
-| Search latency (warm, WSL2 on Windows) | ~0.5-0.65 ms for typical queries (p95 target 40 ms) |
+| Search latency (warm, WSL2 on Windows) | p50 0.3-4.1 ms across queries; p95 max 8.0 ms (CP8 measurement; target 40 ms) |
 | nDCG@10 vs Lucene BM25 | nfcorpus 0.3091 vs 0.3218; scifact 0.6701 vs 0.6789 (Porter analysis) |
 | nDCG@10 with reranker (CV) | nfcorpus +0.0032 (within noise); scifact +0.0166 |
 | Eligibility criterion-type F1 / slot F1 | TBD (labeling harness ready, labels pending) |
-| Monthly cost | TBD (deployment not applied yet) |
+| Monthly cost | TBD actual; staging is deployed and runs on free-plan credits (expire 2027-01-13) within a 10 USD/month budget alarm |
 
 ## Repository layout
 
@@ -51,4 +51,4 @@ The engine library is deterministic and does no network I/O. The Python tooling 
 
 ## License
 
-Code is MIT licensed (see [LICENSE](LICENSE)). Data, ontology and model licenses are recorded separately in ATTRIBUTION (to be added).
+Code is MIT licensed (see [LICENSE](LICENSE)). Data, ontology and model licenses are recorded separately in [ATTRIBUTION](ATTRIBUTION).

@@ -49,8 +49,9 @@ The safety and privacy policy is in docs/safety.md.
 - **Positions are stored only for some fields** (brief title, official title,
   summary, eligibility text; PRD D7). Phrase queries cannot prove adjacency in
   the other fields. Positions cost +21.3% index size (21.2 MB vs 17.4 MB).
-- The server scores BM25F-lite: all eight fields with weight 1.0, no per-field
-  weights or per-field length normalization yet.
+- The server scores BM25F with per-field weights (configurable via ranking.json
+  or BROWS_PRIV_FIELD_WEIGHTS; defaults title 2.0, eligibility 1.5, others 1.0)
+  and per-field length normalization.
 - Latency: warm single queries took 0.50-0.65 ms (curl time_total over
   loopback, k=10). p50/p95 under concurrent open-loop load are TBD.
 - Memory: server RSS was ~122-188 MB on the 9,000-study sample; behavior on a
@@ -67,4 +68,5 @@ The safety and privacy policy is in docs/safety.md.
 
 - Not a medical device and not medical advice; no regulatory compliance is
   claimed. The official registry entry and a clinician are the authority.
-- The public deployment, the accessibility audit and the demo video are TBD.
+- The public deployment is live on AWS staging (CloudFront + one t3.micro,
+  docs/logs/CP12.md); the accessibility audit and the demo video are TBD.

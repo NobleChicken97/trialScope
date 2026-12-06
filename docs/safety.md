@@ -1,6 +1,6 @@
 # Safety, Privacy, Legal and Ethics
 
-Status: Draft (CP1). This document expands PRD v1.1 section 14 and is the policy the product, the API and the test suite are checked against. Where it says "must", a CI test or a review checklist item enforces it.
+Status: Active. This document expands PRD v1.1 section 14 and is the policy the product, the API and the test suite are checked against. Where it says "must", a CI test or a review checklist item enforces it.
 
 browsPriv is a working project name (formerly TrialScope); nothing in this document depends on the final name.
 

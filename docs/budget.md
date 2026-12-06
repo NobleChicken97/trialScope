@@ -44,4 +44,4 @@ Recorded: 2026-12-06 (checkpoint 1). Re-verify in the console when anything look
 - [ ] User: confirm free-tier plan type and end date from the console.
 - [ ] Zero-spend alarm: needs an email/SNS endpoint from the user; the existing
       $10 budget is the current safety net.
-- [ ] CP12: decide the deployment topology (Option A or B) after memory measurement.
+- CP12: deployment topology decided and applied (Option A, staging) - see docs/logs/CP12.md.

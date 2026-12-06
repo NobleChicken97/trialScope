@@ -73,3 +73,24 @@ touches is red.
 | Timeline format | Checkpoints (this document) | PRD v1.1 section 18 is checkpoint-based. |
 | Storage cap | 16GB total, including WSL2 and Docker virtual disks | CI check at 15GB. The cap does not grow beyond 16GB. |
 | Defaults applied | Rust core, Python parser, PubMed off, sharding off, MeSH/RxNorm/ICD only, CloudFront domain, positions on title/summary/eligibility | Full register in docs/PRD.md section 22 and docs/PLAN.md section 7. |
+
+## Notes on gate changes and exceptions
+
+- Latency gate (CI): changed from "no stage regression > 20%" to "<= 3x baseline"
+  (fixtures/judged/thresholds.json max_ratio 3.0). Reason: a sub-second fixture run
+  is noise-dominated (warm reruns measured 113-545 ms against a 596 ms cold
+  baseline), so a 20% band would flap. Old value 20%, new value 300%, recorded
+  here as required. Rationale also in docs/benchmarks/ci-fixture.md.
+- Relevance gate config: the "within 5% of Lucene" comparison is met with Porter
+  analysis (nfcorpus -3.9%, scifact -1.3%). With no analysis at all the gap is
+  -8.1% / -5.3% and the gate is not met; both numbers are published in
+  docs/benchmarks/ours-vs-lucene.md. Porter is the project default (ADR 003).
+- Storage exception (dated 2026-12-06): the ledger is at ~18GB, over the 16GB
+  hard cap, because of the WSL and Docker virtual disks (15.9GB of it) on the
+  development machine. Sparse VHD is enabled and builds are size-optimized; the
+  remaining reclaim (Docker prune / vdisk compaction) is pending the user. The
+  cap is not changed - this is a recorded exception, not a new limit.
+- Log numbering: docs/logs/CP*.md files were written by work unit, not strictly
+  in checkpoint-map order (for example CP8.md holds the BM25F/filter work and
+  CP7.md the positions work). The map is authoritative for gates; the logs are
+  evidence.

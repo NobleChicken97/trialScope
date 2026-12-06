@@ -1,7 +1,9 @@
 # browsPriv web frontend
 
 React + TypeScript (Vite) frontend for the browsPriv clinical trial search
-API. See `docs/logs/CP18-web.md` for the v1 scope and bundle sizes.
+and match API. Pages: Search, Match and About, with hash-based routing and
+no router dependency. See `docs/logs/CP18-web.md` for the v1 search scope and
+`docs/logs/CP18.md` for match mode and the About page.
 
 ## Run
 

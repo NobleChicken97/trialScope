@@ -3,6 +3,7 @@
  *
  * Contract (crates/server/src/routes.rs):
  * - GET /api/v1/search?q=&k=
+ * - POST /api/v1/match
  * - GET /api/v1/trial/{nct_id}
  * - GET /api/v1/stats
  *
@@ -119,6 +120,90 @@ export interface TrialRecord {
   [field: string]: unknown
 }
 
+/** Sex as accepted by the match API. */
+export type MatchSex = 'female' | 'male' | 'other'
+
+/** One laboratory value in a match profile. */
+export interface LabInput {
+  /** Analyte name (`creatinine`). */
+  name: string
+  /** Measured value. */
+  value: number
+  /** Unit as entered (`mg/dL`). */
+  unit: string
+}
+
+/**
+ * Body of POST /api/v1/match.
+ *
+ * Every field is optional: missing information makes criteria unknown, and
+ * unknown criteria never exclude a trial. The profile exists in memory for
+ * the duration of the request only and is never stored.
+ */
+export interface MatchRequest {
+  /** Age in whole years. */
+  age_years?: number
+  /** Sex, when provided. */
+  sex?: MatchSex
+  /** Known conditions, free text. */
+  conditions?: string[]
+  /** Current and past medications, free text. */
+  medications?: string[]
+  /** A few laboratory values. */
+  labs?: LabInput[]
+  /** ECOG performance status (0-4). */
+  performance_status?: number
+  /** Pregnancy status. */
+  pregnant?: boolean
+  /** Free-text notes. Used for candidate search only, never for matching. */
+  notes?: string
+  /** Results per group. The server defaults to 50 and caps at 200. */
+  k?: number
+}
+
+/** Verdict of one matched trial. */
+export type MatchVerdict =
+  | 'likely_eligible'
+  | 'possibly_eligible'
+  | 'likely_ineligible'
+
+/** One grouped match result. */
+export interface MatchEntry {
+  /** ClinicalTrials.gov identifier. */
+  nct_id: string
+  /** Brief registry title. */
+  title: string
+  /** Group this entry was sorted into. */
+  verdict: MatchVerdict
+  /** Criteria that could not be decided from the profile. */
+  unknown_count: number
+  /** Criteria that counted against the trial. */
+  violated_count: number
+  /**
+   * One rendered line per criterion, in rule-set order. The server format is
+   * `#<id> [<Kind>] <Result> (confidence <0.00>, profile field <field>): <reason>`.
+   */
+  explanation: string[]
+  /** Safety statement. */
+  safety: string
+}
+
+/** Grouped response of POST /api/v1/match. */
+export interface MatchResponse {
+  /** No criterion counted against the trial and few are unknown. */
+  likely_eligible: MatchEntry[]
+  /** No criterion counted against the trial but many are unknown. */
+  possibly_eligible: MatchEntry[]
+  /** At least one criterion counted against the trial. */
+  likely_ineligible: MatchEntry[]
+  /** The only affirmative sentence the API may produce. */
+  wording: string
+  /** Safety statement. */
+  safety: string
+  /** Wall-clock time spent on the request. */
+  took_ms: number
+}
+
 /** Error raised for non-2xx API responses. */
 export class ApiError extends Error {
   /** HTTP status code. */
@@ -141,21 +226,38 @@ export function isAbortError(error: unknown): boolean {
   )
 }
 
+async function readError(response: Response): Promise<never> {
+  let message = `Request failed with status ${response.status}`
+  try {
+    const body = (await response.json()) as Partial<ErrorResponse>
+    if (body.error) message = body.error
+  } catch {
+    // Keep the status-based message when the body is not JSON.
+  }
+  throw new ApiError(message, response.status)
+}
+
 async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     headers: { Accept: 'application/json' },
     signal,
   })
-  if (!response.ok) {
-    let message = `Request failed with status ${response.status}`
-    try {
-      const body = (await response.json()) as Partial<ErrorResponse>
-      if (body.error) message = body.error
-    } catch {
-      // Keep the status-based message when the body is not JSON.
-    }
-    throw new ApiError(message, response.status)
-  }
+  if (!response.ok) return readError(response)
+  return (await response.json()) as T
+}
+
+async function postJson<T>(
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (!response.ok) return readError(response)
   return (await response.json()) as T
 }
 
@@ -183,4 +285,18 @@ export function getTrial(
 /** Fetches index statistics. */
 export function getStats(signal?: AbortSignal): Promise<StatsResponse> {
   return getJson<StatsResponse>('/api/v1/stats', signal)
+}
+
+/**
+ * Matches a patient profile against trials.
+ *
+ * The profile is sent once, processed in memory and never stored. Results are
+ * grouped as likely eligible, possibly eligible and likely ineligible, each
+ * with criterion-level explanation lines.
+ */
+export function matchTrials(
+  request: MatchRequest,
+  signal?: AbortSignal,
+): Promise<MatchResponse> {
+  return postJson<MatchResponse>('/api/v1/match', request, signal)
 }

@@ -15,14 +15,12 @@ use std::time::Instant;
 
 use browspriv_indexer::attributes::{ATTRIBUTES_FILE, AttributesBuilder, AttributesSummary};
 use browspriv_indexer::builder::{IndexBuilder, IndexConfig, IndexSummary, SEGMENTS_DIR};
-use browspriv_indexer::segment::SEGMENT_FILE;
+use browspriv_indexer::segment::{FORMAT_VERSION, SEGMENT_FILE};
 
 /// File name of the index-level manifest.
 const INDEX_MANIFEST_FILE: &str = "index.manifest.txt";
 /// Manifest format identifier.
 const INDEX_MANIFEST_FORMAT: &str = "browspriv-index-manifest";
-/// Index layout version recorded in the manifest.
-const INDEX_VERSION: &str = "v1";
 /// Default document store.
 const DEFAULT_STORE: &str = "data/parsed/v1";
 /// Default index output directory.
@@ -149,6 +147,14 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Index layout version recorded in the manifest: the segment format version
+/// this build writes. Derived from [`FORMAT_VERSION`] so the label can never
+/// drift from the actual on-disk format again (it was hardcoded to `v1` while
+/// the segments were already v2).
+fn index_version() -> String {
+    format!("v{FORMAT_VERSION}")
+}
+
 /// Renders the deterministic index manifest.
 fn render_manifest(args: &Args, summary: &IndexSummary, attributes: &AttributesSummary) -> String {
     let mut text = String::new();
@@ -156,7 +162,7 @@ fn render_manifest(args: &Args, summary: &IndexSummary, attributes: &AttributesS
         writeln!(text, "{key}={value}").expect("writing to a String cannot fail");
     };
     line("format", &INDEX_MANIFEST_FORMAT);
-    line("index_version", &INDEX_VERSION);
+    line("index_version", &index_version());
     line("store", &args.store.display());
     line("memory_postings", &args.memory_postings);
     line("positions", &u8::from(args.positions));

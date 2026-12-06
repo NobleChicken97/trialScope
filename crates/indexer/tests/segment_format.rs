@@ -409,7 +409,7 @@ fn deterministic_fuzz_roundtrips_random_segments() {
                 }
             }
             // Half the terms carry positions, so both posting modes are fuzzed.
-            let with_positions = if rng.next_u32() % 2 == 0 {
+            let with_positions = if rng.next_u32().is_multiple_of(2) {
                 None
             } else {
                 let mut list = Vec::with_capacity(postings.len());

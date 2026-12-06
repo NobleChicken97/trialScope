@@ -415,7 +415,7 @@ Rules
 ## 14. Safety, privacy, legal and ethics
 
 - Medical disclaimer: visible, specific and in plain language; not a medical device; no treatment advice; the registry and the trial contact are authoritative.
-- Wording rules: never "you are eligible"; use "may be eligible based on the information you entered". Never rank or recommend treatments.
+- Wording rules: never "you are eligible"; use "may be eligible based on the information you provided". Never rank or recommend treatments.
 - Privacy: patient profiles exist only in memory during a request; no profile text in logs, analytics, caches or error reports; warn users not to enter names or identifiers; no cookies beyond functional; no IP storage (or a salted rotating hash for rate limiting); a short privacy page.
 - Errors that matter: false exclusion (telling someone a trial is unlikely when it could fit) is worse than a false inclusion. Tune toward showing "possibly eligible" with explicit unknowns over silent exclusion, and report the exclusion error rate openly.
 - Bias and coverage: trial records under-represent some populations and conditions; the registry mix is skewed to the US and Europe. State this in the limitations page. Do not claim fairness properties you did not measure.

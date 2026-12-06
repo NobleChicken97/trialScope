@@ -1,8 +1,17 @@
 import { vi } from 'vitest'
-import type { SearchResponse, StatsResponse, TrialRecord } from '../api'
+import type {
+  MatchResponse,
+  SearchResponse,
+  StatsResponse,
+  TrialRecord,
+} from '../api'
 
 export const SAFETY =
   'Informational and educational project. Not a medical device and not medical advice.'
+
+/** The only affirmative sentence the match API may produce. */
+export const MATCH_WORDING =
+  'may be eligible based on the information provided'
 
 /** Minimal Response-shaped object for fetch mocks (no dependency on Node's Response). */
 export function jsonResponse(body: unknown, status = 200): Response {
@@ -44,6 +53,52 @@ export const statsResponse: StatsResponse = {
   safety: SAFETY,
 }
 
+export const matchResponse: MatchResponse = {
+  likely_eligible: [
+    {
+      nct_id: 'NCT01000001',
+      title: 'A study of example therapy for breast cancer',
+      verdict: 'likely_eligible',
+      unknown_count: 1,
+      violated_count: 0,
+      explanation: [
+        '#1 [Age] Satisfied (confidence 0.90, profile field age): age 45 is within 18-75',
+        '#2 [Condition] Unknown (confidence 0.80, profile field conditions): condition "breast cancer" was not found in the profile',
+      ],
+      safety: SAFETY,
+    },
+  ],
+  possibly_eligible: [
+    {
+      nct_id: 'NCT01000002',
+      title: 'A study of another therapy for diabetes',
+      verdict: 'possibly_eligible',
+      unknown_count: 1,
+      violated_count: 0,
+      explanation: [
+        '#3 [LabValue] Unknown (confidence 0.70, profile field labs): creatinine was not provided',
+      ],
+      safety: SAFETY,
+    },
+  ],
+  likely_ineligible: [
+    {
+      nct_id: 'NCT01000003',
+      title: 'A study of a third therapy for asthma',
+      verdict: 'likely_ineligible',
+      unknown_count: 0,
+      violated_count: 1,
+      explanation: [
+        '#4 [Condition] Violated (confidence 0.95, profile field conditions): required condition "asthma" is absent',
+      ],
+      safety: SAFETY,
+    },
+  ],
+  wording: MATCH_WORDING,
+  safety: SAFETY,
+  took_ms: 12,
+}
+
 export const trialResponse: TrialRecord = {
   nct_id: 'NCT01234567',
   brief_title: 'A study of example therapy for breast cancer',
@@ -65,6 +120,7 @@ export const trialResponse: TrialRecord = {
 
 interface ApiOverrides {
   search?: unknown
+  match?: unknown
   trial?: unknown
   stats?: unknown
 }
@@ -72,10 +128,19 @@ interface ApiOverrides {
 /** Stubs global fetch with routed API responses and returns the mock. */
 export function mockApi(overrides: ApiOverrides = {}) {
   const fetchMock = vi.fn(
-    async (input: RequestInfo | URL): Promise<Response> => {
+    async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ): Promise<Response> => {
       const url = String(input)
+      const method = init?.method ?? 'GET'
       if (url.includes('/api/v1/search')) {
         return jsonResponse(overrides.search ?? searchResponse)
+      }
+      if (url.includes('/api/v1/match')) {
+        return method === 'POST'
+          ? jsonResponse(overrides.match ?? matchResponse)
+          : jsonResponse({ error: 'match requires POST' }, 405)
       }
       if (url.includes('/api/v1/trial/')) {
         return jsonResponse(overrides.trial ?? trialResponse)

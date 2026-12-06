@@ -13,7 +13,7 @@ against Lucene BM25 and published, including where the engine loses.
 Registry JSONL (ClinicalTrials.gov v2 API) -> streaming ingest in Python ->
 normalized, zstd-compressed document store -> rule-based eligibility parser ->
 Rust indexer (immutable segments with checksums and a manifest, attribute
-columns, token positions) -> axum query server (BM25F-lite, exact phrase
+columns, token positions) -> axum query server (BM25F with per-field weights, exact phrase
 queries, filters, match endpoint, per-term explanations, snippets, query cache,
 rate limiting, metrics) -> React and TypeScript frontend. Offline, the same
 engine library is evaluated on BEIR collections next to an Anserini/Lucene
@@ -63,4 +63,4 @@ uses public data and its own code only.
   curve.
 - Tune per-field BM25F weights and measure pre- versus post-filter integration.
 - Measure cross-collection transfer for the reranker.
-- Deploy the staging stack over HTTPS and publish the demo.
+- Publish the accessibility audit and the demo video (staging is deployed).

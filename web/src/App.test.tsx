@@ -1,8 +1,12 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import App from './App'
 import { mockApi } from './test/helpers'
+
+beforeEach(() => {
+  window.location.hash = ''
+})
 
 describe('App', () => {
   it('shows the safety banner', async () => {
@@ -60,6 +64,33 @@ describe('App', () => {
     expect(dialog).toHaveAccessibleName(/example therapy/i)
     expect(
       await screen.findByText(/Inclusion Criteria: adults with breast cancer/),
+    ).toBeInTheDocument()
+  })
+
+  it('navigates between search, match and about', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    render(<App />)
+
+    const nav = screen.getByRole('navigation', { name: 'Main' })
+
+    await user.click(within(nav).getByRole('link', { name: 'Match' }))
+    expect(
+      await screen.findByRole('heading', { name: /match a profile to trials/i }),
+    ).toBeInTheDocument()
+    expect(within(nav).getByRole('link', { name: 'Match' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+
+    await user.click(within(nav).getByRole('link', { name: 'About' }))
+    expect(
+      await screen.findByRole('heading', { name: /about browspriv/i }),
+    ).toBeInTheDocument()
+
+    await user.click(within(nav).getByRole('link', { name: 'Search' }))
+    expect(
+      await screen.findByRole('heading', { name: /find a clinical trial/i }),
     ).toBeInTheDocument()
   })
 })
