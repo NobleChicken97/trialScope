@@ -35,7 +35,8 @@ pub use builder::{
 pub use fields::{FIELD_COUNT, Field, for_each_token};
 pub use postings::{
     BlockIndex, BlockMeta, DecodeError, POSTINGS_PER_BLOCK, decode_postings,
-    decode_postings_with_positions, encode_blocks, encode_blocks_with_positions, encode_postings,
+    decode_postings_with_positions, encode_blocks, encode_blocks_with_lengths,
+    encode_blocks_with_positions, encode_blocks_with_positions_and_lengths, encode_postings,
     encode_postings_with_positions, read_u32, read_u64, write_u32, write_u64,
 };
 pub use segment::{

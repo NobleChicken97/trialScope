@@ -39,10 +39,19 @@
 //! # Block layout
 //!
 //! Postings are grouped into fixed blocks of [`POSTINGS_PER_BLOCK`] (128)
-//! entries. [`BlockIndex`] records, per block, the first doc id and the byte
-//! offset of the block's first byte in the encoded stream: the skip data a
-//! Block-Max WAND iterator needs. [`BlockMeta::max_score`] is a placeholder for
-//! the per-block maximum impact score until scoring is wired in.
+//! entries. [`BlockIndex`] records, per block, the first doc id, the byte
+//! offset of the block's first byte in the encoded stream (the skip data a
+//! Block-Max WAND iterator needs), and two raw statistics for the block's
+//! impact bound: the largest term frequency and the smallest document length
+//! ([`BlockMeta::max_tf`], [`BlockMeta::min_doc_len`]).
+//!
+//! The index stores raw statistics rather than a finished max score because a
+//! max score depends on query-time parameters (`k1`, `b`, the IDF and the
+//! average length); a reader turns them into a bound with the same BM25
+//! formula the engine scores with. A block's bound is the formula evaluated at
+//! its largest tf and *smallest* document length, which dominates every
+//! posting in the block: the contribution grows with tf and shrinks as the
+//! length normalization grows.
 
 use std::fmt;
 
@@ -317,17 +326,21 @@ fn doc_delta(previous: Option<u32>, doc_id: u32) -> u32 {
 }
 
 /// Metadata for one block of postings.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockMeta {
     /// Doc id of the first posting in the block.
     pub first_doc_id: u32,
     /// Byte offset of the block's first byte in the encoded posting stream.
     pub byte_offset: usize,
-    /// Maximum impact score of any posting in the block, for Block-Max WAND.
+    /// Largest term frequency of any posting in the block.
+    pub max_tf: u32,
+    /// Smallest document length of any posting in the block, or `0` when the
+    /// encoder was not given document lengths.
     ///
-    /// TODO(block-max-wand): compute this once BM25F scoring is wired into the
-    /// segment builder. It stays `0.0` for now.
-    pub max_score: f32,
+    /// A consumer turning this into a block-max impact score must treat `0` as
+    /// "unknown" and fall back to the term's own maximum: a posting's document
+    /// length is at least its term frequency, so a real length is never zero.
+    pub min_doc_len: u32,
 }
 
 /// Block index over a posting list: one [`BlockMeta`] per
@@ -386,6 +399,8 @@ impl BlockIndex {
 /// Encodes a posting list and builds its [`BlockIndex`] in one pass.
 ///
 /// The returned bytes are identical to the output of [`encode_postings`].
+/// Document lengths are not recorded; use [`encode_blocks_with_lengths`] when
+/// the block index should carry them.
 ///
 /// # Panics
 ///
@@ -393,16 +408,37 @@ impl BlockIndex {
 /// id of `u32::MAX`.
 #[must_use]
 pub fn encode_blocks(postings: &[(u32, u32)]) -> (Vec<u8>, BlockIndex) {
-    encode_blocks_with(postings, |out, previous, &(doc_id, tf)| {
+    encode_blocks_with_lengths(postings, &[])
+}
+
+/// Encodes a posting list and builds its [`BlockIndex`] with document lengths.
+///
+/// `doc_lengths` is indexed by doc id (the length of the posting's document in
+/// this field). A missing entry records [`BlockMeta::min_doc_len`] as `0`,
+/// meaning unknown. The returned bytes are identical to the output of
+/// [`encode_postings`].
+///
+/// # Panics
+///
+/// Same as [`encode_postings`]: panics on non-increasing doc ids or a first doc
+/// id of `u32::MAX`.
+#[must_use]
+pub fn encode_blocks_with_lengths(
+    postings: &[(u32, u32)],
+    doc_lengths: &[u32],
+) -> (Vec<u8>, BlockIndex) {
+    encode_blocks_with(postings, doc_lengths, |out, previous, &(doc_id, tf)| {
         push_pair(out, previous, doc_id, tf);
-        doc_id
+        (doc_id, tf)
     })
 }
 
 /// Encodes a position-aware posting list and builds its [`BlockIndex`].
 ///
 /// The returned bytes are identical to the output of
-/// [`encode_postings_with_positions`].
+/// [`encode_postings_with_positions`]. Document lengths are not recorded; use
+/// [`encode_blocks_with_positions_and_lengths`] when the block index should
+/// carry them.
 ///
 /// # Panics
 ///
@@ -410,16 +446,40 @@ pub fn encode_blocks(postings: &[(u32, u32)]) -> (Vec<u8>, BlockIndex) {
 /// ids or positions, or a first doc id of `u32::MAX`.
 #[must_use]
 pub fn encode_blocks_with_positions(postings: &[(u32, Vec<u32>)]) -> (Vec<u8>, BlockIndex) {
-    encode_blocks_with(postings, |out, previous, (doc_id, positions)| {
-        push_positions(out, previous, *doc_id, positions);
-        *doc_id
-    })
+    encode_blocks_with_positions_and_lengths(postings, &[])
 }
 
-/// Shared block-building loop: `encode` writes one item and returns its doc id.
+/// Encodes a position-aware posting list and builds its [`BlockIndex`] with
+/// document lengths.
+///
+/// See [`encode_blocks_with_lengths`] for the meaning of `doc_lengths`.
+///
+/// # Panics
+///
+/// Same as [`encode_postings_with_positions`]: panics on non-increasing doc
+/// ids or positions, or a first doc id of `u32::MAX`.
+#[must_use]
+pub fn encode_blocks_with_positions_and_lengths(
+    postings: &[(u32, Vec<u32>)],
+    doc_lengths: &[u32],
+) -> (Vec<u8>, BlockIndex) {
+    encode_blocks_with(
+        postings,
+        doc_lengths,
+        |out, previous, (doc_id, positions)| {
+            push_positions(out, previous, *doc_id, positions);
+            let tf = u32::try_from(positions.len()).expect("position count must fit u32");
+            (*doc_id, tf)
+        },
+    )
+}
+
+/// Shared block-building loop: `encode` writes one item and returns its doc id
+/// and term frequency.
 fn encode_blocks_with<T>(
     items: &[T],
-    mut encode: impl FnMut(&mut Vec<u8>, Option<u32>, &T) -> u32,
+    doc_lengths: &[u32],
+    mut encode: impl FnMut(&mut Vec<u8>, Option<u32>, &T) -> (u32, u32),
 ) -> (Vec<u8>, BlockIndex) {
     let mut out = Vec::with_capacity(items.len() * 2);
     let mut blocks = Vec::with_capacity(items.len().div_ceil(POSTINGS_PER_BLOCK));
@@ -427,13 +487,25 @@ fn encode_blocks_with<T>(
     for (position, item) in items.iter().enumerate() {
         let block_start = position.is_multiple_of(POSTINGS_PER_BLOCK);
         let byte_offset = out.len();
-        let doc_id = encode(&mut out, previous, item);
+        let (doc_id, tf) = encode(&mut out, previous, item);
+        let doc_len = usize::try_from(doc_id)
+            .ok()
+            .and_then(|index| doc_lengths.get(index))
+            .copied()
+            .unwrap_or(0);
         if block_start {
             blocks.push(BlockMeta {
                 first_doc_id: doc_id,
                 byte_offset,
-                max_score: 0.0,
+                max_tf: tf,
+                min_doc_len: doc_len,
             });
+        } else if let Some(block) = blocks.last_mut() {
+            block.max_tf = block.max_tf.max(tf);
+            // Zero means unknown; it never wins the minimum.
+            if doc_len != 0 && (block.min_doc_len == 0 || doc_len < block.min_doc_len) {
+                block.min_doc_len = doc_len;
+            }
         }
         previous = Some(doc_id);
     }
@@ -444,8 +516,9 @@ fn encode_blocks_with<T>(
 mod tests {
     use super::{
         BlockIndex, POSTINGS_PER_BLOCK, decode_postings, decode_postings_with_positions,
-        encode_blocks, encode_blocks_with_positions, encode_postings,
-        encode_postings_with_positions, read_u32, read_u64, write_u32, write_u64,
+        encode_blocks, encode_blocks_with_lengths, encode_blocks_with_positions,
+        encode_blocks_with_positions_and_lengths, encode_postings, encode_postings_with_positions,
+        read_u32, read_u64, write_u32, write_u64,
     };
 
     /// Deterministic pseudo-random generator (64-bit LCG, MMIX constants).
@@ -775,8 +848,59 @@ mod tests {
                 "block {block}"
             );
             assert!(meta.byte_offset < bytes.len(), "block {block}");
-            // TODO(block-max-wand): placeholder stays zero until scoring exists.
-            assert_eq!(meta.max_score.to_bits(), 0.0f32.to_bits(), "block {block}");
+            // Without lengths the minimum is unknown (zero), but the tf maximum
+            // is still recorded.
+            assert_eq!(
+                meta.max_tf,
+                postings[start..(start + POSTINGS_PER_BLOCK).min(postings.len())]
+                    .iter()
+                    .map(|&(_, tf)| tf)
+                    .max()
+                    .expect("a block is never empty"),
+                "block {block}"
+            );
+            assert_eq!(meta.min_doc_len, 0, "block {block}");
+        }
+    }
+
+    #[test]
+    fn block_entries_record_tf_and_length_extremes() {
+        // Doc ids with gaps, so lengths must be looked up by doc id, not by
+        // posting position.
+        let postings: Vec<(u32, u32)> = (0..300u32).map(|i| (i * 3, i % 11 + 1)).collect();
+        let lengths: Vec<u32> = (0..900u32).map(|doc| 100 - doc % 50).collect();
+        let (_, index) = encode_blocks_with_lengths(&postings, &lengths);
+        assert_eq!(index.len(), postings.len().div_ceil(POSTINGS_PER_BLOCK));
+        for (block, meta) in index.blocks().iter().enumerate() {
+            let range =
+                block * POSTINGS_PER_BLOCK..((block + 1) * POSTINGS_PER_BLOCK).min(postings.len());
+            let expected_max_tf = range
+                .clone()
+                .map(|i| postings[i].1)
+                .max()
+                .expect("a block is never empty");
+            let expected_min_doc_len = range
+                .map(|i| lengths[usize::try_from(postings[i].0).expect("doc id fits usize")])
+                .min()
+                .expect("a block is never empty");
+            assert_eq!(meta.max_tf, expected_max_tf, "block {block}");
+            assert_eq!(meta.min_doc_len, expected_min_doc_len, "block {block}");
+        }
+
+        // The position-aware encoder records the same statistics, with tf
+        // taken from the position count (byte offsets differ: positions add
+        // bytes).
+        let with_positions: Vec<(u32, Vec<u32>)> = postings
+            .iter()
+            .map(|&(doc, tf)| (doc, (0..tf).collect()))
+            .collect();
+        let (_, position_index) =
+            encode_blocks_with_positions_and_lengths(&with_positions, &lengths);
+        assert_eq!(position_index.len(), index.len());
+        for (frequency, positioned) in index.blocks().iter().zip(position_index.blocks()) {
+            assert_eq!(frequency.first_doc_id, positioned.first_doc_id);
+            assert_eq!(frequency.max_tf, positioned.max_tf);
+            assert_eq!(frequency.min_doc_len, positioned.min_doc_len);
         }
     }
 

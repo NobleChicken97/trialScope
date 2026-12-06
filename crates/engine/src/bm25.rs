@@ -143,6 +143,39 @@ impl<'a> Bm25<'a> {
             .collect()
     }
 
+    /// Upper bound on the BM25 contribution of one posting block.
+    ///
+    /// `max_tf` and `min_doc_len` summarize a block of postings: exactly the raw
+    /// statistics the segment block index stores (the indexer's `BlockMeta`).
+    /// A posting's contribution grows with its term frequency and shrinks as
+    /// its length normalization grows, and the normalization grows with the
+    /// document length, so evaluating the formula at the block's largest tf and
+    /// *smallest* document length dominates every posting in the block.
+    ///
+    /// This is what a segment-backed Block-Max WAND uses: the index stores the
+    /// raw statistics because `k1`, `b`, the IDF and the average length are
+    /// only known at query time, and this method turns them into the bound with
+    /// the same formula [`score_term`](Self::score_term) uses.
+    ///
+    /// Returns `None` when either statistic is unknown (`0`): a caller must
+    /// then fall back to the term's own maximum.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // Term frequencies and lengths stay far below 2^24.
+    pub fn block_max_score(&self, idf: f32, max_tf: u32, min_doc_len: u32) -> Option<f32> {
+        if max_tf == 0 || min_doc_len == 0 {
+            return None;
+        }
+        let average_length = self.index.average_document_length();
+        let Bm25Params { k1, b } = self.params;
+        let tf = max_tf as f32;
+        let length_norm = if average_length > 0.0 {
+            1.0 - b + b * (min_doc_len as f32 / average_length)
+        } else {
+            1.0
+        };
+        Some(idf * tf * (k1 + 1.0) / (tf + k1 * length_norm))
+    }
+
     /// Scores every document containing the phrase `terms` consecutively.
     ///
     /// The contribution is `pf * sum(idf(t))`: the number of exact phrase
@@ -354,6 +387,48 @@ mod tests {
         assert_close(results[1].score, 0.523_548_35);
         assert_eq!(results[2].doc_id, 3);
         assert_close(results[2].score, 0.447_138_6);
+    }
+
+    /// The block bound must dominate every posting's contribution, for several
+    /// parameter sets: Block-Max WAND may prune with it but must never lose a
+    /// hit. The statistics are the ones a segment block entry stores.
+    #[test]
+    fn block_max_score_bounds_every_posting() {
+        let index = corpus();
+        for params in [Bm25Params::default(), Bm25Params::lucene_default()] {
+            let bm25 = Bm25::new(&index, params);
+            for term in ["apple", "banana", "carrot"] {
+                let idf = bm25.idf(term);
+                let contributions = bm25.score_term(term);
+                let postings = index.postings(term);
+                assert_eq!(postings.len(), contributions.len());
+                let max_tf = postings
+                    .iter()
+                    .map(|posting| posting.tf)
+                    .max()
+                    .expect("the term has postings");
+                let min_doc_len = postings
+                    .iter()
+                    .filter_map(|posting| index.doc_length(posting.doc_id))
+                    .min()
+                    .expect("every posting has a length");
+                let bound = bm25
+                    .block_max_score(idf, max_tf, min_doc_len)
+                    .expect("the statistics are known");
+                let best = contributions
+                    .iter()
+                    .map(|&(_, contribution)| contribution)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                assert!(
+                    bound + TOLERANCE >= best,
+                    "term {term}, params {params:?}: bound {bound} is below the best contribution {best}"
+                );
+            }
+        }
+        // Unknown statistics (zero) have no bound.
+        let bm25 = Bm25::new(&index, Bm25Params::default());
+        assert_eq!(bm25.block_max_score(1.0, 0, 10), None);
+        assert_eq!(bm25.block_max_score(1.0, 10, 0), None);
     }
 
     /// Hand computation with `lucene_default()`: `k1 = 0.9`, `b = 0.4`.

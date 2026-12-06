@@ -1,12 +1,13 @@
-//! End-to-end tests for segment format v2: round-trip, positions, corruption,
-//! version refusal, determinism and a seeded fuzz loop.
+//! End-to-end tests for the segment format: round-trip, positions, corruption,
+//! version handling, determinism and a seeded fuzz loop.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use browspriv_indexer::{
-    FLAG_POSITIONS, MANIFEST_FILE, SEGMENT_FILE, SegmentError, SegmentManifest, SegmentMeta,
-    SegmentReader, SegmentSummary, SegmentWriter, encode_blocks,
+    FLAG_POSITIONS, FORMAT_VERSION, MANIFEST_FILE, SEGMENT_FILE, SegmentError, SegmentManifest,
+    SegmentMeta, SegmentReader, SegmentSummary, SegmentWriter, crc32, encode_blocks,
+    encode_blocks_with_lengths,
 };
 
 /// Deterministic pseudo-random generator (64-bit LCG, MMIX constants).
@@ -117,6 +118,33 @@ fn block_meta_groups_large_posting_lists() {
     assert_eq!(index.block_for_doc(postings[200].0), Some(1));
     assert_eq!(reader.block_index("small").len(), 1);
     assert!(reader.block_index("absent").is_empty());
+}
+
+#[test]
+fn block_statistics_round_trip_through_the_segment() {
+    let dir = test_dir("block-stats");
+    let postings: Vec<(u32, u32)> = (0..300u32)
+        .map(|index| (index * 2, index % 5 + 1))
+        .collect();
+    let lengths: Vec<u32> = (0..600u32).map(|doc| 80 - doc % 30).collect();
+    let mut writer = SegmentWriter::create(&dir, SegmentMeta::new(1_000)).expect("create");
+    writer.add_term_with_lengths("big", &postings, &lengths);
+    writer.finish().expect("finish");
+
+    let reader = SegmentReader::open(&dir).expect("open");
+    let (_, expected) = encode_blocks_with_lengths(&postings, &lengths);
+    assert_eq!(reader.block_index("big").blocks(), expected.blocks());
+    // The statistics are real: three blocks with known tf/length extremes.
+    let blocks = reader.block_index("big");
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks.blocks()[0].max_tf, 5);
+    assert_eq!(
+        blocks.blocks()[0].min_doc_len,
+        (0..128u32)
+            .map(|i| 80 - (i * 2) % 30)
+            .min()
+            .expect("a block")
+    );
 }
 
 #[test]
@@ -241,13 +269,13 @@ fn every_truncation_is_rejected() {
 }
 
 #[test]
-fn unknown_format_version_is_refused() {
+fn unsupported_format_versions_are_refused() {
     let dir = test_dir("version");
     write_sample_segment(&dir);
     let path = dir.join(SEGMENT_FILE);
     let original = fs::read(&path).expect("read segment");
 
-    // An old v1 file is refused: the layout changed in v2.
+    // v1 predates the current layout and is refused.
     let mut bytes = original.clone();
     bytes[4..8].copy_from_slice(&1u32.to_le_bytes());
     fs::write(&path, &bytes).expect("write version 1 header");
@@ -255,24 +283,23 @@ fn unknown_format_version_is_refused() {
         SegmentReader::open(&dir),
         Err(SegmentError::UnsupportedVersion {
             found: 1,
-            supported: 2
+            supported: FORMAT_VERSION
         })
     ));
 
     // So is a future version.
     let mut bytes = original.clone();
-    bytes[4..8].copy_from_slice(&3u32.to_le_bytes());
-    fs::write(&path, &bytes).expect("write version 3 header");
+    bytes[4..8].copy_from_slice(&(FORMAT_VERSION + 1).to_le_bytes());
+    fs::write(&path, &bytes).expect("write future version header");
     assert!(matches!(
         SegmentReader::open(&dir),
-        Err(SegmentError::UnsupportedVersion {
-            found: 3,
-            supported: 2
-        })
+        Err(SegmentError::UnsupportedVersion { found, supported: FORMAT_VERSION })
+            if found == FORMAT_VERSION + 1
     ));
 
+    // The writer only writes the current version.
     let writer_dir = test_dir("version-writer");
-    for refused in [1u32, 3] {
+    for refused in [1u32, 2] {
         assert!(matches!(
             SegmentWriter::create(
                 &writer_dir,
@@ -283,10 +310,67 @@ fn unknown_format_version_is_refused() {
             ),
             Err(SegmentError::UnsupportedVersion {
                 found,
-                supported: 2
+                supported: FORMAT_VERSION
             }) if found == refused
         ));
     }
+}
+
+#[test]
+fn version_2_files_still_read_without_block_statistics() {
+    let dir = test_dir("version-2-read");
+    write_sample_segment(&dir);
+    let path = dir.join(SEGMENT_FILE);
+    let original = fs::read(&path).expect("read segment");
+    fs::write(&path, downgrade_to_v2(&original)).expect("write version 2 segment");
+
+    let reader = SegmentReader::open(&dir).expect("a v2 file still opens");
+    assert_eq!(reader.term_count(), 10);
+    // The v2 block entries carry no tf/length statistics.
+    let index = reader.block_index("term-09");
+    assert_eq!(index.len(), 1);
+    assert_eq!(index.blocks()[0].max_tf, 0);
+    assert_eq!(index.blocks()[0].min_doc_len, 0);
+}
+
+/// Rewrites a v3 segment file as a v2 one: block entries lose the two
+/// statistics fields, and the footer length and checksum follow.
+fn downgrade_to_v2(file: &[u8]) -> Vec<u8> {
+    const FOOTER: usize = 60;
+    let footer_offset = file.len() - FOOTER;
+    let u64_at = |start: usize| {
+        u64::from_le_bytes(
+            file[start..start + 8]
+                .try_into()
+                .expect("footer field is 8 bytes"),
+        )
+    };
+    let block_offset = usize::try_from(u64_at(footer_offset + 36)).expect("offset fits usize");
+    let block_len = usize::try_from(u64_at(footer_offset + 44)).expect("length fits usize");
+    let block_meta = &file[block_offset..block_offset + block_len];
+    assert_eq!(block_meta.len() % 20, 0, "v3 entries are 20 bytes");
+
+    let mut v2_block_meta = Vec::with_capacity(block_meta.len() / 20 * 16);
+    for entry in block_meta.chunks(20) {
+        // first doc id + byte offset survive; the reserved max score is zero.
+        v2_block_meta.extend_from_slice(&entry[..12]);
+        v2_block_meta.extend_from_slice(&0f32.to_le_bytes());
+    }
+
+    let mut v2 = file[..block_offset].to_vec();
+    v2[4..8].copy_from_slice(&2u32.to_le_bytes());
+    v2.extend_from_slice(&v2_block_meta);
+
+    let mut footer = file[footer_offset..].to_vec();
+    footer[44..52].copy_from_slice(
+        &u64::try_from(v2_block_meta.len())
+            .expect("length fits u64")
+            .to_le_bytes(),
+    );
+    let checksum = crc32(&v2);
+    footer[56..60].copy_from_slice(&checksum.to_le_bytes());
+    v2.extend_from_slice(&footer);
+    v2
 }
 
 #[test]
@@ -322,7 +406,7 @@ fn positions_round_trip_through_the_segment() {
     );
 
     let manifest = SegmentManifest::load(&dir).expect("manifest");
-    assert_eq!(manifest.format_version, 2);
+    assert_eq!(manifest.format_version, FORMAT_VERSION);
     assert!(manifest.positions);
     assert_eq!(manifest.flags, FLAG_POSITIONS);
 }
@@ -366,7 +450,7 @@ fn output_is_deterministic() {
     assert_eq!(manifest_a, manifest_b);
 
     let manifest = SegmentManifest::load(&dir_a).expect("load manifest");
-    assert_eq!(manifest.format_version, 2);
+    assert_eq!(manifest.format_version, FORMAT_VERSION);
     assert_eq!(manifest.doc_count, summary_a.doc_count);
     assert_eq!(manifest.term_count, summary_a.term_count);
     assert_eq!(manifest.block_count, summary_a.block_count);

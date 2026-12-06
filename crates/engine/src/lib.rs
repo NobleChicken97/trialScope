@@ -61,12 +61,12 @@ pub use bm25f::Bm25f;
 /// statistics.
 pub use index::{InMemoryIndex, Posting};
 
-/// Dynamic pruning retrieval (`WAND`, `MaxScore`) with the same exact top-k
-/// as the exhaustive scorer.
+/// Dynamic pruning retrieval (`WAND`, `MaxScore`, Block-Max WAND) with the
+/// same exact top-k as the exhaustive scorer.
 ///
 /// See [`pruning`] for the upper bounds, the exactness argument and the work
 /// counters.
-pub use pruning::{MaxScore, PruningStats, Wand};
+pub use pruning::{BlockMaxWand, MaxScore, PruningStats, Wand};
 
 /// Tokenizes biomedical text into normalized terms with source byte offsets.
 ///

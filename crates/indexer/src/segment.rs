@@ -1,4 +1,4 @@
-//! Immutable segment format v2: the writer, the checksum and the manifest.
+//! Immutable segment format v3: the writer, the checksum and the manifest.
 //!
 //! A segment is one directory containing [`SEGMENT_FILE`] (the immutable data
 //! file) and [`MANIFEST_FILE`] (deterministic metadata). The data file is a
@@ -7,7 +7,7 @@
 //! ```text
 //! [header]      16 bytes
 //!   0  magic "BPVS" (4 bytes)
-//!   4  format version u32 (2)
+//!   4  format version u32 (3)
 //!   8  flags u32 (bit 0: at least one term carries positions)
 //!  12  document count u32
 //! [dictionary]  one entry per term, sorted by term bytes:
@@ -21,7 +21,7 @@
 //!               flags announce positions
 //! [block meta]  one entry per 128-posting block, in dictionary and posting
 //!               order: first doc id u32, byte offset u64 (relative to the
-//!               term's posting list), max score f32
+//!               term's posting list), max tf u32, min doc length u32
 //! [footer]      60 bytes
 //!   0  magic "BPVF" (4 bytes)
 //!   4  dictionary offset u64
@@ -34,9 +34,12 @@
 //!  56  CRC-32 of every byte before the footer u32
 //! ```
 //!
-//! Version 2 adds the header flags bit, the per-term flags byte and the
-//! optional position deltas of the posting codec; a v2 reader refuses v1 files
-//! (and any other version) with [`SegmentError::UnsupportedVersion`].
+//! Version 2 added the header flags bit, the per-term flags byte and the
+//! optional position deltas of the posting codec. Version 3 replaced the
+//! reserved max-score `f32` of each block entry with the raw `max tf` and
+//! `min doc length` a reader turns into a Block-Max WAND bound. A v3 reader
+//! also accepts v2 files (their block entries carry no statistics); it refuses
+//! v1 and any other version with [`SegmentError::UnsupportedVersion`].
 //!
 //! The checksum is CRC-32/IEEE (the reflected `0xEDB88320` polynomial used by
 //! zlib and PNG) over the header and all three sections; the footer itself is
@@ -51,7 +54,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use crate::postings::{
-    BlockIndex, BlockMeta, DecodeError, encode_blocks, encode_blocks_with_positions,
+    BlockIndex, BlockMeta, DecodeError, encode_blocks_with_lengths,
+    encode_blocks_with_positions_and_lengths,
 };
 
 /// Magic bytes at the start of a segment data file.
@@ -60,8 +64,14 @@ pub const SEGMENT_MAGIC: [u8; 4] = *b"BPVS";
 /// Magic bytes at the start of a segment footer.
 pub const FOOTER_MAGIC: [u8; 4] = *b"BPVF";
 
-/// The segment format version this build writes and reads.
-pub const FORMAT_VERSION: u32 = 2;
+/// The segment format version this build writes.
+pub const FORMAT_VERSION: u32 = 3;
+
+/// Oldest segment format version this build still reads.
+///
+/// Version 2 files predate the block statistics: their block entries carry a
+/// reserved max-score slot that the reader reports as unknown statistics.
+pub const OLDEST_READ_VERSION: u32 = 2;
 
 /// Header flag: at least one term of the segment carries positions.
 pub const FLAG_POSITIONS: u32 = 1;
@@ -82,7 +92,11 @@ pub const HEADER_SIZE: usize = 16;
 pub const FOOTER_SIZE: usize = 60;
 
 /// Size in bytes of one serialized block metadata entry.
-pub const BLOCK_META_SIZE: usize = 16;
+///
+/// Version 3 layout: first doc id `u32`, byte offset `u64`, max tf `u32`,
+/// min doc length `u32`. Version 2 entries were 16 bytes (a max-score `f32`
+/// instead of the last two fields).
+pub const BLOCK_META_SIZE: usize = 20;
 
 /// Identity line of the manifest format.
 const MANIFEST_FORMAT: &str = "browspriv-segment-manifest";
@@ -491,9 +505,31 @@ impl SegmentWriter {
     /// below the segment's document count.
     #[track_caller]
     pub fn add_term(&mut self, term: &str, postings: &[(u32, u32)]) {
+        self.add_term_with_lengths(term, postings, &[]);
+    }
+
+    /// Adds one term and its posting list, recording document lengths.
+    ///
+    /// `doc_lengths` is indexed by doc id (the posting document's length in
+    /// this field) and lets the block index carry the statistics Block-Max
+    /// WAND needs (see [`BlockMeta`]); a missing or zero entry is recorded as
+    /// unknown. The encoded bytes are identical to [`add_term`](Self::add_term).
+    ///
+    /// # Panics
+    ///
+    /// Same as [`add_term`](Self::add_term): when a term is not in strictly
+    /// increasing byte order, when the posting doc ids are not strictly
+    /// increasing, or when a doc id is not below the segment's document count.
+    #[track_caller]
+    pub fn add_term_with_lengths(
+        &mut self,
+        term: &str,
+        postings: &[(u32, u32)],
+        doc_lengths: &[u32],
+    ) {
         self.check_term_order(term);
         self.check_doc_ids(postings.iter().map(|&(doc_id, _tf)| doc_id));
-        let (encoded, index) = encode_blocks(postings);
+        let (encoded, index) = encode_blocks_with_lengths(postings, doc_lengths);
         self.push_term(term, &encoded, &index, postings.len(), false);
     }
 
@@ -510,6 +546,26 @@ impl SegmentWriter {
     /// document count.
     #[track_caller]
     pub fn add_term_with_positions(&mut self, term: &str, postings: &[(u32, Vec<u32>)]) {
+        self.add_term_with_positions_and_lengths(term, postings, &[]);
+    }
+
+    /// Adds one term and its position-aware posting list, recording document
+    /// lengths.
+    ///
+    /// See [`add_term_with_lengths`](Self::add_term_with_lengths) for
+    /// `doc_lengths`; the encoded bytes are identical to
+    /// [`add_term_with_positions`](Self::add_term_with_positions).
+    ///
+    /// # Panics
+    ///
+    /// Same as [`add_term_with_positions`](Self::add_term_with_positions).
+    #[track_caller]
+    pub fn add_term_with_positions_and_lengths(
+        &mut self,
+        term: &str,
+        postings: &[(u32, Vec<u32>)],
+        doc_lengths: &[u32],
+    ) {
         self.check_term_order(term);
         self.check_doc_ids(postings.iter().map(|(doc_id, _)| *doc_id));
         for (doc_id, positions) in postings {
@@ -518,7 +574,7 @@ impl SegmentWriter {
                 "positions of doc {doc_id} must strictly increase"
             );
         }
-        let (encoded, index) = encode_blocks_with_positions(postings);
+        let (encoded, index) = encode_blocks_with_positions_and_lengths(postings, doc_lengths);
         self.push_term(term, &encoded, &index, postings.len(), true);
     }
 
@@ -615,7 +671,8 @@ impl SegmentWriter {
                     .expect("block offset fits u64")
                     .to_le_bytes(),
             );
-            block_meta.extend_from_slice(&block.max_score.to_bits().to_le_bytes());
+            block_meta.extend_from_slice(&block.max_tf.to_le_bytes());
+            block_meta.extend_from_slice(&block.min_doc_len.to_le_bytes());
         }
 
         let dictionary_offset = u64::try_from(HEADER_SIZE).expect("header size fits u64");

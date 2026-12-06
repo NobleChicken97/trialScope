@@ -1,7 +1,8 @@
 # Data formats
 
 Version: 0.3 (draft). Trial schema, document store, attribute columns and the
-segment format (v2, with optional token positions) are implemented.
+segment format (v3, with optional token positions and block statistics) are
+implemented.
 
 Conventions: little-endian everywhere; text is UTF-8; versions are strings
 `MAJOR.MINOR.PATCH`; any reader must refuse unknown versions rather than guess.
@@ -67,7 +68,17 @@ See `crates/indexer/src/postings.rs`: VByte (LEB128) integers; strictly
 increasing doc ids as deltas; the first delta is `doc_id + 1` (delta from the
 virtual doc id -1), so doc id 0 is representable and a zero delta is always
 invalid; 128-posting blocks with a block index (first doc id, byte offset,
-max-score slot reserved for Block-Max WAND).
+max tf, min doc length).
+
+The block index stores raw statistics rather than a finished max score,
+because a max score depends on query-time parameters (`k1`, `b`, IDF, average
+length). A reader computes the block's impact bound with the same BM25 formula
+the engine scores with, evaluated at the block's max tf and min doc length.
+That dominates every posting in the block: the contribution grows with tf and
+shrinks as the length normalization grows, and the normalization grows with
+the document length, so the *minimum* length gives the upper bound (a maximum
+length would under-estimate). A zero statistic means unknown and has no
+bound.
 
 Two posting modes share that frame:
 
@@ -88,7 +99,7 @@ other fields (PRD decision D7).
 Decoders must reject truncated, non-monotonic or zero-delta input (doc ids and
 positions) with an error, never panic.
 
-## 5. Segment layout (v2, implemented)
+## 5. Segment layout (v3, implemented; v2 readable)
 
 One immutable directory per index version contains `segment.bpvs` and
 `manifest.txt`:
@@ -96,7 +107,7 @@ One immutable directory per index version contains `segment.bpvs` and
 ```
 [header]      16 bytes
   0  magic "BPVS"
-  4  format version u32 = 2
+  4  format version u32 = 3
   8  flags u32 (bit 0: at least one term carries positions)
  12  document count u32
 [dictionary]  per term, sorted by term bytes:
@@ -105,7 +116,8 @@ One immutable directory per index version contains `segment.bpvs` and
   term flags u8 (bit 0: this posting list carries positions)
 [postings]    encoded posting lists (section 4), in dictionary order
 [block meta]  per 128-posting block: first doc id u32, byte offset u64
-              (relative to the term's posting list), max score f32
+              (relative to the term's posting list), max tf u32,
+              min doc length u32
 [footer]      60 bytes
   0  magic "BPVF"
   4  dictionary offset u64        12  dictionary length u64
@@ -114,11 +126,14 @@ One immutable directory per index version contains `segment.bpvs` and
  52  term count u32               56  CRC-32 of every byte before the footer u32
 ```
 
-Attribute columns (section 3) live in a separate file beside the segment, not
-inside it. The manifest records `format_version=2`, `flags`, `positions=1|0`,
-counts, section sizes and the data CRC-32.
+Version 3 replaced the reserved max-score `f32` of each block entry with the
+raw `max tf` and `min doc length` (20-byte entries instead of 16). Attribute
+columns (section 3) live in a separate file beside the segment, not inside it.
+The manifest records `format_version=3`, `flags`, `positions=1|0`, counts,
+section sizes and the data CRC-32.
 
 Rules: readers mmap segments read-only; a corrupted checksum is a hard error;
-a reader refuses any format version other than 2 (old v1 files and future
-versions alike) with `UnsupportedVersion`, and refuses unknown header or term
-flag bits. The active version is a pointer file.
+a reader accepts format versions 2 and 3 (v2 entries carry no block
+statistics) and refuses v1 and any other version with `UnsupportedVersion`,
+and refuses unknown header or term flag bits. The active version is a pointer
+file.

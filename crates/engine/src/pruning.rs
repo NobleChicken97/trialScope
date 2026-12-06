@@ -1,6 +1,6 @@
-//! Dynamic pruning retrieval: WAND and `MaxScore`.
+//! Dynamic pruning retrieval: WAND, `MaxScore` and Block-Max WAND.
 //!
-//! The exhaustive reference is [`Bm25::search`]. Both strategies return the
+//! The exhaustive reference is [`Bm25::search`]. All strategies return the
 //! same top-k as it: the same document IDs, the same order (score descending,
 //! then document ID ascending) and scores that agree within `1e-6`. They
 //! reach that result while fully scoring fewer documents, which the
@@ -45,6 +45,13 @@
 //! remaining terms only when the partial score plus their bounds can still
 //! reach the threshold.
 //!
+//! `BlockMaxWand` adds a block-level bound to the same pivot logic: postings
+//! are grouped in blocks of [`BLOCK_SIZE`], each block records the maximum
+//! contribution it contains, and a pivot document whose block-level bound
+//! cannot reach the threshold is skipped by jumping every cursor at it past
+//! its block. Block maxima never exceed a term's overall maximum, so the bound
+//! is tighter than WAND's and prunes at least as much.
+//!
 //! Contributions for a document are summed in query-term order, the same
 //! order the exhaustive scorer accumulates them, so scores agree beyond the
 //! `1e-6` the tests require.
@@ -73,10 +80,20 @@ pub struct PruningStats {
     pub docs_scored: usize,
 }
 
+/// Number of postings per block, mirroring the segment block layout.
+///
+/// The indexer writes one block index entry per 128 postings of a term's
+/// posting list (`browspriv_indexer::POSTINGS_PER_BLOCK`), and a segment-backed
+/// Block-Max WAND reads those entries. The engine crate does not depend on the
+/// indexer, so the constant is repeated here; both are documented as the same
+/// layout.
+const BLOCK_SIZE: usize = 128;
+
 /// One query-term occurrence: its posting contributions and a position.
 ///
 /// [`Bm25::score_term`] yields `(doc_id, contribution)` pairs sorted by
-/// document ID, so a cursor is a sorted iterator with a known upper bound.
+/// document ID, so a cursor is a sorted iterator with a known upper bound and
+/// a block index over its postings.
 struct TermCursor {
     /// Position of the term in the query, used to sum contributions in the
     /// same order as the exhaustive scorer.
@@ -87,6 +104,8 @@ struct TermCursor {
     position: usize,
     /// Maximum contribution over the whole posting list.
     upper_bound: f32,
+    /// Maximum contribution per [`BLOCK_SIZE`]-posting block.
+    block_max: Vec<f32>,
 }
 
 impl TermCursor {
@@ -99,12 +118,22 @@ impl TermCursor {
         let upper_bound = postings
             .iter()
             .map(|&(_, contribution)| contribution)
-            .fold(0.0, f32::max);
+            .fold(f32::NEG_INFINITY, f32::max);
+        let block_max = postings
+            .chunks(BLOCK_SIZE)
+            .map(|block| {
+                block
+                    .iter()
+                    .map(|&(_, contribution)| contribution)
+                    .fold(f32::NEG_INFINITY, f32::max)
+            })
+            .collect();
         Some(Self {
             term_index,
             postings,
             position: 0,
             upper_bound,
+            block_max,
         })
     }
 
@@ -128,6 +157,18 @@ impl TermCursor {
     fn advance_to(&mut self, target: u32) {
         let remaining = &self.postings[self.position..];
         self.position += remaining.partition_point(|&(doc_id, _)| doc_id < target);
+    }
+
+    /// Upper bound on the contribution of any posting in the cursor's current
+    /// block.
+    fn block_bound(&self) -> f32 {
+        self.block_max[self.position / BLOCK_SIZE]
+    }
+
+    /// Doc id of the last posting in the cursor's current block.
+    fn block_end(&self) -> u32 {
+        let end = ((self.position / BLOCK_SIZE + 1) * BLOCK_SIZE).min(self.postings.len());
+        self.postings[end - 1].0
     }
 }
 
@@ -417,11 +458,150 @@ impl<'a> MaxScore<'a> {
     }
 }
 
+/// Block-Max WAND retrieval.
+///
+/// The pivot logic of [`Wand`] plus a block-level bound: when the pivot is the
+/// smallest current document, the contribution of every cursor at it is
+/// bounded by the maximum of its current [`BLOCK_SIZE`]-posting block instead
+/// of by the maximum of the whole posting list. When that tighter bound cannot
+/// reach the threshold, the document is not scored: the cursors at it either
+/// jump past the earliest block boundary or just drop the document.
+#[derive(Debug, Clone, Copy)]
+pub struct BlockMaxWand<'a> {
+    index: &'a InMemoryIndex,
+    params: Bm25Params,
+}
+
+impl<'a> BlockMaxWand<'a> {
+    /// Creates a Block-Max WAND retriever.
+    #[must_use]
+    pub const fn new(index: &'a InMemoryIndex, params: Bm25Params) -> Self {
+        Self { index, params }
+    }
+
+    /// Returns the same top-k as [`Bm25::search`].
+    #[must_use]
+    pub fn search(&self, query_terms: &[String], k: usize) -> Vec<ScoredDoc> {
+        self.search_with_stats(query_terms, k).0
+    }
+
+    /// Like [`search`](Self::search), also returning the work counters.
+    #[must_use]
+    pub fn search_with_stats(
+        &self,
+        query_terms: &[String],
+        k: usize,
+    ) -> (Vec<ScoredDoc>, PruningStats) {
+        let bm25 = Bm25::new(self.index, self.params);
+        let mut cursors = term_cursors(&bm25, query_terms);
+        let mut top = TopK::new(k);
+        let mut stats = PruningStats::default();
+        if k == 0 || cursors.is_empty() {
+            return (top.into_sorted(), stats);
+        }
+        loop {
+            // Exhausted cursors sort to the back.
+            cursors.sort_unstable_by_key(|cursor| {
+                if cursor.is_exhausted() {
+                    u64::MAX
+                } else {
+                    u64::from(cursor.doc_id())
+                }
+            });
+            let threshold = top.threshold();
+            // Pivot selection is exactly WAND's: the first cursor whose prefix
+            // of term upper bounds reaches the threshold.
+            let mut accumulated = 0.0_f64;
+            let mut pivot = None;
+            for cursor in cursors.iter().filter(|cursor| !cursor.is_exhausted()) {
+                accumulated += f64::from(cursor.upper_bound);
+                if !below_threshold(accumulated, threshold) {
+                    pivot = Some(cursor.doc_id());
+                    break;
+                }
+            }
+            let Some(pivot) = pivot else {
+                break;
+            };
+            let first = cursors
+                .iter()
+                .find(|cursor| !cursor.is_exhausted())
+                .map(TermCursor::doc_id);
+            if first != Some(pivot) {
+                for cursor in &mut cursors {
+                    if !cursor.is_exhausted() && cursor.doc_id() < pivot {
+                        cursor.advance_to(pivot);
+                    }
+                }
+                continue;
+            }
+            // Every non-exhausted cursor is at or past the pivot now. For the
+            // pivot document itself, only cursors at it can contribute: a
+            // cursor past it does not contain it (posting lists are sorted).
+            // Each contribution is bounded by the maximum of its current
+            // block, which contains the pivot.
+            let mut pivot_bound = 0.0_f64;
+            let mut skip_bound = 0.0_f64;
+            for cursor in cursors.iter().filter(|cursor| !cursor.is_exhausted()) {
+                if cursor.doc_id() == pivot {
+                    let block = f64::from(cursor.block_bound());
+                    pivot_bound += block;
+                    skip_bound += block;
+                } else {
+                    // A later cursor contributes nothing to the pivot, but it
+                    // may contain documents skipped together with it, so the
+                    // block jump is only safe against its term bound.
+                    skip_bound += f64::from(cursor.upper_bound);
+                }
+            }
+            if below_threshold(pivot_bound, threshold) {
+                if below_threshold(skip_bound, threshold) {
+                    // Jump every cursor at the pivot to just past the earliest
+                    // block boundary among them: up to there, every skipped
+                    // cursor is still inside the block whose maximum justified
+                    // the jump.
+                    let target = cursors
+                        .iter()
+                        .filter(|cursor| !cursor.is_exhausted() && cursor.doc_id() == pivot)
+                        .map(TermCursor::block_end)
+                        .min()
+                        .map_or(pivot, |end| end.saturating_add(1));
+                    for cursor in &mut cursors {
+                        if !cursor.is_exhausted() && cursor.doc_id() == pivot {
+                            if target > pivot {
+                                cursor.advance_to(target);
+                            } else {
+                                // The block ends at u32::MAX: no doc id can
+                                // jump past it, so drop just this document.
+                                cursor.advance();
+                            }
+                        }
+                    }
+                } else {
+                    // The document cannot enter the top-k, but the cursors
+                    // cannot jump a range yet: drop just this document.
+                    advance_at(&mut cursors, pivot);
+                }
+                continue;
+            }
+            let contributions = cursors
+                .iter()
+                .filter(|cursor| !cursor.is_exhausted() && cursor.doc_id() == pivot)
+                .map(|cursor| (cursor.term_index, cursor.contribution()))
+                .collect();
+            top.offer(pivot, canonical_score(contributions));
+            stats.docs_scored += 1;
+            advance_at(&mut cursors, pivot);
+        }
+        (top.into_sorted(), stats)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{MaxScore, Wand};
+    use super::{BlockMaxWand, MaxScore, Wand};
     use crate::bm25::{Bm25, Bm25Params, ScoredDoc};
     use crate::index::InMemoryIndex;
 
@@ -519,20 +699,27 @@ mod tests {
         let ks = [1, 5, 10, 50];
         let mut wand_pruned = false;
         let mut maxscore_pruned = false;
+        let mut bmw_pruned = false;
+        let mut wand_total = 0usize;
+        let mut maxscore_total = 0usize;
+        let mut bmw_total = 0usize;
         for case in 0..200 {
             let index = random_corpus(&mut rng, vocab);
             let bm25 = Bm25::new(&index, params);
             let wand = Wand::new(&index, params);
             let maxscore = MaxScore::new(&index, params);
+            let bmw = BlockMaxWand::new(&index, params);
             let query = random_query(&mut rng, vocab);
             let k = ks[rng.below(ks.len())];
             let expected = bm25.search(&query, k);
             let exhaustive_docs = matching_docs(&bm25, &query);
             let (wand_results, wand_stats) = wand.search_with_stats(&query, k);
             let (maxscore_results, maxscore_stats) = maxscore.search_with_stats(&query, k);
+            let (bmw_results, bmw_stats) = bmw.search_with_stats(&query, k);
             let context = format!("case {case}: query {query:?}, k {k}");
             assert_same_top_k(&wand_results, &expected, &format!("WAND {context}"));
             assert_same_top_k(&maxscore_results, &expected, &format!("MaxScore {context}"));
+            assert_same_top_k(&bmw_results, &expected, &format!("BMW {context}"));
             assert!(
                 wand_stats.docs_scored <= exhaustive_docs,
                 "WAND scored more documents than exhaustive in {context}"
@@ -541,13 +728,31 @@ mod tests {
                 maxscore_stats.docs_scored <= exhaustive_docs,
                 "MaxScore scored more documents than exhaustive in {context}"
             );
+            assert!(
+                bmw_stats.docs_scored <= exhaustive_docs,
+                "BMW scored more documents than exhaustive in {context}"
+            );
             wand_pruned |= wand_stats.docs_scored < exhaustive_docs;
             maxscore_pruned |= maxscore_stats.docs_scored < exhaustive_docs;
+            bmw_pruned |= bmw_stats.docs_scored < exhaustive_docs;
+            wand_total += wand_stats.docs_scored;
+            maxscore_total += maxscore_stats.docs_scored;
+            bmw_total += bmw_stats.docs_scored;
         }
         assert!(wand_pruned, "WAND never pruned across the 200 cases");
         assert!(
             maxscore_pruned,
             "MaxScore never pruned across the 200 cases"
+        );
+        assert!(bmw_pruned, "BMW never pruned across the 200 cases");
+        // Block maxima never exceed a term's maximum, so BMW's bound is at
+        // least as tight as WAND's and it must not score more documents.
+        assert!(
+            bmw_total <= wand_total,
+            "BMW scored {bmw_total} documents over 200 cases, more than WAND's {wand_total}"
+        );
+        eprintln!(
+            "docs scored over 200 random cases: WAND {wand_total}, MaxScore {maxscore_total}, BMW {bmw_total}"
         );
     }
 
@@ -570,6 +775,7 @@ mod tests {
             let bm25 = Bm25::new(&index, params);
             let wand = Wand::new(&index, params);
             let maxscore = MaxScore::new(&index, params);
+            let bmw = BlockMaxWand::new(&index, params);
             let expected = bm25.search(&query, k);
             assert_same_top_k(
                 &wand.search(&query, k),
@@ -581,12 +787,22 @@ mod tests {
                 &expected,
                 &format!("MaxScore edge query {query:?}, k {k}"),
             );
+            assert_same_top_k(
+                &bmw.search(&query, k),
+                &expected,
+                &format!("BMW edge query {query:?}, k {k}"),
+            );
         }
         // Empty index: every strategy returns nothing.
         let empty = InMemoryIndex::new();
         let query = vec!["alpha".to_owned()];
         assert!(Wand::new(&empty, params).search(&query, 5).is_empty());
         assert!(MaxScore::new(&empty, params).search(&query, 5).is_empty());
+        assert!(
+            BlockMaxWand::new(&empty, params)
+                .search(&query, 5)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -610,8 +826,17 @@ mod tests {
         let (wand_results, wand_stats) = Wand::new(&index, params).search_with_stats(&query, 1);
         let (maxscore_results, maxscore_stats) =
             MaxScore::new(&index, params).search_with_stats(&query, 1);
+        let (bmw_results, bmw_stats) =
+            BlockMaxWand::new(&index, params).search_with_stats(&query, 1);
         assert_same_top_k(&wand_results, &expected, "WAND crafted case");
         assert_same_top_k(&maxscore_results, &expected, "MaxScore crafted case");
+        assert_same_top_k(&bmw_results, &expected, "BMW crafted case");
+        assert!(
+            bmw_stats.docs_scored <= wand_stats.docs_scored,
+            "BMW scored {} documents, WAND {}",
+            bmw_stats.docs_scored,
+            wand_stats.docs_scored
+        );
         assert!(
             wand_stats.docs_scored < exhaustive_docs,
             "WAND scored {} of {exhaustive_docs} documents",
@@ -643,6 +868,11 @@ mod tests {
             &MaxScore::new(&index, params).search(&query, 3),
             &expected,
             "MaxScore repeats",
+        );
+        assert_same_top_k(
+            &BlockMaxWand::new(&index, params).search(&query, 3),
+            &expected,
+            "BMW repeats",
         );
     }
 }

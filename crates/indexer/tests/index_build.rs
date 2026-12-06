@@ -369,3 +369,25 @@ fn rejects_non_dense_document_ids() {
         }
     ));
 }
+
+#[test]
+fn builder_records_block_statistics() {
+    let dir = test_dir("block-stats");
+    let docs = generated_docs(150);
+    build(&dir, &docs, 1_000_000);
+
+    let mut terms = 0;
+    for entry in fs::read_dir(dir.join(SEGMENTS_DIR)).expect("read segments") {
+        let reader = SegmentReader::open(entry.expect("segment entry").path()).expect("open");
+        for term in reader.terms() {
+            for block in reader.block_index(&term.term).blocks() {
+                // Every block holds at least one posting of a non-empty field,
+                // so both statistics are known and positive.
+                assert!(block.max_tf > 0, "term {} lost its max tf", term.term);
+                assert!(block.min_doc_len > 0, "term {} lost its length", term.term);
+            }
+            terms += 1;
+        }
+    }
+    assert!(terms > 0, "the build wrote no terms");
+}

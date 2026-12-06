@@ -334,26 +334,36 @@ impl IndexBuilder {
             .join(format!("seg-{:06}", self.segments.len()));
         let mut writer = SegmentWriter::create(dir, SegmentMeta::new(self.docs))?;
         let positions_enabled = self.config.positions;
-        for (field, terms) in &mut self.postings {
-            let store_positions = positions_enabled && field.stores_positions();
-            for (term, postings) in terms.iter_mut() {
-                // Documents are added in increasing id order, so this is a
-                // no-op; sorting makes the invariant explicit and keeps the
-                // output deterministic even if that ever changes.
-                postings.sort_unstable_by_key(|posting| posting.doc_id);
-                let key = field.term_key(term);
-                if store_positions {
-                    let list: Vec<(u32, Vec<u32>)> = std::mem::take(postings)
-                        .into_iter()
-                        .map(|posting| (posting.doc_id, posting.positions))
-                        .collect();
-                    writer.add_term_with_positions(&key, &list);
-                } else {
-                    let list: Vec<(u32, u32)> = std::mem::take(postings)
-                        .into_iter()
-                        .map(|posting| (posting.doc_id, posting.tf))
-                        .collect();
-                    writer.add_term(&key, &list);
+        {
+            // Disjoint field borrows: the pending postings are drained while
+            // the per-field document lengths feed the block statistics.
+            let Self {
+                postings,
+                field_lengths,
+                ..
+            } = self;
+            for (field, terms) in postings.iter_mut() {
+                let store_positions = positions_enabled && field.stores_positions();
+                let lengths = field_lengths.get(field).map_or(&[][..], Vec::as_slice);
+                for (term, postings) in terms.iter_mut() {
+                    // Documents are added in increasing id order, so this is a
+                    // no-op; sorting makes the invariant explicit and keeps the
+                    // output deterministic even if that ever changes.
+                    postings.sort_unstable_by_key(|posting| posting.doc_id);
+                    let key = field.term_key(term);
+                    if store_positions {
+                        let list: Vec<(u32, Vec<u32>)> = std::mem::take(postings)
+                            .into_iter()
+                            .map(|posting| (posting.doc_id, posting.positions))
+                            .collect();
+                        writer.add_term_with_positions_and_lengths(&key, &list, lengths);
+                    } else {
+                        let list: Vec<(u32, u32)> = std::mem::take(postings)
+                            .into_iter()
+                            .map(|posting| (posting.doc_id, posting.tf))
+                            .collect();
+                        writer.add_term_with_lengths(&key, &list, lengths);
+                    }
                 }
             }
         }

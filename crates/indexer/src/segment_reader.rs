@@ -18,8 +18,15 @@ use crate::postings::{
 };
 use crate::segment::{
     BLOCK_META_SIZE, FLAG_POSITIONS, FOOTER_MAGIC, FOOTER_SIZE, FORMAT_VERSION, HEADER_SIZE,
-    SEGMENT_FILE, SEGMENT_MAGIC, SegmentError, TERM_FLAG_POSITIONS, crc32,
+    OLDEST_READ_VERSION, SEGMENT_FILE, SEGMENT_MAGIC, SegmentError, TERM_FLAG_POSITIONS, crc32,
 };
+
+/// Size in bytes of a version 2 block metadata entry.
+///
+/// Version 2 stored `first doc id u32, byte offset u64, max score f32`; the
+/// max score was reserved and never filled in, so the reader reports the
+/// statistics as unknown.
+const V2_BLOCK_META_SIZE: usize = 16;
 
 /// One entry of the term dictionary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,7 +160,7 @@ impl SegmentReader {
         if bytes.len() < HEADER_SIZE + FOOTER_SIZE {
             return Err(SegmentError::Truncated);
         }
-        let (doc_count, flags) = Self::parse_header(bytes)?;
+        let (format_version, doc_count, flags) = Self::parse_header(bytes)?;
         let footer_offset = bytes.len() - FOOTER_SIZE;
         let footer = Self::parse_footer(bytes, footer_offset)?;
         Self::validate_layout(&footer, footer_offset)?;
@@ -187,7 +194,7 @@ impl SegmentReader {
                 .ok_or(SegmentError::Corrupt(
                     "block meta range is outside the file",
                 ))?;
-        let blocks = Self::parse_blocks(block_meta_bytes)?;
+        let blocks = Self::parse_blocks(block_meta_bytes, format_version)?;
         let block_starts = Self::block_starts(&terms, &blocks, doc_count)?;
 
         Ok(Self {
@@ -199,8 +206,9 @@ impl SegmentReader {
         })
     }
 
-    /// Validates the fixed header and returns the document count and flags.
-    fn parse_header(bytes: &[u8]) -> Result<(u32, u32), SegmentError> {
+    /// Validates the fixed header and returns the format version, the document
+    /// count and the flags.
+    fn parse_header(bytes: &[u8]) -> Result<(u32, u32, u32), SegmentError> {
         let mut header = Cursor::new(&bytes[..HEADER_SIZE]);
         let magic: [u8; 4] = header
             .take(4)?
@@ -210,7 +218,7 @@ impl SegmentReader {
             return Err(SegmentError::BadMagic { found: magic });
         }
         let format_version = header.u32()?;
-        if format_version != FORMAT_VERSION {
+        if !(OLDEST_READ_VERSION..=FORMAT_VERSION).contains(&format_version) {
             return Err(SegmentError::UnsupportedVersion {
                 found: format_version,
                 supported: FORMAT_VERSION,
@@ -221,7 +229,7 @@ impl SegmentReader {
             return Err(SegmentError::UnsupportedFlags(flags));
         }
         let doc_count = header.u32()?;
-        Ok((doc_count, flags))
+        Ok((format_version, doc_count, flags))
     }
 
     /// Parses the fixed footer.
@@ -399,25 +407,43 @@ impl SegmentReader {
         Ok(terms)
     }
 
-    /// Parses the block metadata section.
-    fn parse_blocks(bytes: &[u8]) -> Result<Vec<BlockMeta>, SegmentError> {
-        if !bytes.len().is_multiple_of(BLOCK_META_SIZE) {
+    /// Parses the block metadata section of a file with `format_version`.
+    fn parse_blocks(bytes: &[u8], format_version: u32) -> Result<Vec<BlockMeta>, SegmentError> {
+        let entry_size = if format_version >= 3 {
+            BLOCK_META_SIZE
+        } else {
+            V2_BLOCK_META_SIZE
+        };
+        if !bytes.len().is_multiple_of(entry_size) {
             return Err(SegmentError::Corrupt(
                 "block meta section is not a multiple of the entry size",
             ));
         }
-        let count = bytes.len() / BLOCK_META_SIZE;
+        let count = bytes.len() / entry_size;
         let mut cursor = Cursor::new(bytes);
         let mut blocks = Vec::with_capacity(count);
         for _ in 0..count {
             let first_doc_id = cursor.u32()?;
             let byte_offset = to_usize(cursor.u64()?)?;
-            let max_score = f32::from_bits(cursor.u32()?);
-            blocks.push(BlockMeta {
-                first_doc_id,
-                byte_offset,
-                max_score,
-            });
+            if format_version >= 3 {
+                let max_tf = cursor.u32()?;
+                let min_doc_len = cursor.u32()?;
+                blocks.push(BlockMeta {
+                    first_doc_id,
+                    byte_offset,
+                    max_tf,
+                    min_doc_len,
+                });
+            } else {
+                // Version 2 reserved a max-score f32 that was never filled in.
+                let _reserved_max_score = cursor.u32()?;
+                blocks.push(BlockMeta {
+                    first_doc_id,
+                    byte_offset,
+                    max_tf: 0,
+                    min_doc_len: 0,
+                });
+            }
         }
         Ok(blocks)
     }
