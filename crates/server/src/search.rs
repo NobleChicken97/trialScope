@@ -5,9 +5,11 @@
 //! non-alphanumerics). For every term the segment posting lists of all eight
 //! field namespaces are merged into one document-frequency table, and a
 //! BM25F-lite score is accumulated: one field set with weight `1.0` per field,
-//! the Lucene IDF form and `k1 = 1.2`, `b = 0.75`. The top `k` documents keep
-//! the engine's deterministic tie-break: score descending, then document id
-//! ascending.
+//! the Lucene IDF form and `k1 = 1.2`, `b = 0.75`. Quoted phrases are matched
+//! exactly from the segment token positions (format v2) instead of being
+//! treated as an AND of their terms; see [`exact_phrase_matches`]. The top `k`
+//! documents keep the engine's deterministic tie-break: score descending, then
+//! document id ascending.
 
 // The public names repeat the module name (`search::SearchResult`), which is
 // the crate API, so the module-name prefix is intentional.
@@ -16,6 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
+use browspriv_engine::InMemoryIndex;
 use browspriv_engine::query::{Clause, Field as QueryField};
 use browspriv_indexer::SegmentError;
 use browspriv_indexer::fields::Field;
@@ -57,6 +60,11 @@ const SNIPPET_ORDER: [Field; 8] = [
 ];
 
 /// One term's contribution to one document's score.
+///
+/// For a quoted phrase the entry reports the phrase as a unit: `term` is the
+/// phrase terms joined by spaces, `idf` is the sum of the terms' IDF, and
+/// `contribution` is the phrase score `pf * sum(idf(t))` (phrase frequency
+/// times summed IDF, the engine formula from CP7), not a per-term BM25 sum.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TermExplanation {
     /// The normalized query term.
@@ -136,6 +144,14 @@ struct TermSpec {
     negated: bool,
 }
 
+/// One quoted phrase clause with two or more terms.
+struct PhraseSpec {
+    /// Index-normalized phrase terms, in order.
+    terms: Vec<String>,
+    /// Whether documents containing the exact phrase are excluded.
+    negated: bool,
+}
+
 /// A structured filter applied to the candidate documents.
 enum MetaFilter {
     /// Recruitment status, matched case-insensitively.
@@ -163,9 +179,12 @@ enum MetaFilter {
 
 /// Runs `query` against the on-disk index and returns at most `k` results.
 ///
-/// Free-text terms are scored BM25-style; quoted phrases and field filters act
-/// as required terms (a phrase is an AND of its terms in v1, since segment
-/// posting lists carry no positions); `-` clauses exclude documents.
+/// Free-text terms are scored BM25-style; quoted phrases are matched exactly
+/// from token positions and scored as `pf * sum(idf)`; field filters act as
+/// required terms; `-` clauses exclude documents. A phrase can only be proven
+/// exact in fields that store positions (title, official title, summary and
+/// eligibility text), so it matches there only; a one-term phrase is a plain
+/// required term.
 ///
 /// # Errors
 ///
@@ -176,6 +195,7 @@ pub fn search(state: &AppState, query: &str, k: usize) -> Result<Vec<SearchResul
     }
     let parsed = browspriv_engine::parse_query(query);
     let mut specs: Vec<TermSpec> = Vec::new();
+    let mut phrases: Vec<PhraseSpec> = Vec::new();
     let mut filters: Vec<MetaFilter> = Vec::new();
 
     for clause in &parsed.clauses {
@@ -184,8 +204,14 @@ pub fn search(state: &AppState, query: &str, k: usize) -> Result<Vec<SearchResul
                 expand_term(term, &ALL_FIELDS, false, *negated, &mut specs);
             }
             Clause::Phrase { terms, negated, .. } => {
-                for term in terms {
-                    expand_term(term, &ALL_FIELDS, true, *negated, &mut specs);
+                let terms = normalize_phrase(terms);
+                if terms.len() == 1 {
+                    expand_term(&terms[0], &ALL_FIELDS, true, *negated, &mut specs);
+                } else if !terms.is_empty() {
+                    phrases.push(PhraseSpec {
+                        terms,
+                        negated: *negated,
+                    });
                 }
             }
             Clause::Filter {
@@ -224,7 +250,7 @@ pub fn search(state: &AppState, query: &str, k: usize) -> Result<Vec<SearchResul
         matched_fields,
         required_sets,
         excluded,
-    } = score_specs(state, &specs)?;
+    } = score_specs(state, &specs, &phrases)?;
 
     let mut candidates: Vec<(u32, f32)> = scores
         .into_iter()
@@ -244,6 +270,7 @@ pub fn search(state: &AppState, query: &str, k: usize) -> Result<Vec<SearchResul
     });
     candidates.truncate(k);
 
+    let snippet_terms = snippet_terms(&parsed);
     let mut results = Vec::with_capacity(candidates.len());
     for (doc_id, score) in candidates {
         let index = doc_index(doc_id);
@@ -251,11 +278,6 @@ pub fn search(state: &AppState, query: &str, k: usize) -> Result<Vec<SearchResul
         let explanation = Explanation {
             terms: explanations.remove(&doc_id).unwrap_or_default(),
         };
-        let terms: Vec<String> = explanation
-            .terms
-            .iter()
-            .map(|term| term.term.clone())
-            .collect();
         let field = matched_fields
             .get(&doc_id)
             .copied()
@@ -266,7 +288,7 @@ pub fn search(state: &AppState, query: &str, k: usize) -> Result<Vec<SearchResul
             status: meta.status.clone(),
             phase: meta.phase.clone(),
             conditions: meta.conditions.clone(),
-            snippet: build_snippet(state, doc_id, field, &terms),
+            snippet: build_snippet(state, doc_id, field, &snippet_terms),
             score,
             explanation,
         });
@@ -288,13 +310,19 @@ struct Scored {
     excluded: BTreeSet<u32>,
 }
 
-/// Scores every expanded term against the segments.
-fn score_specs(state: &AppState, specs: &[TermSpec]) -> Result<Scored, SearchError> {
-    let mut scores: HashMap<u32, f32> = HashMap::new();
-    let mut explanations: HashMap<u32, Vec<TermExplanation>> = HashMap::new();
-    let mut matched_fields: HashMap<u32, Field> = HashMap::new();
-    let mut required_sets: Vec<BTreeSet<u32>> = Vec::new();
-    let mut excluded: BTreeSet<u32> = BTreeSet::new();
+/// Scores every expanded term and quoted phrase against the segments.
+fn score_specs(
+    state: &AppState,
+    specs: &[TermSpec],
+    phrases: &[PhraseSpec],
+) -> Result<Scored, SearchError> {
+    let mut scored = Scored {
+        scores: HashMap::new(),
+        explanations: HashMap::new(),
+        matched_fields: HashMap::new(),
+        required_sets: Vec::new(),
+        excluded: BTreeSet::new(),
+    };
     let mut seen_terms: BTreeSet<String> = BTreeSet::new();
 
     #[allow(clippy::cast_precision_loss)] // 9k documents stay exact in f32.
@@ -314,21 +342,19 @@ fn score_specs(state: &AppState, specs: &[TermSpec]) -> Result<Scored, SearchErr
         }
 
         if spec.negated {
-            excluded.extend(frequencies.keys().copied());
+            scored.excluded.extend(frequencies.keys().copied());
             continue;
         }
         if spec.required {
-            required_sets.push(frequencies.keys().copied().collect());
+            scored
+                .required_sets
+                .push(frequencies.keys().copied().collect());
         }
         if frequencies.is_empty() || !seen_terms.insert(spec.term.clone()) {
             continue;
         }
 
-        #[allow(clippy::cast_precision_loss)] // Posting counts stay far below 2^24.
-        let document_frequency = frequencies.len() as f32;
-        let idf =
-            (1.0 + (document_count - document_frequency + 0.5) / (document_frequency + 0.5)).ln();
-
+        let idf = inverse_document_frequency(document_count, frequencies.len());
         for (doc_id, frequency) in frequencies {
             let index = doc_index(doc_id);
             let length = state.doc_lengths.get(index).copied().unwrap_or(0);
@@ -344,8 +370,9 @@ fn score_specs(state: &AppState, specs: &[TermSpec]) -> Result<Scored, SearchErr
             let contribution =
                 idf * term_frequency * (K1 + 1.0) / (term_frequency + K1 * length_norm);
 
-            *scores.entry(doc_id).or_insert(0.0) += contribution;
-            explanations
+            *scored.scores.entry(doc_id).or_insert(0.0) += contribution;
+            scored
+                .explanations
                 .entry(doc_id)
                 .or_default()
                 .push(TermExplanation {
@@ -354,7 +381,8 @@ fn score_specs(state: &AppState, specs: &[TermSpec]) -> Result<Scored, SearchErr
                     contribution,
                 });
             if let Some(field) = field_hits.get(&doc_id) {
-                matched_fields
+                scored
+                    .matched_fields
                     .entry(doc_id)
                     .and_modify(|current| {
                         if snippet_priority(*field) < snippet_priority(*current) {
@@ -366,13 +394,86 @@ fn score_specs(state: &AppState, specs: &[TermSpec]) -> Result<Scored, SearchErr
         }
     }
 
-    Ok(Scored {
-        scores,
-        explanations,
-        matched_fields,
-        required_sets,
-        excluded,
-    })
+    score_phrases(state, phrases, document_count, &mut scored)?;
+    Ok(scored)
+}
+
+/// Folds exact phrase matches into the accumulated scoring state.
+fn score_phrases(
+    state: &AppState,
+    phrases: &[PhraseSpec],
+    document_count: f32,
+    scored: &mut Scored,
+) -> Result<(), SearchError> {
+    for phrase in phrases {
+        let hits = exact_phrase_matches(state, &phrase.terms)?;
+        if phrase.negated {
+            scored.excluded.extend(hits.keys().copied());
+            continue;
+        }
+        scored.required_sets.push(hits.keys().copied().collect());
+        if hits.is_empty() {
+            continue;
+        }
+
+        let mut idf_sum = 0.0;
+        for term in &phrase.terms {
+            let frequencies = merged_frequencies(state, term, &ALL_FIELDS)?;
+            idf_sum += inverse_document_frequency(document_count, frequencies.len());
+        }
+
+        for (doc_id, hit) in hits {
+            #[allow(clippy::cast_precision_loss)] // Phrase counts stay far below 2^24.
+            let contribution = hit.count as f32 * idf_sum;
+            *scored.scores.entry(doc_id).or_insert(0.0) += contribution;
+            scored
+                .explanations
+                .entry(doc_id)
+                .or_default()
+                .push(TermExplanation {
+                    term: phrase.terms.join(" "),
+                    idf: idf_sum,
+                    contribution,
+                });
+            scored
+                .matched_fields
+                .entry(doc_id)
+                .and_modify(|current| {
+                    if snippet_priority(hit.field) < snippet_priority(*current) {
+                        *current = hit.field;
+                    }
+                })
+                .or_insert(hit.field);
+        }
+    }
+    Ok(())
+}
+
+/// Lucene IDF form shared by the term and phrase scorers.
+fn inverse_document_frequency(document_count: f32, document_frequency: usize) -> f32 {
+    if document_frequency == 0 {
+        return 0.0;
+    }
+    #[allow(clippy::cast_precision_loss)] // Posting counts stay far below 2^24.
+    let document_frequency = document_frequency as f32;
+    (1.0 + (document_count - document_frequency + 0.5) / (document_frequency + 0.5)).ln()
+}
+
+/// Merges the posting lists of `term` over `fields` across all segments.
+fn merged_frequencies(
+    state: &AppState,
+    term: &str,
+    fields: &[Field],
+) -> Result<BTreeMap<u32, u32>, SearchError> {
+    let mut frequencies: BTreeMap<u32, u32> = BTreeMap::new();
+    for segment in &state.segments {
+        for field in fields {
+            for (doc_id, frequency) in segment.postings(&field.term_key(term))? {
+                *frequencies.entry(doc_id).or_insert(0) += frequency;
+            }
+        }
+    }
+    Ok(frequencies)
 }
 
 /// Expands `text` with the index analyzer into term specs.
@@ -466,6 +567,162 @@ fn country_matches(state: &AppState, doc_id: u32, wanted: &str) -> bool {
         })
 }
 
+/// Exact phrase occurrences of one document.
+struct PhraseHit {
+    /// Number of phrase occurrences in the document.
+    count: u32,
+    /// Highest-priority field the phrase occurred in.
+    field: Field,
+}
+
+/// Re-normalizes parser phrase terms with the index analyzer.
+///
+/// The parser tokenizes with the engine tokenizer; the index was built with
+/// [`for_each_token`], so each parser term is split again and the flattened
+/// sequence is what adjacency is checked on.
+fn normalize_phrase(terms: &[String]) -> Vec<String> {
+    let mut normalized = Vec::new();
+    for term in terms {
+        for_each_token(term, |token| normalized.push(token.to_owned()));
+    }
+    normalized
+}
+
+/// Query tokens used for snippet highlighting.
+///
+/// Phrase entries in the explanation name the whole phrase, but a snippet
+/// highlights token by token, so the individual terms of every positive
+/// clause are collected here.
+fn snippet_terms(query: &browspriv_engine::Query) -> Vec<String> {
+    let mut terms = Vec::new();
+    for clause in &query.clauses {
+        match clause {
+            Clause::Term {
+                term,
+                negated: false,
+            }
+            | Clause::Filter {
+                value: term,
+                negated: false,
+                ..
+            } => for_each_token(term, |token| terms.push(token.to_owned())),
+            Clause::Phrase {
+                terms: phrase,
+                negated: false,
+                ..
+            } => terms.extend(normalize_phrase(phrase)),
+            _ => {}
+        }
+    }
+    terms
+}
+
+/// Exact phrase occurrences per document, from the segment position lists.
+///
+/// Only fields that store positions can prove adjacency, so the phrase is
+/// matched in those fields (see [`Field::stores_positions`]); positions are
+/// field-local, so a phrase never matches across fields. For every document
+/// that contains all phrase terms in one field, the stored positions are laid
+/// out as synthetic text (one token per position, filler tokens for the gaps)
+/// and the engine's reference matcher
+/// [`InMemoryIndex::phrase_matches`] verifies `pos + 1`, `pos + 2`, ... in
+/// term order. Gaps longer than the phrase are clamped: no phrase can span
+/// them, so clamping only shortens the text and never changes a match.
+fn exact_phrase_matches(
+    state: &AppState,
+    terms: &[String],
+) -> Result<BTreeMap<u32, PhraseHit>, SearchError> {
+    let mut index = InMemoryIndex::new();
+    let mut owners: Vec<(u32, Field)> = Vec::new();
+    let span = u32::try_from(terms.len()).unwrap_or(u32::MAX);
+    let filler = filler_token(terms);
+
+    for field in ALL_FIELDS
+        .into_iter()
+        .filter(|field| field.stores_positions())
+    {
+        let mut per_term: Vec<BTreeMap<u32, Vec<u32>>> = vec![BTreeMap::new(); terms.len()];
+        for (slot, term) in terms.iter().enumerate() {
+            let key = field.term_key(term);
+            for segment in &state.segments {
+                for (doc_id, mut positions) in segment.postings_with_positions(&key)? {
+                    per_term[slot]
+                        .entry(doc_id)
+                        .or_default()
+                        .append(&mut positions);
+                }
+            }
+        }
+        if per_term.iter().any(BTreeMap::is_empty) {
+            continue;
+        }
+
+        let candidates: Vec<u32> = per_term[0]
+            .keys()
+            .copied()
+            .filter(|doc_id| {
+                per_term
+                    .iter()
+                    .all(|positions| positions.contains_key(doc_id))
+            })
+            .collect();
+        for doc_id in candidates {
+            let mut at: BTreeMap<u32, usize> = BTreeMap::new();
+            for (slot, positions) in per_term.iter().enumerate() {
+                if let Some(list) = positions.get(&doc_id) {
+                    for &position in list {
+                        at.insert(position, slot);
+                    }
+                }
+            }
+
+            let mut text = String::new();
+            let mut previous: Option<u32> = None;
+            for (&position, &slot) in &at {
+                if let Some(previous) = previous {
+                    let gap = (position - previous - 1).min(span);
+                    for _ in 0..gap {
+                        text.push(' ');
+                        text.push_str(&filler);
+                    }
+                }
+                text.push(' ');
+                text.push_str(&terms[slot]);
+                previous = Some(position);
+            }
+
+            let synthetic = u32::try_from(owners.len()).expect("synthetic document ids fit in u32");
+            index.add_document(synthetic, &text);
+            owners.push((doc_id, field));
+        }
+    }
+
+    let mut hits: BTreeMap<u32, PhraseHit> = BTreeMap::new();
+    for (synthetic, count) in index.phrase_matches(terms) {
+        let Ok(index) = usize::try_from(synthetic) else {
+            continue;
+        };
+        let Some(&(doc_id, field)) = owners.get(index) else {
+            continue;
+        };
+        let hit = hits.entry(doc_id).or_insert(PhraseHit { count: 0, field });
+        hit.count += count;
+        if snippet_priority(field) < snippet_priority(hit.field) {
+            hit.field = field;
+        }
+    }
+    Ok(hits)
+}
+
+/// A token that is not one of `terms`, used to fill position gaps.
+fn filler_token(terms: &[String]) -> String {
+    let mut filler = String::from("x");
+    while terms.contains(&filler) {
+        filler.push('x');
+    }
+    filler
+}
+
 #[cfg(test)]
 #[allow(clippy::assert_is_empty)] // `is_empty` reads better than comparing lengths in tests.
 mod tests {
@@ -527,6 +784,55 @@ mod tests {
         assert_eq!(phrase.len(), 2);
         let negated = search(&state, "breast -cancer", 10).expect("search");
         assert!(negated.is_empty());
+    }
+
+    #[test]
+    fn phrase_matches_adjacent_terms_only() {
+        let docs = vec![
+            json!({"nct_id": "NCT00000001", "brief_title": "Breast cancer screening"}),
+            json!({"nct_id": "NCT00000002", "brief_title": "Breast tissue cancer"}),
+        ];
+        let (_dir, state) = state_from_docs(&docs);
+
+        let phrase = search(&state, "\"breast cancer\"", 10).expect("search");
+        assert_eq!(phrase.len(), 1);
+        assert_eq!(phrase[0].nct_id, "NCT00000001");
+
+        let plain = search(&state, "breast cancer", 10).expect("search");
+        assert_eq!(plain.len(), 2, "an unquoted query is still an AND of terms");
+    }
+
+    #[test]
+    fn phrase_does_not_match_across_fields() {
+        let docs = vec![json!({
+            "nct_id": "NCT00000001",
+            "brief_title": "Breast",
+            "summary": "Cancer",
+        })];
+        let (_dir, state) = state_from_docs(&docs);
+        assert!(
+            search(&state, "\"breast cancer\"", 10)
+                .expect("search")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn phrase_explanation_reports_the_phrase_score() {
+        let docs = vec![json!({"nct_id": "NCT00000001", "brief_title": "Breast cancer screening"})];
+        let (_dir, state) = state_from_docs(&docs);
+        let results = search(&state, "\"breast cancer\"", 10).expect("search");
+        assert_eq!(results.len(), 1);
+        let explanation = &results[0].explanation;
+        assert_eq!(explanation.terms.len(), 1);
+        assert_eq!(explanation.terms[0].term, "breast cancer");
+        assert!(explanation.terms[0].idf > 0.0);
+        assert!(
+            (explanation.terms[0].contribution - results[0].score).abs() < 1e-4,
+            "phrase contribution {} vs score {}",
+            explanation.terms[0].contribution,
+            results[0].score
+        );
     }
 
     #[test]

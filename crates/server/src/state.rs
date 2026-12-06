@@ -28,7 +28,7 @@ use crate::rules::{self, RulesError};
 use crate::search::SearchResult;
 
 /// Default index directory, relative to the working directory.
-pub const DEFAULT_INDEX_DIR: &str = "data/indexes/v1";
+pub const DEFAULT_INDEX_DIR: &str = "data/indexes/v2";
 
 /// Default document store directory, relative to the working directory.
 pub const DEFAULT_STORE_DIR: &str = "data/parsed/v1";
