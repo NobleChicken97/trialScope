@@ -123,9 +123,7 @@ def parse_store(
                     kind_counts[criterion["kind"]] += 1
                     polarity_counts[criterion["polarity"]] += 1
                     confidence_counts[criterion["confidence"]] += 1
-                    unstructured += int(
-                        is_unstructured(criterion["kind"], criterion["slots"])
-                    )
+                    unstructured += int(is_unstructured(criterion["kind"], criterion["slots"]))
                 payload = (to_json_line(rule_set) + "\n").encode("utf-8")
                 stream.write(payload)
                 uncompressed_bytes += len(payload)
@@ -176,7 +174,13 @@ def parse_store(
 
 
 def _confidence_key(confidence: float) -> str:
-    return f"{confidence:.1f}"
+    """Exact confidence value as a histogram key.
+
+    ``repr`` is the shortest round-tripping form, so every distinct bucket
+    value keeps its own key (rounding to one or two decimals merges values
+    that differ only below the cut) and ``float(key)`` recovers the value.
+    """
+    return repr(confidence)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -320,9 +320,7 @@ def _raw_matches(
             used[index] = True
         chosen.append((start, end))
     chosen.sort()
-    return [
-        (tokens[start][1], tokens[end - 1][2], start, end) for start, end in chosen
-    ]
+    return [(tokens[start][1], tokens[end - 1][2], start, end) for start, end in chosen]
 
 
 def _mention(text: str, entries: tuple[tuple[str, str, str], ...], start: int, end: int) -> Mention:

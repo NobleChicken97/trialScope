@@ -21,9 +21,12 @@ evidence is 0.5 and a bucket with a handful of rows cannot claim certainty.
 Only buckets with at least :data:`MIN_BUCKET_ROWS` rows are committed below.
 A sparser bucket inherits the nearest committed ancestor: the lookup drops
 features from the right - ``(kind, has_slots, negated, lab_unit_present)`` ->
-``(kind, has_slots, negated)`` -> ``(kind, has_slots)`` -> ``(kind,)`` -> the
-global bucket. The global bucket is always committed, so a value is always
-found.
+``(kind, has_slots, negated)`` -> ``(kind, has_slots)`` -> ``(kind,)`` - then
+falls back to a cross-kind signature bucket, ``(ANY_KIND, has_slots, negated)``,
+which pools every kind with that same slot/negation signature, and finally to
+the global bucket. The signature step is what gives a kind with too few rows of
+its own (performance_status, sex, stage) a measured value instead of the
+global one. The global bucket is always committed, so a value is always found.
 
 The labels are LLM annotators following the protocol, not humans: the table
 measures agreement with an LLM proxy, and it is fitted and evaluated on the
@@ -38,6 +41,9 @@ from typing import Any
 #: Feature order of a bucket key, most specific first.
 FEATURE_NAMES = ("kind", "has_slots", "negated", "lab_unit_present")
 
+#: Wildcard kind of a signature bucket: every kind pooled by (has_slots, negated).
+ANY_KIND = "*"
+
 #: Minimum rows before a bucket's own measurement is used.
 MIN_BUCKET_ROWS = 20
 
@@ -46,9 +52,14 @@ PRIOR_CONFIDENCE = 0.5
 
 #: Committed buckets: key -> (rows, correct, confidence), confidence being
 #: ``(correct + 1) / (rows + 2)``. Every entry has at least
-#: :data:`MIN_BUCKET_ROWS` rows; keys are prefixes of the full feature tuple.
+#: :data:`MIN_BUCKET_ROWS` rows; a key is either a prefix of the full feature
+#: tuple or a signature ``(ANY_KIND, has_slots, negated)``.
 CALIBRATION_TABLE: dict[tuple[object, ...], tuple[int, int, float]] = {
     (): (1644, 552, 0.335966),
+    # Cross-kind signatures: the parent of a kind with no committed bucket.
+    ("*", False, False): (513, 334, 0.650485),
+    ("*", True, False): (999, 189, 0.189810),
+    ("*", True, True): (132, 29, 0.223881),
     ("age",): (98, 91, 0.920000),
     ("comorbidity",): (40, 13, 0.333333),
     ("condition",): (533, 140, 0.263551),
@@ -129,8 +140,14 @@ def bucket_key(kind: str, slots: dict[str, Any]) -> tuple[object, ...]:
 def calibrated_confidence(kind: str, slots: dict[str, Any]) -> float:
     """Measured accuracy of ``(kind, slots)``'s bucket, shrunk and parent-filled."""
     key = bucket_key(kind, slots)
-    for length in range(len(key), -1, -1):
+    for length in range(len(key), 0, -1):
         entry = CALIBRATION_TABLE.get(key[:length])
         if entry is not None:
             return entry[2]
+    signature = CALIBRATION_TABLE.get((ANY_KIND, key[1], key[2]))
+    if signature is not None:
+        return signature[2]
+    global_entry = CALIBRATION_TABLE.get(())
+    if global_entry is not None:
+        return global_entry[2]
     return PRIOR_CONFIDENCE

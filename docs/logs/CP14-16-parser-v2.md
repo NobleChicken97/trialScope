@@ -284,3 +284,73 @@ The remaining full-key buckets have fewer than 20 rows and inherit a parent, e.g
 - The table is derived from the current parser's feature buckets; changing the features or the
   parser output distribution means re-deriving it.
 
+## Follow-up: a confidence source for every kind
+
+> Same label caveat as above: these are LLM annotator labels, not human-verified quality.
+
+`performance_status`, `sex` and `stage` had no committed bucket of their own and inherited the
+global 0.336, and the manifest's confidence histogram rounded to one decimal.
+
+### Signature fallback (`calibration.py`)
+
+- The lookup now tries a pooled cross-kind signature after the kind-specific chain:
+  `(kind, has_slots, negated, lab_unit)` -> `(kind, has_slots, negated)` -> `(kind, has_slots)` ->
+  `(kind,)` -> `('*', has_slots, negated)` -> global. `negated` implies `has_slots`, so only three
+  signatures are reachable; all three are committed, so no kind falls through to the global bucket
+  any more.
+- The whole table was re-derived from a rule store rebuilt from `data/parsed/v1` with both LLM
+  passes pooled (1644 rows, one row per annotator and criterion). All 59 pre-existing entries
+  reproduce exactly - same rows, correct count and confidence - and three signature buckets are
+  new:
+
+| signature | n | accuracy | confidence |
+|---|---:|---:|---:|
+| `('*', False, False)` | 513 | 0.651 | 0.650 |
+| `('*', True, False)` | 999 | 0.189 | 0.190 |
+| `('*', True, True)` | 132 | 0.220 | 0.224 |
+
+### Confidence histogram (`cli.py`)
+
+`_confidence_key` now returns the exact value (`repr`, the shortest round-trip form) instead of
+`f"{confidence:.1f}"`. With one decimal, distinct values shared a key and the manifest kept only
+the last count per key: 9 keys summing to 64,344 of the 133,879 criteria. Two decimals would still
+merge values (0.275488 / 0.277027 / 0.284091 all round to 0.28), so the exact form is used: 37 keys
+summing to all 133,879 criteria.
+
+### Scores: before -> after this change
+
+| metric | v1 before | v1 after | dsv before | dsv after |
+|---|---:|---:|---:|---:|
+| ECE | 0.017 | **0.013** | 0.030 | **0.022** |
+| Brier | 0.173 | **0.170** | 0.170 | **0.167** |
+
+Kind macro F1 (0.778 / 0.789), negation (96.4% / 96.0%) and segmentation (95.6% / 96.0%) are
+unchanged: only the 32 rows of the three kinds moved.
+
+### Per-kind confidence source
+
+| kind | n | accuracy | confidence | source |
+|---|---:|---:|---|---|
+| age | 98 | 0.929 | 0.920 | kind bucket |
+| comorbidity | 40 | 0.325 | 0.333 | kind bucket |
+| condition | 533 | 0.263 | 0.264 | kind bucket |
+| consent | 173 | 0.468 | 0.469 | kind bucket |
+| lab_value | 80 | 0.212 | 0.220 | kind bucket |
+| lifestyle | 61 | 0.164 | 0.175 | kind bucket |
+| medication | 108 | 0.167 | 0.173 | kind bucket |
+| other | 150 | 0.533 | 0.533 | kind bucket |
+| pregnancy | 86 | 0.279 | 0.284 | kind bucket |
+| prior_treatment | 146 | 0.274 | 0.277 | kind bucket |
+| procedure | 137 | 0.139 | 0.144 | kind bucket |
+| performance_status | 14 | 0.857 | 0.650 | signature (False, False) |
+| sex | 8 | 0.750 | 0.650 (6 rows), 0.190 (2) | signature |
+| stage | 10 | 0.100 | 0.650 (4), 0.190 (4), 0.224 (2) | signature |
+
+### Tests
+
+`python/tests/test_eligibility_parser.py` covers the fallback chain (kind bucket beats the
+signature, signature is used when the kind has none, every reachable signature is committed) and
+the histogram keys (one key per distinct confidence, each round-tripping to its value).
+`PYTHONPATH=python .venv/bin/python -m pytest python/tests -q` is green and `ruff check python` is
+clean.
+

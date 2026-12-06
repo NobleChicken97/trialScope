@@ -17,10 +17,11 @@ import zstandard as zstd
 from eligibility_parser.calibration import (
     CALIBRATION_TABLE,
     MIN_BUCKET_ROWS,
+    PRIOR_CONFIDENCE,
     calibrated_confidence,
 )
 from eligibility_parser.classify import KINDS, OTHER, classify
-from eligibility_parser.cli import MANIFEST_FILE, RULES_FILE, parse_store
+from eligibility_parser.cli import MANIFEST_FILE, RULES_FILE, _confidence_key, parse_store
 from eligibility_parser.concepts import (
     ONTOLOGY_DIR_ENV,
     condition_mentions,
@@ -505,13 +506,30 @@ def test_calibration_table_entries_are_shrunk_accuracies() -> None:
 
 def test_calibration_lookup_uses_the_nearest_committed_parent() -> None:
     # 'age' with slots but no lab unit has only 6 rows: not committed, so it
-    # inherits the kind-level value.
+    # inherits the kind-level value - even though a cross-kind signature with
+    # the same (has_slots, negated) shape exists.
     assert ("age", True, False, False) not in CALIBRATION_TABLE
+    assert ("*", True, False) in CALIBRATION_TABLE
     assert calibrated_confidence("age", {"time_window": "within 6 months"}) == 0.92
     # A committed full bucket wins over its ancestors.
     assert calibrated_confidence("consent", {"conditions": ["x"]}) == 0.051724
-    # Nothing measured for this kind: the global bucket.
-    assert calibrated_confidence("sex", {}) == 0.335966
+
+
+def test_calibration_signature_fallback() -> None:
+    # performance_status, sex and stage have too few rows for a kind-level
+    # bucket, so each falls back to the pooled (has_slots, negated) signature
+    # instead of the global bucket.
+    assert calibrated_confidence("performance_status", {}) == 0.650485
+    assert calibrated_confidence("sex", {"conditions": ["x"]}) == 0.189810
+    assert calibrated_confidence("stage", {"conditions": ["x"], "negated": True}) == 0.223881
+    # A kind with no rows at all resolves through the signature pool too.
+    assert calibrated_confidence("not_a_kind", {}) == 0.650485
+    # 'negated' implies 'has_slots', so only these three signatures are
+    # reachable - and all of them are committed; the global bucket is a
+    # safety net, not the value any kind actually uses.
+    for has_slots, negated in ((False, False), (True, False), (True, True)):
+        assert ("*", has_slots, negated) in CALIBRATION_TABLE
+    assert CALIBRATION_TABLE[()] == (1644, 552, 0.335966)
 
 
 def test_parse_trial_mirrors_the_rust_rule_model() -> None:
@@ -576,6 +594,9 @@ def test_cli_parse_store(tmp_path) -> None:
     }
     assert manifest["kind_distribution"] == {"age": 1, "lab_value": 1}
     assert manifest["polarity_distribution"] == {"exclusion": 1, "inclusion": 1}
+    # Exact confidence values, not rounded to one decimal: age-without-slots
+    # and lab-with-unit keep their own keys.
+    assert manifest["confidence_histogram"] == {"0.978723": 1, "0.291667": 1}
     assert manifest["unstructured"]["rate"] == 0.0
     assert (out_dir / MANIFEST_FILE).is_file()
     with (out_dir / RULES_FILE).open("rb") as handle:
@@ -583,6 +604,16 @@ def test_cli_parse_store(tmp_path) -> None:
     lines = raw.decode("utf-8").splitlines()
     assert len(lines) == 2
     assert json.loads(lines[0])["trial_nct"] == "NCT1"
+
+
+def test_confidence_histogram_keys_are_exact_values() -> None:
+    values = {entry[2] for entry in CALIBRATION_TABLE.values()} | {PRIOR_CONFIDENCE}
+    keys = {_confidence_key(value) for value in values}
+    # One key per distinct confidence: rounding to 1 or 2 decimals would merge
+    # values such as 0.275488, 0.277027 and 0.284091.
+    assert len(keys) == len(values)
+    for value in values:
+        assert float(_confidence_key(value)) == value
 
 
 def test_cli_limit(tmp_path) -> None:
