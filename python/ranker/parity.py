@@ -27,8 +27,8 @@ FEATURE_FILES = [
     "target/ranker/features/nfcorpus.jsonl",
     "target/ranker/features/scifact.jsonl",
 ]
-MODEL = "data/models/reranker-v1.txt"
-MANIFEST = "data/models/reranker-v1.manifest.json"
+MODEL = "data/models/reranker-v2.txt"
+MANIFEST = "data/models/reranker-v2.manifest.json"
 BINARY = "target/release/rerank_eval"
 OUT = "target/ranker/parity.jsonl"
 SCORES = "target/ranker/parity-rust-scores.jsonl"

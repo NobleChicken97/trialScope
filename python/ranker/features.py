@@ -13,6 +13,10 @@ term_contrib_0..4  the five largest per-query-term BM25 contributions of the
 doc_length       document length in analyzed tokens
 term_match_count number of distinct query terms occurring in the document
 query_length     number of analyzed query tokens (repeats counted)
+term_match_ratio term_match_count / query_length (0 for an empty query)
+doc_length_rank  percentile of this document's length among the query's
+                 candidates, in [0, 1]: (# candidates strictly shorter) /
+                 (candidates - 1), 0 for a single candidate or all equal
 ===============  =========================================================
 
 ``FEATURES`` is the single source of truth for the order. ``train.py`` and
@@ -32,10 +36,11 @@ engine cannot answer phrase queries on this path (noted again in ADR 013).
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import math
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,6 +54,8 @@ FEATURES: list[str] = [
     "doc_length",
     "term_match_count",
     "query_length",
+    "term_match_ratio",
+    "doc_length_rank",
 ]
 
 TOP_TERMS = 5
@@ -461,12 +468,14 @@ def pair_features(
     bm25_score: float,
     k1: float,
     b: float,
+    doc_length_rank: float = 0.0,
 ) -> tuple[list[float], float]:
     """One feature vector in ``FEATURES`` order plus the full term sum.
 
     The second value is the sum over every matching query term (repeats
     included), i.e. the Python BM25 score for the pair; ``extract`` compares
-    it with the engine's run-file score.
+    it with the engine's run-file score. ``doc_length_rank`` is supplied by
+    the caller because it is relative to the query's other candidates.
     """
     per_term: dict[str, float] = {}
     match_count = 0
@@ -489,8 +498,28 @@ def pair_features(
         float(index.doc_lengths[doc_id]),
         float(match_count),
         float(len(query_terms)),
+        float(match_count) / len(query_terms) if query_terms else 0.0,
+        doc_length_rank,
     ]
     return features, sum(per_term.values())
+
+
+def doc_length_ranks(index: Bm25Index, candidates: Sequence[tuple[str, float]]) -> dict[str, float]:
+    """Percentile of each candidate's length among the query's candidates.
+
+    ``0`` is the shortest candidate and ``1`` the longest; ties share the
+    value of the strictly-shorter count, and a single candidate is ``0``.
+    """
+    lengths = sorted(index.doc_lengths[doc_id] for doc_id, _ in candidates)
+    count = len(lengths)
+    ranks: dict[str, float] = {}
+    for doc_id, _ in candidates:
+        ranks[doc_id] = (
+            bisect.bisect_left(lengths, index.doc_lengths[doc_id]) / (count - 1)
+            if count > 1
+            else 0.0
+        )
+    return ranks
 
 
 @dataclass
@@ -518,11 +547,20 @@ def extract(
     stats = ExtractStats()
     for qid, hits in run.items():
         query_terms = analyze(queries.get(qid, ""))
+        candidates = [(doc_id, score) for doc_id, score in hits if doc_id in index.doc_lengths]
+        length_ranks = doc_length_ranks(index, candidates)
         for rank, (doc_id, score) in enumerate(hits, start=1):
             if doc_id not in index.doc_lengths:
                 continue
             features, python_score = pair_features(
-                index, contribution_cache, query_terms, doc_id, score, k1, b
+                index,
+                contribution_cache,
+                query_terms,
+                doc_id,
+                score,
+                k1,
+                b,
+                length_ranks[doc_id],
             )
             diff = abs(python_score - score)
             stats.pairs += 1

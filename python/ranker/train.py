@@ -162,6 +162,9 @@ def cross_validate(
     all_qrels: dict[str, dict[str, dict[str, int]]],
     folds: int,
     seed: int,
+    params: dict[str, object] | None = None,
+    max_rounds: int = MAX_ROUNDS,
+    feature_names: Sequence[str] | None = None,
 ) -> dict[str, object]:
     """Topic-level CV; returns per-fold and aggregate numbers.
 
@@ -169,9 +172,16 @@ def cross_validate(
     and is evaluated in it, so the BM25 means reproduce the official
     evaluator's numbers (a query with no candidates scores 0). Only groups
     with at least one positive label are used for training.
+
+    ``params`` overrides :data:`PARAMS` (the sweep passes grid points) and
+    ``max_rounds`` caps the boosting rounds; both use the same early-stopping
+    protocol on the held-out fold. ``feature_names`` defaults to
+    :data:`FEATURES` and exists so the ablation can train on a prefix.
     """
     import lightgbm as lgb
 
+    params = dict(PARAMS if params is None else params)
+    names = list(FEATURES if feature_names is None else feature_names)
     collection_qids: dict[str, list[str]] = {
         collection: sorted(qrels) for collection, qrels in all_qrels.items()
     }
@@ -194,7 +204,7 @@ def cross_validate(
             train_x,
             label=train_y,
             group=train_group_sizes,
-            feature_name=FEATURES,
+            feature_name=names,
             free_raw_data=False,
         )
         booster: object | None = None
@@ -208,9 +218,9 @@ def cross_validate(
                 free_raw_data=False,
             )
             booster = lgb.train(
-                PARAMS,
+                params,
                 train_data,
-                num_boost_round=MAX_ROUNDS,
+                num_boost_round=max_rounds,
                 valid_sets=[valid_data],
                 valid_names=["held-out"],
                 callbacks=[
@@ -219,8 +229,8 @@ def cross_validate(
                 ],
             )
         else:
-            booster = lgb.train(PARAMS, train_data, num_boost_round=MAX_ROUNDS)
-        best_iterations.append(booster.best_iteration if booster.best_iteration else MAX_ROUNDS)
+            booster = lgb.train(params, train_data, num_boost_round=max_rounds)
+        best_iterations.append(booster.best_iteration if booster.best_iteration else max_rounds)
 
         scores: dict[str, list[float]] = {}
         if valid_rows:
@@ -244,6 +254,7 @@ def cross_validate(
                 {
                     "collection": collection,
                     "qid": qid,
+                    "fold": number,
                     "reranker": reranker,
                     "bm25": bm25,
                 }
@@ -294,6 +305,7 @@ def cross_validate(
         "folds": fold_records,
         "aggregate": aggregate,
         "best_iterations": best_iterations,
+        "per_query": all_per_query,
     }
 
 
@@ -371,8 +383,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--folds", type=int, default=N_FOLDS)
     parser.add_argument("--seed", type=int, default=SEED)
-    parser.add_argument("--model", default="data/models/reranker-v1.txt")
-    parser.add_argument("--manifest", default="data/models/reranker-v1.manifest.json")
+    parser.add_argument("--model", default="data/models/reranker-v2.txt")
+    parser.add_argument("--manifest", default="data/models/reranker-v2.manifest.json")
     parser.add_argument("--predictions-dir", default="target/ranker/predictions")
     parser.add_argument("--cv-out", default="target/ranker/cv.json")
     args = parser.parse_args(argv)
@@ -398,6 +410,7 @@ def main(argv: list[str] | None = None) -> int:
     # reranker alike when no relevant doc is in the candidate list).
     trainable = [group for group in groups if any(pair.label > 0 for pair in group.pairs)]
     cv = cross_validate(groups, all_qrels, args.folds, args.seed)
+    cv_record = {key: value for key, value in cv.items() if key != "per_query"}
     print(json.dumps(cv["aggregate"], indent=2), file=sys.stderr)
 
     rounds = max(1, round(statistics.fmean(i + 1 for i in cv["best_iterations"])))
@@ -407,7 +420,7 @@ def main(argv: list[str] | None = None) -> int:
         rounds,
         Path(args.model),
         Path(args.manifest),
-        cv,
+        cv_record,
         {"trained_queries": len(trainable), "trained_pairs": sum(len(g.pairs) for g in trainable)},
     )
 
@@ -417,7 +430,7 @@ def main(argv: list[str] | None = None) -> int:
     predictions = write_predictions(groups, booster, Path(args.predictions_dir))
     cv_path = Path(args.cv_out)
     cv_path.parent.mkdir(parents=True, exist_ok=True)
-    cv_path.write_text(json.dumps(cv, indent=2) + "\n", encoding="utf-8", newline="\n")
+    cv_path.write_text(json.dumps(cv_record, indent=2) + "\n", encoding="utf-8", newline="\n")
     for collection, path in predictions.items():
         print(f"{collection}: predictions -> {path}", file=sys.stderr)
     print(f"model -> {args.model}, manifest -> {args.manifest}, cv -> {cv_path}", file=sys.stderr)

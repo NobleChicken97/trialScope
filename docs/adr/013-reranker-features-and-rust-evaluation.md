@@ -151,3 +151,55 @@ short feature vectors and multi-class rejection.
 - Artifacts: `data/models/reranker-v1.txt` (158,502 bytes, 89 trees) and
   `data/models/reranker-v1.manifest.json` (features, label policy, params, CV
   numbers).
+
+## v2 (2026-12-06): query-relative features, sweep and transfer
+
+v2 keeps everything above and adds two cheap features, a hyperparameter
+sweep and a cross-collection transfer measurement. Full tables and commands
+are in [CP19-v2](../logs/CP19-v2.md); this section records the decisions and
+the numbers that change the v1 conclusions.
+
+### Features 9-10
+
+Appended after the v1 nine (the v1 order is unchanged, so `FEATURES[:9]` is
+exactly the v1 set):
+
+| # | feature | definition |
+| --- | --- | --- |
+| 9 | `term_match_ratio` | `term_match_count / query_length` (0 for an empty query) |
+| 10 | `doc_length_rank` | percentile of the document's length among the query's BM25 candidates, in [0, 1] |
+
+`doc_length_rank` is the only query-relative feature: it is computed per
+candidate list at feature-export time. The Rust evaluator is unchanged - it
+consumes exported vectors and checks `feature_names` against the manifest.
+
+### Measured
+
+- Ablation (9 vs 11 features, same protocol): 0.4927 ± 0.0508 ->
+  0.4996 ± 0.0444 overall (+0.0069 ± 0.0139 paired, 3/5 folds, t = 1.11).
+  scifact +0.0174, nfcorpus -0.0032. Kept for the overall mean and the lower
+  spread, not because the gain is proven.
+- Sweep (`num_leaves {7,15,31}`, `min_data_in_leaf {5,20}`,
+  `learning_rate {0.05,0.1}`, 200 rounds, early stopping): no grid point
+  beats the default; the best grid point is 0.4983 vs default 0.4996
+  (-0.0013 ± 0.0089, t = -0.34). The chosen config stays v1's default.
+- Transfer (train on one collection, evaluate the other): nfcorpus -> scifact
+  0.5723 vs BM25 0.6701; scifact -> nfcorpus 0.2901 vs BM25 0.3091. Neither
+  direction transfers - the features are scale-dependent across collections
+  and the reranker needs in-domain data.
+- Final v2 model (96 trees): nfcorpus +0.0000 ± 0.0104 (no measurable gain),
+  scifact +0.0339 ± 0.0266 (paired t = 2.85 across folds).
+- Parity: Python vs LightGBM 2.665e-15, Python vs Rust 2.665e-15 over 200
+  pairs.
+
+### Consequences
+
+- scifact is the one collection with a consistent reranker gain (+0.034);
+  nfcorpus is not (delta 0.0000). Do not claim quality on nfcorpus.
+- Cross-collection transfer is negative in both directions, so the model
+  must be trained per collection (or with collection-normalized features)
+  before it is reused.
+- Hyperparameter tuning is not the lever at this data size; features and
+  in-domain training data are.
+- Artifacts: `data/models/reranker-v2.txt` (171,262 bytes, 96 trees) and
+  `data/models/reranker-v2.manifest.json`. v1's artifacts are untouched.

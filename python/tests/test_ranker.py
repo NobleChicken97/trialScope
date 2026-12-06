@@ -13,8 +13,8 @@ from ranker import features as F
 from ranker import parity, train
 
 REPO = Path(__file__).resolve().parents[2]
-MODEL = REPO / "data" / "models" / "reranker-v1.txt"
-MANIFEST = REPO / "data" / "models" / "reranker-v1.manifest.json"
+MODEL = REPO / "data" / "models" / "reranker-v2.txt"
+MANIFEST = REPO / "data" / "models" / "reranker-v2.manifest.json"
 RUST_BINARY = REPO / "target" / "release" / "rerank_eval"
 
 
@@ -33,7 +33,8 @@ def test_features_are_deterministic_and_fixed_length():
     assert first_stats.max_abs_diff == second_stats.max_abs_diff
     assert len(first[0]["features"]) == len(F.FEATURES)
     assert F.FEATURES[0] == "bm25_score"
-    assert F.FEATURES[-1] == "query_length"
+    assert F.FEATURES[-1] == "doc_length_rank"
+    assert F.FEATURES[9] == "term_match_ratio"
 
 
 def test_top_term_contributions_are_sorted_padded_and_sum_checked():
@@ -52,7 +53,23 @@ def test_top_term_contributions_are_sorted_padded_and_sum_checked():
     assert vector[6] == 6.0  # doc_length
     assert vector[7] == 6.0  # term_match_count
     assert vector[8] == 6.0  # query_length
+    assert vector[9] == 1.0  # term_match_ratio: 6 matched / 6 query terms
+    assert vector[10] == 0.0  # doc_length_rank: one candidate
     assert stats.over_tolerance == 0
+
+
+def test_match_ratio_and_length_rank_are_relative_to_the_query():
+    corpus = {"short": "alpha beta", "long": "alpha beta gamma delta epsilon zeta"}
+    queries = {"q1": "alpha beta missing"}
+    run = {"q1": [("short", 2.0), ("long", 1.0)]}
+    rows, _ = F.extract(corpus, queries, run)
+    by_doc = {row["docid"]: row["features"] for row in rows}
+    # Two of three query terms match in both documents.
+    assert by_doc["short"][9] == pytest.approx(2 / 3)
+    assert by_doc["long"][9] == pytest.approx(2 / 3)
+    # Two candidates: the shortest is 0 and the longest is 1.
+    assert by_doc["short"][10] == 0.0
+    assert by_doc["long"][10] == 1.0
 
 
 def test_fewer_than_five_terms_is_padded_with_zeros():
@@ -127,6 +144,52 @@ def test_topic_folds_cover_every_topic_exactly_once():
     assert len(flat) == len(set(flat))
 
 
+def test_fold_means_average_each_fold_of_both_collections():
+    from ranker import experiments
+
+    cv = {
+        "per_query": [
+            {"collection": "nfcorpus", "fold": 1, "reranker": 0.2},
+            {"collection": "scifact", "fold": 1, "reranker": 0.4},
+            {"collection": "nfcorpus", "fold": 2, "reranker": 0.6},
+            {"collection": "scifact", "fold": 2, "reranker": 0.8},
+        ]
+    }
+    assert experiments.fold_means(cv) == pytest.approx([0.3, 0.7])
+    assert experiments.collection_fold_means(cv, "scifact") == pytest.approx([0.4, 0.8])
+
+
+def test_compare_with_default_needs_consistent_paired_gains():
+    from ranker import experiments
+
+    def record(label, fold_means):
+        return {
+            "config": label,
+            "overrides": {},
+            "mean": sum(fold_means) / 5,
+            "std": 0.0,
+            "fold_means": fold_means,
+            "per_collection": {},
+            "best_iterations": [1] * 5,
+        }
+
+    default = record("default", [0.50] * 5)
+    # +0.01 in every fold with no spread: clearly better than noise.
+    consistent = record("a", [0.51] * 5)
+    # +0.02 on average but loses a fold and varies a lot: not conclusive.
+    noisy = record("b", [0.46, 0.48, 0.50, 0.56, 0.60])
+    result = experiments.compare_with_default([default, consistent, noisy])
+    assert result["best"] == "b"  # highest mean
+    assert result["delta_mean"] == pytest.approx(0.02)
+    assert result["positive_folds"] == 2
+    assert not result["beats_noise"]
+
+    result = experiments.compare_with_default([default, consistent])
+    assert result["best"] == "a"
+    assert result["positive_folds"] == 5
+    assert result["beats_noise"]
+
+
 # ---------------------------------------------------------------------------
 # Cross-language parity
 # ---------------------------------------------------------------------------
@@ -146,8 +209,8 @@ def test_python_tree_walker_matches_lightgbm(model):
     vectors = np.asarray(
         [
             [0.0] * len(model["feature_names"]),
-            [1.0, 0.5, 0.4, 0.3, 0.2, 0.1, 100.0, 3.0, 4.0],
-            [10.0, 2.0, 1.0, 0.5, 0.0, 0.0, 2.0, 1.0, 8.0],
+            [1.0, 0.5, 0.4, 0.3, 0.2, 0.1, 100.0, 3.0, 4.0, 0.75, 0.5],
+            [10.0, 2.0, 1.0, 0.5, 0.0, 0.0, 2.0, 1.0, 8.0, 0.125, 1.0],
         ],
         dtype=np.float64,
     )
