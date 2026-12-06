@@ -1,20 +1,44 @@
 name: CI
 
-# Green skeleton: every job detects what exists and skips cleanly on a fresh
-# repo, so CI is green before any code lands. Jobs grow teeth as the monorepo
-# fills in (see docs/checkpoints.md, CP1).
+# Every job detects what exists and skips cleanly on a fresh checkout, so the
+# workflow stays green before any code lands, and grows teeth as the monorepo
+# fills in (see docs/checkpoints.md, CP1). docs/CI.md maps each job to what it
+# proves, the failure it catches, and a one-command local reproduction.
 #
-# No secrets, no deploy, no AWS: this workflow only lints and tests.
+# No secrets, no deploy, no AWS: this workflow only lints, tests and audits.
 
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  schedule:
+    # Nightly full rebuild and the slow release differential (needs data/).
+    - cron: "17 3 * * *"
 
+# Least privilege: every job only reads the repository.
 permissions:
   contents: read
 
+# One run per ref. A new push cancels the previous run on the same PR branch,
+# but never cancels a run on main, where pushes and the nightly run may overlap.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
 jobs:
   rust:
-    name: Rust
+    name: Rust (${{ matrix.toolchain }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      # One failing toolchain must not hide the other: the MSRV result is the
+      # whole point of the second leg.
+      fail-fast: false
+      matrix:
+        toolchain: [stable, msrv]
     steps:
       - uses: actions/checkout@v4
 
@@ -31,29 +55,109 @@ jobs:
         if: steps.detect.outputs.exists == 'no'
         run: echo "No Cargo.toml at root - skipping Rust job."
 
-      # rust-toolchain.toml pins the channel and components (rustfmt, clippy);
-      # the rustup proxies install that toolchain on first use.
-      - name: Install pinned Rust toolchain
+      # Cargo.toml is the single source of truth for the MSRV
+      # ([workspace.package] rust-version); rust-toolchain.toml pins the
+      # development toolchain. `cargo +<name>` has the highest rustup
+      # precedence, so the matrix leg selects its toolchain explicitly.
+      - name: Resolve the toolchain
+        id: toolchain
         if: steps.detect.outputs.exists == 'yes'
         run: |
-          rustup show
-          cargo --version
+          if [ "${{ matrix.toolchain }}" = "msrv" ]; then
+            version=$(sed -n 's/^rust-version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+            if [ -z "$version" ]; then
+              echo "::error::Cargo.toml has no rust-version - the MSRV leg can not run."
+              exit 1
+            fi
+            echo "name=$version" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=stable" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install the toolchain
+        if: steps.detect.outputs.exists == 'yes'
+        run: |
+          rustup toolchain install "${{ steps.toolchain.outputs.name }}" --profile minimal --component clippy,rustfmt
+          cargo "+${{ steps.toolchain.outputs.name }}" --version
 
       - name: rustfmt --check
-        if: steps.detect.outputs.exists == 'yes'
-        run: cargo fmt --all -- --check
+        if: steps.detect.outputs.exists == 'yes' && matrix.toolchain == 'stable'
+        run: cargo +${{ steps.toolchain.outputs.name }} fmt --all -- --check
 
-      - name: clippy
-        if: steps.detect.outputs.exists == 'yes'
-        run: cargo clippy -- -D warnings
+      - name: clippy (workspace, all targets, warnings are errors)
+        if: steps.detect.outputs.exists == 'yes' && matrix.toolchain == 'stable'
+        run: cargo +${{ steps.toolchain.outputs.name }} clippy --workspace --all-targets -- -D warnings
 
-      - name: test
+      - name: test (debug)
         if: steps.detect.outputs.exists == 'yes'
-        run: cargo test
+        run: cargo +${{ steps.toolchain.outputs.name }} test --workspace
+
+      # Release mode catches what debug hides (optimizations, wrapping
+      # arithmetic, timing) - it found a real abort in the indexer tests.
+      - name: test (release)
+        if: steps.detect.outputs.exists == 'yes' && matrix.toolchain == 'stable'
+        run: cargo +${{ steps.toolchain.outputs.name }} test --workspace --release
+
+      # -D warnings also makes rustdoc::broken_intra_doc_links an error. Two
+      # pre-existing warning classes are allowed until their owners fix them
+      # (see docs/CI.md, "Known gaps").
+      - name: cargo doc (warnings are errors)
+        if: steps.detect.outputs.exists == 'yes' && matrix.toolchain == 'stable'
+        env:
+          RUSTDOCFLAGS: "-D warnings -A rustdoc::private_intra_doc_links -A rustdoc::redundant_explicit_links"
+        run: cargo +${{ steps.toolchain.outputs.name }} doc --workspace --no-deps
+
+  rust-audit:
+    name: Rust dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The audit tools are not part of the project build: run them on stable so
+    # the pinned project toolchain never decides whether the scanners install.
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect Cargo.toml
+        id: detect
+        run: |
+          if [ -f Cargo.toml ]; then
+            echo "exists=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Skip (no Cargo.toml at root)
+        if: steps.detect.outputs.exists == 'no'
+        run: echo "No Cargo.toml at root - skipping the dependency audit."
+
+      # Installed from crates.io with --locked: no third-party action and no
+      # downloaded binary that can drift. Slow, but deterministic.
+      - name: Install cargo-audit and cargo-deny
+        if: steps.detect.outputs.exists == 'yes'
+        run: cargo install cargo-audit cargo-deny --locked
+
+      # Checks Cargo.lock against the RustSec advisory database: a known
+      # vulnerable dependency fails the build.
+      - name: cargo audit
+        if: steps.detect.outputs.exists == 'yes'
+        run: cargo audit
+
+      # Checks the licenses and version requirements declared in deny.toml
+      # (permissive licenses only, no wildcard requirements).
+      - name: cargo deny (licenses, bans)
+        if: steps.detect.outputs.exists == 'yes'
+        run: |
+          if [ -f deny.toml ]; then
+            cargo deny check licenses bans
+          else
+            echo "No deny.toml - skipping cargo deny."
+          fi
 
   python:
     name: Python
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -80,7 +184,7 @@ jobs:
         if: steps.detect.outputs.exists == 'yes'
         run: |
           python -m pip install --upgrade pip
-          python -m pip install ruff pytest
+          python -m pip install ruff pytest pip-audit
           for req in python/requirements*.txt; do
             if [ -f "$req" ]; then python -m pip install -r "$req"; fi
           done
@@ -88,6 +192,12 @@ jobs:
       - name: ruff check
         if: steps.detect.outputs.exists == 'yes'
         run: ruff check python
+
+      # Formatting is part of the style contract: `ruff format python` fixes
+      # every finding, so a failure here is always a one-command fix.
+      - name: ruff format --check
+        if: steps.detect.outputs.exists == 'yes'
+        run: ruff format --check python
 
       - name: pytest
         if: steps.detect.outputs.exists == 'yes'
@@ -103,9 +213,28 @@ jobs:
           fi
           exit "$rc"
 
+      # Known vulnerability in a pinned Python dependency fails the build.
+      - name: pip-audit (requirements.txt)
+        if: steps.detect.outputs.exists == 'yes'
+        run: |
+          if [ -f python/requirements.txt ]; then
+            pip-audit -r python/requirements.txt
+          else
+            echo "No python/requirements.txt - skipping pip-audit."
+          fi
+
+      # mypy is deliberately not enforced yet: a trial run reports 78 errors
+      # in the existing code, far above the "add it only if it is quiet" bar.
+      # Run `mypy python` and revisit when the count is near zero (docs/CI.md).
+      - name: mypy (not enforced yet)
+        if: steps.detect.outputs.exists == 'yes'
+        run: |
+          echo "mypy not enforced: 78 pre-existing errors; see docs/CI.md."
+
   web:
     name: Web
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -139,6 +268,23 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
+      # Runtime dependencies are the ones that ship: a high-severity advisory
+      # there is blocking.
+      - name: npm audit (production dependencies, blocking)
+        if: steps.detect.outputs.exists == 'yes'
+        working-directory: web
+        run: npm audit --omit=dev --audit-level=high
+
+      # The full tree is reported but not blocking while the remaining
+      # advisories are dev-only (build/test tooling, never served).
+      - name: npm audit (all dependencies, report only)
+        if: steps.detect.outputs.exists == 'yes'
+        working-directory: web
+        run: |
+          npm audit --audit-level=high || {
+            echo "::warning::npm audit reported dev-only advisories (see above)."
+          }
+
       - name: Lint
         if: steps.detect.outputs.exists == 'yes'
         working-directory: web
@@ -149,9 +295,15 @@ jobs:
         working-directory: web
         run: npm run test --if-present
 
+      - name: Build
+        if: steps.detect.outputs.exists == 'yes'
+        working-directory: web
+        run: npm run build --if-present
+
   docs:
     name: Docs hygiene
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -176,9 +328,36 @@ jobs:
           fi
           echo "No trailing whitespace in docs/*.md."
 
+      # A moved or renamed document must not leave dangling relative links.
+      - name: Relative Markdown links resolve
+        run: |
+          if [ -f scripts/ci_md_links.sh ]; then
+            bash scripts/ci_md_links.sh
+          else
+            echo "No scripts/ci_md_links.sh - skipping the link check."
+          fi
+
+  security:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      # Grep-based scan with an explicit, documented pattern list
+      # (scripts/ci_secret_scan.sh). No third-party action, no network.
+      - name: Secret-pattern scan
+        run: |
+          if [ -f scripts/ci_secret_scan.sh ]; then
+            bash scripts/ci_secret_scan.sh
+          else
+            echo "No scripts/ci_secret_scan.sh - skipping the secret scan."
+          fi
+
   storage:
     name: Storage
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -209,6 +388,7 @@ jobs:
   gates:
     name: Release gates
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: [rust, python]
     steps:
       - uses: actions/checkout@v4
@@ -310,8 +490,135 @@ jobs:
           fi
           python scripts/eval_gate.py "$@"
 
+      # A short property-style slice: the randomized differential test runs
+      # WAND/MaxScore/BlockMaxWAND against the exhaustive scorer on 200 random
+      # corpora. The 100k-query tier-0 differential is the nightly job.
+      - name: Property-test slice (release)
+        run: |
+          if [ -f Cargo.toml ]; then
+            cargo test --release -p browspriv-engine random_cases_match_the_exhaustive_scorer
+          else
+            echo "No Cargo.toml - skipping the property slice."
+          fi
+
+      # Starts the release server on the fixture index when one is present and
+      # probes liveness and stats. /api/v1/stats must be valid JSON; the trap
+      # guarantees the server is killed even when an assertion fails.
+      - name: Server smoke test (/healthz, /api/v1/stats)
+        run: |
+          set -eu
+          if [ ! -d data/indexes/v2 ] || [ ! -d data/parsed/v1 ]; then
+            echo "No data/indexes/v2 or data/parsed/v1 - skipping the server smoke test."
+            exit 0
+          fi
+          cargo build --release -p browspriv-server
+          ADDR=127.0.0.1:18080
+          ./target/release/browspriv-server --addr "$ADDR" &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT INT TERM
+          ready=0
+          for _ in $(seq 1 60); do
+            if curl -fsS "http://$ADDR/healthz" > /dev/null 2>&1; then ready=1; break; fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "::error::server did not answer /healthz within 60s"
+            exit 1
+          fi
+          health=$(curl -fsS "http://$ADDR/healthz")
+          if [ "$health" != "ok" ]; then
+            echo "::error::/healthz returned '$health', expected 'ok'"
+            exit 1
+          fi
+          mkdir -p target/gates
+          curl -fsS "http://$ADDR/api/v1/stats" > target/gates/stats.json
+          python3 - <<'PY'
+          import json
+          with open("target/gates/stats.json") as fh:
+              stats = json.load(fh)
+          assert stats["documents"] > 0, stats
+          assert stats["segments"] >= 1, stats
+          print(f"stats OK: {stats['documents']} documents, {stats['segments']} segments")
+          PY
+
       # Blocking, unlike the report-mode storage job: the ledger's 15 GB CI
       # threshold is a release gate, not advice.
       - name: Disk check (blocking)
         if: steps.detect.outputs.exists == 'yes'
         run: bash scripts/disk_check.sh
+
+  # Nightly only. The heavy inputs (BEIR zips, the parsed store) are not
+  # committed, so every step detects and skips on a fresh runner; on a runner
+  # that has them this does the full rebuild and the slow differential.
+  nightly:
+    name: Nightly (full rebuild)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    if: github.event_name == 'schedule'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect downloaded data
+        id: detect
+        run: |
+          if [ -d data/judged/beir ] || [ -d data/parsed/v1 ]; then
+            echo "exists=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Skip (no downloaded data)
+        if: steps.detect.outputs.exists == 'no'
+        run: echo "No data/ - skipping the nightly rebuild (data/ is not committed)."
+
+      - name: Install pinned Rust toolchain
+        if: steps.detect.outputs.exists == 'yes'
+        run: |
+          rustup show
+          cargo --version
+
+      # The fixture must be reproducible from the raw BEIR zips: a rebuild that
+      # changes the committed fixture is either non-deterministic or stale.
+      - name: Full fixture rebuild (when BEIR zips exist)
+        if: steps.detect.outputs.exists == 'yes'
+        run: |
+          if compgen -G "data/judged/beir/*.zip" > /dev/null; then
+            PYTHON=python3 bash scripts/make_fixture.sh
+            if ! git diff --exit-code -- fixtures/judged; then
+              echo "::error::fixture rebuild is not deterministic (fixtures/judged changed)"
+              exit 1
+            fi
+          else
+            echo "No BEIR zips under data/judged/beir - skipping the full rebuild."
+          fi
+
+      # The tier-0 differential: 100,000 randomized queries against the
+      # exhaustive scorer (an ignored release test in the engine crate).
+      - name: 100k-query differential (release)
+        if: steps.detect.outputs.exists == 'yes'
+        run: |
+          if [ -f data/parsed/v1/docs.jsonl.zst ]; then
+            cargo test --release -p browspriv-engine hundred_thousand_queries_match_the_exhaustive_scorer -- --ignored
+          else
+            echo "No data/parsed/v1 store - skipping the 100k differential."
+          fi
+
+  # One required check for branch protection: fails when any job failed or
+  # was cancelled. Skipped jobs (fresh repo, nightly off-schedule) pass.
+  ci-status:
+    name: CI status
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs: [rust, rust-audit, python, web, docs, security, storage, gates, nightly]
+    steps:
+      - name: Aggregate job results
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS"
+          if echo "$NEEDS" | grep -Eq '"result": "(failure|cancelled)"'; then
+            echo "::error::at least one needed job failed or was cancelled"
+            exit 1
+          fi
+          echo "All needed jobs passed or were skipped."

@@ -1,0 +1,40 @@
+# cargo-deny configuration - checked in CI by `cargo deny check licenses bans`
+# (see .github/workflows/ci.yml, job "Rust dependency audit", and docs/CI.md).
+#
+# The allow list is the set of permissive licenses actually present in
+# Cargo.lock (derived from the crate sources) plus the standard permissive set
+# the Rust ecosystem uses. Adding a license here is a deliberate act: note the
+# crate that needs it and why the license is acceptable.
+#
+# Deliberately absent: GPL, AGPL, LGPL, MPL and other copyleft licenses. A
+# dependency that only offers one of those must be replaced, not allowed.
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "Unlicense",
+    "Unicode-3.0",
+    "Zlib",
+    "ISC",
+    "CC0-1.0",
+]
+confidence-threshold = 0.8
+
+exceptions = [
+    # serde_urlencoded declares the deprecated "MIT/Apache-2.0" form, which
+    # some parsers read as a single unknown term instead of MIT OR Apache-2.0.
+    { crate = "serde_urlencoded", allow = ["MIT", "Apache-2.0"] },
+]
+
+[bans]
+# Duplicate crate versions are reported but do not fail: the dependency tree
+# legitimately carries several versions of tokio-ecosystem crates, and a
+# duplicate is a size concern, not a correctness one.
+multiple-versions = "warn"
+# A wildcard version requirement makes builds non-reproducible.
+wildcards = "deny"

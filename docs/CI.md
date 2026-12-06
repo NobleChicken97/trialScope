@@ -1,0 +1,115 @@
+# CI
+
+The one workflow is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
+It runs on every push and pull request, and nightly at 03:17 UTC. It never
+deploys, needs no secrets, and every job only reads the repository
+(`permissions: contents: read`).
+
+Two workflow-level settings shape the behaviour:
+
+- **Concurrency** - one run per ref. A new push cancels the previous run on the
+  same pull-request branch, but never on `main`, where a push and the nightly
+  run may overlap.
+- **Skip-if-absent** - every job (and most steps) detects its inputs first and
+  prints a skip line when they are missing. A fresh checkout stays green, and
+  the same workflow grows teeth as code and data land
+  (see [checkpoints.md](checkpoints.md), CP1).
+
+`ci-status` is the single job to require in branch protection: it aggregates
+every other job and fails if any of them failed or was cancelled. A skipped job
+(e.g. nightly outside the schedule) does not fail it.
+
+## Jobs
+
+| Job | What it proves | Failure it is designed to catch |
+| --- | --- | --- |
+| `rust` (matrix: `stable`, `msrv`) | The workspace formats, lints, builds, tests (debug and release), documents and compiles on the MSRV. | A warning-level lint or rustdoc warning, a broken intra-doc link, a release-only bug (the release run caught an abort the debug run hides), or a dependency that silently raises the MSRV. MSRV comes from `rust-version` in `Cargo.toml`, not a second copy in CI. |
+| `rust-audit` | `Cargo.lock` has no known-vulnerable crate, and every dependency license is permissive (`deny.toml`), with no wildcard version requirements. | A withdrawn crate with a RustSec advisory, a copyleft or unknown license entering the dependency tree, a wildcard dependency. |
+| `python` | Python code is lint-clean and format-clean, the test suite passes, and `requirements.txt` has no known-vulnerable pin. | A lint or style drift, a failing parser/ranker test, a vulnerable pinned dependency. |
+| `web` | The frontend installs from the lockfile, lints, tests, builds, and ships no high-severity vulnerable runtime dependency. | A broken component test, a TypeScript/Vite build error, a vulnerable production dependency. Dev-only advisories are reported but not blocking. |
+| `docs` | Markdown uses LF, has no trailing whitespace, and every relative link resolves. | CRLF creeping in, whitespace noise, a link to a renamed or deleted document. |
+| `security` | No obvious secret is committed (`scripts/ci_secret_scan.sh`, documented pattern list). | A private key, cloud key, token or JWT pasted into the tree. |
+| `storage` | The storage ledger is measured and reported against the 15 GB CI threshold. | Storage creep is visible early; this job never blocks (the gate is in `gates`). |
+| `gates` | The CP20 release gates: relevance nDCG@10 vs the committed baseline, eligibility F1, latency and index size against the pre-registered thresholds; the blocking 15 GB storage check; a short randomized differential slice; and a server smoke test (`/healthz`, `/api/v1/stats` as valid JSON). | A relevance, latency or size regression, a storage overrun, a pruning correctness bug, a server that starts but serves broken JSON. |
+| `nightly` | On a runner that has `data/`: the judged fixture rebuilds byte-identically from the BEIR zips, and the 100k-query differential passes in release. | Non-deterministic fixture generation, a pruning-exactness regression at scale. Skips cleanly where `data/` is absent (it is not committed). |
+| `ci-status` | Aggregates the jobs above into one required check. | Any failed or cancelled job being merged while a single green check is required. |
+
+The fixture, thresholds and baseline are documented in
+[benchmarks/ci-fixture.md](benchmarks/ci-fixture.md); the pre-registered gate
+numbers are in [checkpoints.md](checkpoints.md).
+
+## Reproduce locally
+
+Run from the repository root (`/root/projects/trialscope` in WSL2). Each block
+is one command chain that mirrors the job; install the tooling once if needed.
+
+```bash
+# rust - stable leg (fmt, clippy, debug tests, release tests, docs)
+cargo fmt --all -- --check \
+  && cargo clippy --workspace --all-targets -- -D warnings \
+  && cargo test --workspace \
+  && cargo test --workspace --release \
+  && RUSTDOCFLAGS="-D warnings -A rustdoc::private_intra_doc_links -A rustdoc::redundant_explicit_links" cargo doc --workspace --no-deps
+
+# rust - MSRV leg (the version is rust-version in Cargo.toml)
+rustup toolchain install 1.100 --profile minimal && cargo +1.100 test --workspace
+
+# rust-audit (installs the scanners once)
+cargo install cargo-audit cargo-deny --locked && cargo audit && cargo deny check licenses bans
+
+# python (pip-audit is not in .venv by default: .venv/bin/pip install pip-audit)
+.venv/bin/ruff check python \
+  && .venv/bin/ruff format --check python \
+  && .venv/bin/python -m pytest python -q \
+  && .venv/bin/pip-audit -r python/requirements.txt
+
+# web
+cd web && npm ci && npm run lint && npm run test && npm run build && npm audit --omit=dev --audit-level=high
+
+# docs
+grep -rlI --include='*.md' --exclude-dir=.git $'\r' . ; grep -rnE '[[:space:]]+$' docs --include='*.md' ; bash scripts/ci_md_links.sh
+
+# security
+bash scripts/ci_secret_scan.sh
+
+# storage
+bash scripts/disk_check.sh
+
+# gates - relevance/latency (full recipe: docs/benchmarks/ci-fixture.md), then the storage gate
+mkdir -p target/gates/runs target/gates/metrics && cargo build --release -p browspriv-tools --bin beir_eval \
+  && for name in nfcorpus scifact; do ./target/release/beir_eval --corpus "fixtures/judged/$name/corpus.jsonl" --queries "fixtures/judged/$name/queries.jsonl" --out "target/gates/runs/$name.run" --k1 0.9 --b 0.4 --hits 1000 --analysis porter; PYTHONPATH=python .venv/bin/python -m eval.cli --run "target/gates/runs/$name.run" --qrels "fixtures/judged/$name/qrels.tsv" --qrels-format beir --metrics ndcg@10; done \
+  && bash scripts/disk_check.sh
+
+# gates - property slice
+cargo test --release -p browspriv-engine random_cases_match_the_exhaustive_scorer
+
+# gates - server smoke test (needs data/indexes/v2 and data/parsed/v1)
+cargo build --release -p browspriv-server && ./target/release/browspriv-server --addr 127.0.0.1:18080 & sleep 2; curl -fsS http://127.0.0.1:18080/healthz; curl -fsS http://127.0.0.1:18080/api/v1/stats; kill %1
+
+# nightly (needs data/judged/beir/*.zip and data/parsed/v1)
+PYTHON=python3 bash scripts/make_fixture.sh && git diff --exit-code -- fixtures/judged \
+  && cargo test --release -p browspriv-engine hundred_thousand_queries_match_the_exhaustive_scorer -- --ignored
+```
+
+## Decisions and known gaps
+
+- **Action pins** are kept at major tags (`actions/checkout@v4`, ...). Commit
+  SHA pins would be stricter but can only be resolved with network access; pin
+  the SHA when the workflow next changes.
+- **MSRV** is read from `Cargo.toml` at run time (`rust-version = "1.100"`), and
+  the matrix leg selects it with `cargo +<version>` - rustup's highest-
+  precedence override, above `rust-toolchain.toml`.
+- **mypy is not enforced yet**: a trial run reports 78 errors in the existing
+  Python code, far above the "add it only if it is quiet" bar. Revisit when the
+  count is near zero; the workflow prints this reminder instead of running it.
+- **rustdoc** runs with `-D warnings`, but two pre-existing warning classes are
+  allowed: `rustdoc::private_intra_doc_links` and
+  `rustdoc::redundant_explicit_links`. Remove each `-A` once its warnings are
+  fixed.
+- **cargo-audit and cargo-deny** are installed from crates.io with `--locked`
+  rather than pulled from a third-party action or a downloaded binary: slower,
+  but there is nothing that can drift or be compromised between runs.
+- **npm audit** blocks on production dependencies only; the full-tree audit is
+  a warning while the remaining advisories are dev-only build/test tooling.
+- **nightly** needs a runner with `data/` (it is gitignored). On GitHub-hosted
+  runners both steps skip; reproduce it locally with the command above.
