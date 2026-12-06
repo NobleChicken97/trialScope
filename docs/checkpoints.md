@@ -85,11 +85,12 @@ touches is red.
   analysis (nfcorpus -3.9%, scifact -1.3%). With no analysis at all the gap is
   -8.1% / -5.3% and the gate is not met; both numbers are published in
   docs/benchmarks/ours-vs-lucene.md. Porter is the project default (ADR 003).
-- Storage exception (dated 2026-12-06): the ledger is at ~18GB, over the 16GB
-  hard cap, because of the WSL and Docker virtual disks (15.9GB of it) on the
-  development machine. Sparse VHD is enabled and builds are size-optimized; the
-  remaining reclaim (Docker prune / vdisk compaction) is pending the user. The
-  cap is not changed - this is a recorded exception, not a new limit.
+- Storage exception (dated 2026-12-06): the ledger peaked over the 16GB hard
+  cap because of the WSL and Docker virtual disks on the development machine.
+  Docker build cache was pruned (3.8GB) and both vhdx files were compacted by
+  the user; after a cargo/apt clean and fstrim the ledger is 14.48GB, under the
+  15GB CI threshold. The remaining headroom is ~1.5GB, so the full registry
+  snapshot is still deferred - the 9,000-study sample is used instead.
 - Log numbering: docs/logs/CP*.md files were written by work unit, not strictly
   in checkpoint-map order (for example CP8.md holds the BM25F/filter work and
   CP7.md the positions work). The map is authoritative for gates; the logs are

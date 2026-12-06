@@ -26,11 +26,11 @@ Started: 2026-12-06. Updated as work lands.
   only real reclaim is Docker prune and/or vdisk compaction, both pending the
   user. Builds are kept lean (debug info stripped, target cleaned between
   checkpoints) until then.
-- STORAGE UPDATE 2: peak 17.96GB. The user enabled sparse VHD
-  (wsl --manage Ubuntu --set-sparse true) and fstrim was run; only ~30MB was
-  reclaimed (most of the vhdx is genuinely allocated). Cargo profiles now emit
-  no debug info (Cargo.toml) and target/ is cleaned between waves, so growth is
-  bounded. Remaining lever: the 9.6GB Docker vhdx (prune/compact by the user).
+- STORAGE UPDATE 3: Docker build cache pruned (3.8GB) and both vhdx files
+  compacted by the user; cargo/apt cleaned and fstrimmed. Ledger: 14.48GB -
+  under the 15GB CI threshold again (was 18.4GB at the peak). ~1.5GB headroom,
+  so the full registry snapshot stays deferred and the 9,000-study sample
+  remains the working corpus.
 - Repo initialised in WSL2 Ubuntu at /root/projects/trialscope (git init pending the
   toolchain install).
 - WSL toolchain install approved by the user and running (python3, pip, venv, jq, file,
