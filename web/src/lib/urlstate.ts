@@ -1,0 +1,282 @@
+/**
+ * State <-> hash URL serialization for the search and match pages.
+ *
+ * The app is a static build behind a hash router, so shareable page state
+ * lives after the `?` of the hash:
+ *
+ * - search: `#/search?q=diabetes&status=RECRUITING&phase=PHASE3&country=India&age_years=40&sex=female&k=10&rerank=1&expand=1`
+ * - match:  `#/match?p={"a":45,"s":"female","c":["breast cancer"]}` (compact JSON)
+ *
+ * Parsing is defensive: unknown parameters, malformed JSON and values of the
+ * wrong shape are dropped, and absent fields fall back to the page defaults.
+ */
+import type { MatchRequest, MatchSex } from '../api'
+import type { FilterValues } from './filters'
+import {
+  MAX_AGE_YEARS,
+  MIN_AGE_YEARS,
+  PHASE_OPTIONS,
+  SEX_OPTIONS,
+  STATUS_OPTIONS,
+} from './filters'
+
+/** Delay before a page state change is written back to the URL. */
+export const URL_WRITE_DELAY_MS = 250
+
+/** Longest notes text carried in a match link. */
+export const NOTES_URL_LIMIT = 1000
+
+/** Search results per page when the URL does not say otherwise. */
+export const DEFAULT_SEARCH_K = 10
+
+/** Longest free-text search query accepted from a link (the input cap). */
+const QUERY_LIMIT = 512
+
+/** Longest condition / medication / country entry accepted from a link. */
+const ENTRY_LIMIT = 500
+
+/** Search page state carried in the URL. */
+export interface SearchUrlState {
+  query: string
+  filters: FilterValues
+  /** Results per page (`k`). */
+  k: number
+  /** Ranking toggle, kept for links produced by newer builds. */
+  rerank: boolean
+  /** Query expansion toggle, kept for links produced by newer builds. */
+  expand: boolean
+}
+
+/** Match page state carried in the URL. */
+export interface MatchUrlState {
+  profile: MatchRequest
+  /** Whether notes are part of the link (explicit opt-in). */
+  includeNotes: boolean
+}
+
+/** Compact wire shape of a match profile; short keys keep links small. */
+interface CompactMatchProfile {
+  /** age_years */
+  a?: number
+  /** sex */
+  s?: MatchSex
+  /** conditions */
+  c?: string[]
+  /** medications */
+  m?: string[]
+  /** labs: name, value, unit */
+  l?: Array<{ n: string; v: number; u: string }>
+  /** performance_status */
+  ps?: number
+  /** pregnant */
+  pr?: boolean
+  /** notes (only when explicitly shared) */
+  n?: string
+}
+
+/** Query parameters of a hash URL (`#/search?q=x` -> `q=x`). */
+export function hashParams(hash: string): URLSearchParams {
+  const index = hash.indexOf('?')
+  return new URLSearchParams(index === -1 ? '' : hash.slice(index + 1))
+}
+
+/**
+ * Replaces the current history entry with `#/route?params`.
+ *
+ * `replaceState` does not fire `hashchange`, so the page that wrote the URL
+ * is not notified about its own write.
+ */
+export function writeHashParams(
+  route: 'search' | 'match' | 'about',
+  params: URLSearchParams,
+): void {
+  const query = params.toString()
+  window.history.replaceState(
+    null,
+    '',
+    `#/${route}${query === '' ? '' : `?${query}`}`,
+  )
+}
+
+/** Keeps only values the corresponding control could have produced. */
+function knownValue(
+  value: string | null,
+  options: ReadonlyArray<{ value: string }>,
+): string {
+  if (value === null) return ''
+  return options.some((option) => option.value === value) ? value : ''
+}
+
+/** Parses a whole number inside `[min, max]`; anything else is `undefined`. */
+function integerInRange(
+  value: string | null,
+  min: number,
+  max: number,
+): number | undefined {
+  if (value === null || value.trim() === '') return undefined
+  const number = Number(value)
+  if (!Number.isInteger(number) || number < min || number > max) {
+    return undefined
+  }
+  return number
+}
+
+/** Parses an on/off flag (`1` or `true`); anything else is off. */
+function flag(value: string | null): boolean {
+  return value === '1' || value === 'true'
+}
+
+/** The age filter as typed, or empty when it is not a valid age. */
+function ageParam(value: string | null): string {
+  const age = integerInRange(value, MIN_AGE_YEARS, MAX_AGE_YEARS)
+  return age === undefined ? '' : String(age)
+}
+
+/** Serializes search state into hash query parameters, omitting defaults. */
+export function searchStateToParams(state: SearchUrlState): URLSearchParams {
+  const params = new URLSearchParams()
+  const query = state.query.trim()
+  if (query !== '') params.set('q', query)
+  if (state.filters.status !== '') params.set('status', state.filters.status)
+  if (state.filters.phase !== '') params.set('phase', state.filters.phase)
+  if (state.filters.country !== '') params.set('country', state.filters.country)
+  if (state.filters.age !== '') params.set('age_years', state.filters.age)
+  if (state.filters.sex !== '') params.set('sex', state.filters.sex)
+  if (state.k !== DEFAULT_SEARCH_K) params.set('k', String(state.k))
+  if (state.rerank) params.set('rerank', '1')
+  if (state.expand) params.set('expand', '1')
+  return params
+}
+
+/** Parses search state from hash query parameters, ignoring invalid values. */
+export function searchStateFromParams(params: URLSearchParams): SearchUrlState {
+  return {
+    query: (params.get('q') ?? '').slice(0, QUERY_LIMIT),
+    filters: {
+      status: knownValue(params.get('status'), STATUS_OPTIONS),
+      phase: knownValue(params.get('phase'), PHASE_OPTIONS),
+      country: (params.get('country') ?? '').trim().slice(0, ENTRY_LIMIT),
+      age: ageParam(params.get('age_years')),
+      sex: knownValue(params.get('sex'), SEX_OPTIONS),
+    },
+    k: integerInRange(params.get('k'), 1, 100) ?? DEFAULT_SEARCH_K,
+    rerank: flag(params.get('rerank')),
+    expand: flag(params.get('expand')),
+  }
+}
+
+/** True for a plain JSON object. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Trimmed, capped, non-empty strings of a JSON array; `undefined` if none. */
+function stringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const items = value
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim().slice(0, ENTRY_LIMIT))
+    .filter((item) => item !== '')
+  return items.length > 0 ? items : undefined
+}
+
+/** Valid lab rows of a JSON array; `undefined` if none. */
+function labList(value: unknown): MatchRequest['labs'] {
+  if (!Array.isArray(value)) return undefined
+  const labs: NonNullable<MatchRequest['labs']> = []
+  for (const item of value) {
+    if (!isRecord(item)) continue
+    const name = typeof item.n === 'string' ? item.n.trim().slice(0, 80) : ''
+    const unit = typeof item.u === 'string' ? item.u.trim().slice(0, 20) : ''
+    const number = typeof item.v === 'number' ? item.v : Number.NaN
+    if (name === '' || !Number.isFinite(number)) continue
+    labs.push({ name, value: number, unit })
+  }
+  return labs.length > 0 ? labs : undefined
+}
+
+/** Projects a profile onto the compact wire shape. */
+function compactMatchProfile(
+  profile: MatchRequest,
+  includeNotes: boolean,
+): CompactMatchProfile {
+  const compact: CompactMatchProfile = {}
+  if (profile.age_years !== undefined) compact.a = profile.age_years
+  if (profile.sex !== undefined) compact.s = profile.sex
+  if (profile.conditions !== undefined && profile.conditions.length > 0) {
+    compact.c = profile.conditions
+  }
+  if (profile.medications !== undefined && profile.medications.length > 0) {
+    compact.m = profile.medications
+  }
+  if (profile.labs !== undefined && profile.labs.length > 0) {
+    compact.l = profile.labs.map((lab) => ({
+      n: lab.name,
+      v: lab.value,
+      u: lab.unit,
+    }))
+  }
+  if (profile.performance_status !== undefined) {
+    compact.ps = profile.performance_status
+  }
+  if (profile.pregnant !== undefined) compact.pr = profile.pregnant
+  const notes = profile.notes?.trim() ?? ''
+  if (includeNotes && notes !== '') compact.n = notes.slice(0, NOTES_URL_LIMIT)
+  return compact
+}
+
+/**
+ * Serializes match state into hash query parameters.
+ *
+ * Notes are only written when `includeNotes` is set: a link is shareable by
+ * nature, so free-text notes need an explicit opt-in.
+ */
+export function matchStateToParams(state: MatchUrlState): URLSearchParams {
+  const params = new URLSearchParams()
+  const compact = compactMatchProfile(state.profile, state.includeNotes)
+  if (Object.keys(compact).length > 0) params.set('p', JSON.stringify(compact))
+  return params
+}
+
+/** Parses match state from hash query parameters, ignoring invalid values. */
+export function matchStateFromParams(params: URLSearchParams): MatchUrlState {
+  const raw = params.get('p')
+  if (raw === null) return { profile: {}, includeNotes: false }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return { profile: {}, includeNotes: false }
+  }
+  if (!isRecord(parsed)) return { profile: {}, includeNotes: false }
+
+  const profile: MatchRequest = {}
+
+  const age = typeof parsed.a === 'number' ? parsed.a : Number.NaN
+  if (Number.isInteger(age) && age >= MIN_AGE_YEARS && age <= MAX_AGE_YEARS) {
+    profile.age_years = age
+  }
+  if (parsed.s === 'female' || parsed.s === 'male' || parsed.s === 'other') {
+    profile.sex = parsed.s
+  }
+  const conditions = stringList(parsed.c)
+  if (conditions !== undefined) profile.conditions = conditions
+  const medications = stringList(parsed.m)
+  if (medications !== undefined) profile.medications = medications
+  const labs = labList(parsed.l)
+  if (labs !== undefined) profile.labs = labs
+  const performance = typeof parsed.ps === 'number' ? parsed.ps : Number.NaN
+  if (Number.isInteger(performance) && performance >= 0 && performance <= 4) {
+    profile.performance_status = performance
+  }  if (typeof parsed.pr === 'boolean') profile.pregnant = parsed.pr
+
+  const notes =
+    typeof parsed.n === 'string'
+      ? parsed.n.trim().slice(0, NOTES_URL_LIMIT)
+      : ''
+  const includeNotes = notes !== ''
+  if (includeNotes) profile.notes = notes
+
+  return { profile, includeNotes }
+}

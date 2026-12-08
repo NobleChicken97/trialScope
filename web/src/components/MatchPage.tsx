@@ -9,6 +9,14 @@ import type {
   MatchSex,
 } from '../api'
 import { sliceByteSpan } from '../lib/spans'
+import {
+  URL_WRITE_DELAY_MS,
+  hashParams,
+  matchStateFromParams,
+  matchStateToParams,
+  writeHashParams,
+} from '../lib/urlstate'
+import { CopyLinkButton } from './CopyLinkButton'
 import { MatchResultCard } from './MatchResultCard'
 
 /** Results requested per group. The server defaults to 50 and caps at 200. */
@@ -59,17 +67,6 @@ interface FormValues {
   notes: string
 }
 
-const EMPTY_FORM: FormValues = {
-  age: '',
-  sex: '',
-  conditions: '',
-  medications: '',
-  labs: [],
-  performanceStatus: '',
-  pregnant: '',
-  notes: '',
-}
-
 /** Splits comma or newline separated free text into trimmed entries. */
 function splitList(value: string): string[] {
   return value
@@ -108,6 +105,36 @@ function buildRequest(form: FormValues): MatchRequest {
   if (form.pregnant !== '') body.pregnant = form.pregnant === 'yes'
   if (form.notes.trim() !== '') body.notes = form.notes.trim()
   return body
+}
+
+/** The profile carried in a match link: `buildRequest` without the page-level k. */
+function urlProfile(form: FormValues): MatchRequest {
+  const profile = buildRequest(form)
+  delete profile.k
+  return profile
+}
+
+/** Fills the form from a profile parsed out of a link. */
+function formFromProfile(profile: MatchRequest): FormValues {
+  return {
+    age: profile.age_years === undefined ? '' : String(profile.age_years),
+    sex: profile.sex ?? '',
+    conditions: profile.conditions?.join(', ') ?? '',
+    medications: profile.medications?.join(', ') ?? '',
+    labs: (profile.labs ?? []).map((lab, index) => ({
+      key: index + 1,
+      name: lab.name,
+      value: String(lab.value),
+      unit: lab.unit,
+    })),
+    performanceStatus:
+      profile.performance_status === undefined
+        ? ''
+        : String(profile.performance_status),
+    pregnant:
+      profile.pregnant === undefined ? '' : profile.pregnant ? 'yes' : 'no',
+    notes: profile.notes ?? '',
+  }
 }
 
 /** Client-side checks mirroring the server limits. Returns error messages. */
@@ -404,7 +431,13 @@ function MatchGroup({ title, tone, entries, wording, safety }: MatchGroupProps) 
 
 /** Match mode: profile form, client validation and grouped eligibility results. */
 export function MatchPage() {
-  const [form, setForm] = useState<FormValues>(EMPTY_FORM)
+  const [initial] = useState(() =>
+    matchStateFromParams(hashParams(window.location.hash)),
+  )
+  const [form, setForm] = useState<FormValues>(() =>
+    formFromProfile(initial.profile),
+  )
+  const [includeNotes, setIncludeNotes] = useState(initial.includeNotes)
   const [response, setResponse] = useState<MatchResponse | null>(null)
   const [errors, setErrors] = useState<string[]>([])
   const [loading, setLoading] = useState(false)
@@ -414,7 +447,7 @@ export function MatchPage() {
   const [extractError, setExtractError] = useState<string | null>(null)
   const inFlight = useRef<AbortController | null>(null)
   const extractInFlight = useRef<AbortController | null>(null)
-  const nextLabKey = useRef(1)
+  const nextLabKey = useRef((initial.profile.labs?.length ?? 0) + 1)
   const nextExtractedKey = useRef(1)
   const formId = useId()
 
@@ -425,6 +458,39 @@ export function MatchPage() {
     },
     [],
   )
+
+  // Back/forward and hand-edited hashes restore the profile they describe.
+  // Events that parse to the form already shown are ignored.
+  useEffect(() => {
+    function handleHashChange() {
+      const next = matchStateFromParams(hashParams(window.location.hash))
+      const current = matchStateToParams({
+        profile: urlProfile(form),
+        includeNotes,
+      })
+      if (matchStateToParams(next).toString() === current.toString()) return
+      setForm(formFromProfile(next.profile))
+      setIncludeNotes(next.includeNotes)
+      setExtracted([])
+      setExtractError(null)
+      nextLabKey.current = (next.profile.labs?.length ?? 0) + 1
+    }
+    window.addEventListener('hashchange', handleHashChange)
+    return () => window.removeEventListener('hashchange', handleHashChange)
+  }, [form, includeNotes])
+
+  // Keep the URL in step with the form, without flooding the history.
+  useEffect(() => {
+    const params = matchStateToParams({
+      profile: urlProfile(form),
+      includeNotes,
+    })
+    const timer = window.setTimeout(
+      () => writeHashParams('match', params),
+      URL_WRITE_DELAY_MS,
+    )
+    return () => window.clearTimeout(timer)
+  }, [form, includeNotes])
 
   const runMatch = useCallback(async (body: MatchRequest) => {
     inFlight.current?.abort()
@@ -530,6 +596,15 @@ export function MatchPage() {
     const nextErrors = [...validate(form, body), ...extractedErrors]
     setErrors(nextErrors)
     if (nextErrors.length === 0) void runMatch(body)
+  }
+
+  /** Flushes the pending URL write and returns the absolute link. */
+  function copyLink(): string {
+    writeHashParams(
+      'match',
+      matchStateToParams({ profile: urlProfile(form), includeNotes }),
+    )
+    return window.location.href
   }
 
   const total =
@@ -811,6 +886,22 @@ export function MatchPage() {
           {loading ? 'Matching…' : 'Match trials'}
         </button>
       </form>
+
+      <section className="share-profile" aria-labelledby={`${formId}-share`}>
+        <h2 id={`${formId}-share`}>Share this profile</h2>
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={includeNotes}
+            onChange={(event) => setIncludeNotes(event.target.checked)}
+          />
+          Include notes in link
+        </label>
+        <CopyLinkButton
+          getLink={copyLink}
+          warning="The link contains the profile you entered - share it only if that is okay."
+        />
+      </section>
 
       {response && (
         <div className="match-results">

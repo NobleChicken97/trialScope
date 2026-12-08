@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { expectNoA11yViolations } from '../test/a11y'
@@ -165,5 +165,96 @@ describe('SearchPage', () => {
     expect(sex).toBeEnabled()
     expect(age).not.toHaveAttribute('title')
     expect(sex).not.toHaveAttribute('title')
+  })
+
+  it('restores the query and filters from the URL and runs the search', async () => {
+    window.location.hash =
+      '#/search?q=diabetes&status=RECRUITING&age_years=40&sex=female&k=5'
+    const fetchMock = mockApi()
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByText('1,000')
+
+    expect(screen.getByLabelText('Search clinical trials')).toHaveValue(
+      'diabetes',
+    )
+    expect(screen.getByLabelText('Status')).toHaveValue('RECRUITING')
+    expect(screen.getByLabelText('Age (years)')).toHaveValue(40)
+    expect(screen.getByLabelText('Sex')).toHaveValue('female')
+
+    const searchCalls = fetchMock.mock.calls
+      .map(([input]) => String(input))
+      .filter((url) => url.includes('/api/v1/search'))
+    expect(searchCalls.length).toBeGreaterThan(0)
+    const last = new URL(searchCalls[searchCalls.length - 1])
+    expect(last.searchParams.get('q')).toBe('diabetes status:RECRUITING')
+    expect(last.searchParams.get('age_years')).toBe('40')
+    expect(last.searchParams.get('sex')).toBe('female')
+    expect(last.searchParams.get('k')).toBe('5')
+  })
+
+  it('restores the state on back and forward navigation', async () => {
+    mockApi()
+    window.history.replaceState(null, '', '#/search?q=first')
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await waitFor(() =>
+      expect(screen.getByLabelText('Search clinical trials')).toHaveValue(
+        'first',
+      ),
+    )
+
+    window.location.hash = '#/search?q=second&phase=PHASE3'
+    await waitFor(() =>
+      expect(screen.getByLabelText('Search clinical trials')).toHaveValue(
+        'second',
+      ),
+    )
+    expect(screen.getByLabelText('Phase')).toHaveValue('PHASE3')
+
+    window.history.back()
+    await waitFor(() =>
+      expect(screen.getByLabelText('Search clinical trials')).toHaveValue(
+        'first',
+      ),
+    )
+
+    window.history.forward()
+    await waitFor(() =>
+      expect(screen.getByLabelText('Search clinical trials')).toHaveValue(
+        'second',
+      ),
+    )
+  })
+
+  it('copies the current search link to the clipboard', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    const writeText = vi.fn<(text: string) => Promise<void>>(async () => {})
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByText('1,000')
+
+    await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await user.click(screen.getByRole('button', { name: 'Copy link' }))
+
+    expect(writeText).toHaveBeenCalledTimes(1)
+    const copied = writeText.mock.calls[0][0] as string
+    expect(copied).toContain('#/search?q=diabetes')
+    expect(await screen.findByText('Link copied.')).toBeInTheDocument()
   })
 })

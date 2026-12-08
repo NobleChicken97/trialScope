@@ -6,15 +6,21 @@ interface SearchBarProps {
   onSearch: (query: string) => void
   /** True while a search is in flight. */
   busy?: boolean
+  /** Query restored from the URL; the input starts with it. */
+  initialValue?: string
 }
 
 /** Delay before the typed query is searched automatically. */
 const DEBOUNCE_MS = 400
 
 /** Query input with a debounced live search and Enter-to-submit. */
-export function SearchBar({ onSearch, busy = false }: SearchBarProps) {
-  const [value, setValue] = useState('')
-  const lastSearched = useRef('')
+export function SearchBar({
+  onSearch,
+  busy = false,
+  initialValue = '',
+}: SearchBarProps) {
+  const [value, setValue] = useState(initialValue)
+  const lastSearched = useRef(initialValue.trim())
 
   useEffect(() => {
     const query = value.trim()

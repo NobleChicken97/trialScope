@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { MatchPage } from './MatchPage'
@@ -406,5 +406,99 @@ describe('MatchPage', () => {
     await screen.findByLabelText('Extracted Age')
 
     await expectNoA11yViolations(container)
+  })
+
+  it('restores the profile from the URL', async () => {
+    window.location.hash =
+      '#/match?p=' +
+      encodeURIComponent(
+        JSON.stringify({
+          a: 45,
+          s: 'female',
+          c: ['breast cancer', 'diabetes'],
+          m: ['metformin'],
+          l: [{ n: 'creatinine', v: 1.2, u: 'mg/dL' }],
+          ps: 1,
+          pr: false,
+          n: 'restored notes',
+        }),
+      )
+    render(<MatchPage />)
+
+    expect(screen.getByLabelText('Age (years)')).toHaveValue(45)
+    expect(screen.getByLabelText('Sex')).toHaveValue('female')
+    expect(screen.getByLabelText('Conditions')).toHaveValue(
+      'breast cancer, diabetes',
+    )
+    expect(screen.getByLabelText('Medications')).toHaveValue('metformin')
+    expect(screen.getByLabelText('Lab name 1')).toHaveValue('creatinine')
+    expect(screen.getByLabelText('Performance status (ECOG)')).toHaveValue('1')
+    expect(screen.getByLabelText('Pregnant')).toHaveValue('no')
+    expect(screen.getByLabelText('Free-text notes')).toHaveValue(
+      'restored notes',
+    )
+    expect(screen.getByLabelText('Include notes in link')).toBeChecked()
+  })
+
+  it('restores the profile on back and forward navigation', async () => {
+    window.history.replaceState(
+      null,
+      '',
+      '#/match?p=' + encodeURIComponent(JSON.stringify({ a: 30 })),
+    )
+    render(<MatchPage />)
+    expect(screen.getByLabelText('Age (years)')).toHaveValue(30)
+
+    window.location.hash =
+      '#/match?p=' + encodeURIComponent(JSON.stringify({ a: 60, s: 'male' }))
+    await waitFor(() =>
+      expect(screen.getByLabelText('Age (years)')).toHaveValue(60),
+    )
+
+    window.history.back()
+    await waitFor(() =>
+      expect(screen.getByLabelText('Age (years)')).toHaveValue(30),
+    )
+
+    window.history.forward()
+    await waitFor(() =>
+      expect(screen.getByLabelText('Age (years)')).toHaveValue(60),
+    )
+  })
+
+  it('copies a link without notes by default and with notes when checked', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    const writeText = vi.fn<(text: string) => Promise<void>>(async () => {})
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+    render(<MatchPage />)
+
+    await user.type(screen.getByLabelText('Age (years)'), '45')
+    await user.type(
+      screen.getByLabelText('Free-text notes'),
+      'a private note',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Copy link' }))
+    expect(writeText).toHaveBeenCalledTimes(1)
+    const withoutNotes = writeText.mock.calls[0][0] as string
+    expect(withoutNotes).not.toContain('private')
+    expect(withoutNotes).toContain('%22a%22%3A45')
+
+    await user.click(screen.getByLabelText('Include notes in link'))
+    await user.click(screen.getByRole('button', { name: 'Copy link' }))
+    const withNotes = writeText.mock.calls[1][0] as string
+    expect(withNotes).toContain('private')
+    expect(withNotes).toContain('note')
+
+    expect(await screen.findByText('Link copied.')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'The link contains the profile you entered - share it only if that is okay.',
+      ),
+    ).toBeInTheDocument()
   })
 })
