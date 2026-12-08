@@ -69,6 +69,24 @@ impl Histogram {
     }
 }
 
+/// Aggregated latency summary over every route, derived from the duration
+/// histogram.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LatencySnapshot {
+    /// Estimated 50th percentile, in milliseconds.
+    pub p50_ms: f64,
+    /// Estimated 95th percentile, in milliseconds.
+    pub p95_ms: f64,
+    /// Estimated 99th percentile, in milliseconds.
+    pub p99_ms: f64,
+    /// Total number of observations.
+    pub count: u64,
+    /// `[upper bound in ms, cumulative observations]` per finite bucket.
+    ///
+    /// Observations above the highest bound are counted in `count` only.
+    pub buckets: Vec<[u64; 2]>,
+}
+
 /// Atomic counters and mutex-guarded labeled series for one server instance.
 pub struct Metrics {
     /// `http_requests_total{route,status}`.
@@ -170,6 +188,46 @@ impl Metrics {
     /// Counts one request rejected by the rate limiter.
     pub fn rate_limited(&self) {
         self.rate_limited.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Latency summary of the request-duration histogram, aggregated over
+    /// every route.
+    ///
+    /// Percentiles are estimated from the fixed buckets with linear
+    /// interpolation inside the bucket that holds the rank (the same estimate
+    /// as Prometheus `histogram_quantile`). An empty registry reports zeros.
+    #[must_use]
+    pub fn latency_snapshot(&self) -> LatencySnapshot {
+        let durations = self
+            .durations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut observed = [0_u64; DURATION_BUCKETS.len()];
+        let mut count = 0_u64;
+        for histogram in durations.values() {
+            count = count.saturating_add(histogram.count);
+            for (total, bucket) in observed.iter_mut().zip(histogram.buckets) {
+                *total = total.saturating_add(bucket);
+            }
+        }
+        drop(durations);
+
+        let mut cumulative = 0_u64;
+        let buckets: Vec<[u64; 2]> = DURATION_BUCKETS
+            .iter()
+            .zip(observed)
+            .map(|((_, bound_ms), bucket)| {
+                cumulative = cumulative.saturating_add(bucket);
+                [*bound_ms, cumulative]
+            })
+            .collect();
+        LatencySnapshot {
+            p50_ms: percentile(&buckets, count, 0.50),
+            p95_ms: percentile(&buckets, count, 0.95),
+            p99_ms: percentile(&buckets, count, 0.99),
+            count,
+            buckets,
+        }
     }
 
     /// Renders every registered series in the Prometheus text format.
@@ -280,6 +338,34 @@ impl Metrics {
     }
 }
 
+/// Estimated value at quantile `q` (`0.0..=1.0`) from cumulative buckets.
+///
+/// The rank `q * count` is interpolated linearly inside the bucket that
+/// contains it, exactly like Prometheus `histogram_quantile`; a rank in the
+/// `+Inf` tail reports the highest finite bound.
+#[allow(clippy::cast_precision_loss)] // Counts and millisecond bounds are exact in f64.
+fn percentile(buckets: &[[u64; 2]], count: u64, q: f64) -> f64 {
+    if count == 0 {
+        return 0.0;
+    }
+    let rank = q * count as f64;
+    let mut lower_bound = 0.0_f64;
+    let mut lower_count = 0_u64;
+    for &[bound, cumulative] in buckets {
+        if cumulative as f64 >= rank {
+            let in_bucket = cumulative.saturating_sub(lower_count);
+            if in_bucket == 0 {
+                return bound as f64;
+            }
+            let fraction = (rank - lower_count as f64) / in_bucket as f64;
+            return lower_bound + (bound as f64 - lower_bound) * fraction;
+        }
+        lower_bound = bound as f64;
+        lower_count = cumulative;
+    }
+    lower_bound
+}
+
 /// Appends the histogram series of one route: cumulative buckets, `+Inf`,
 /// sum and count.
 fn push_histogram(out: &mut String, route: &str, histogram: &Histogram) {
@@ -347,7 +433,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::time::Duration;
 
-    use super::{Metrics, escape_label};
+    use super::{DURATION_BUCKETS, Metrics, escape_label};
 
     /// One parsed exposition sample: name, labels and value.
     type Sample = (String, BTreeMap<String, String>, f64);
@@ -542,6 +628,80 @@ mod tests {
                 &[("route", "/api/v1/match"), ("le", "+Inf")]
             ),
             Some(1.0)
+        );
+    }
+
+    #[test]
+    fn latency_snapshot_interpolates_percentiles_across_routes() {
+        let metrics = Metrics::new("v-test");
+        metrics.observe_request("/api/v1/search", 200, Duration::from_millis(3));
+        metrics.observe_request("/api/v1/search", 200, Duration::from_millis(12));
+        metrics.observe_request("/api/v1/match", 200, Duration::from_millis(30));
+        metrics.observe_request("/api/v1/match", 200, Duration::from_millis(60));
+        metrics.observe_request("/api/v1/match", 200, Duration::from_millis(500));
+
+        let snapshot = metrics.latency_snapshot();
+        assert_eq!(snapshot.count, 5);
+        assert_eq!(
+            snapshot.buckets,
+            vec![
+                [1, 0],
+                [5, 1],
+                [10, 1],
+                [20, 2],
+                [40, 3],
+                [100, 4],
+                [300, 4],
+                [1000, 5],
+            ]
+        );
+        // p50 rank 2.5 lands halfway through the le=40 bucket (20..40);
+        // p95 rank 4.75 and p99 rank 4.95 land in the le=1000 bucket
+        // (300..1000) at three quarters and 95 hundredths.
+        assert!((snapshot.p50_ms - 30.0).abs() < 1e-9, "{}", snapshot.p50_ms);
+        assert!(
+            (snapshot.p95_ms - 825.0).abs() < 1e-9,
+            "{}",
+            snapshot.p95_ms
+        );
+        assert!(
+            (snapshot.p99_ms - 965.0).abs() < 1e-9,
+            "{}",
+            snapshot.p99_ms
+        );
+    }
+
+    #[test]
+    fn empty_registry_reports_zero_latency() {
+        let snapshot = Metrics::new("v-test").latency_snapshot();
+        assert_eq!(snapshot.count, 0);
+        assert_eq!(snapshot.p50_ms, 0.0);
+        assert_eq!(snapshot.p95_ms, 0.0);
+        assert_eq!(snapshot.p99_ms, 0.0);
+        let expected: Vec<[u64; 2]> = DURATION_BUCKETS
+            .iter()
+            .map(|(_, bound)| [*bound, 0])
+            .collect();
+        assert_eq!(snapshot.buckets, expected);
+    }
+
+    #[test]
+    fn latency_in_the_infinite_tail_reports_the_highest_bound() {
+        let metrics = Metrics::new("v-test");
+        metrics.observe_request("/api/v1/search", 200, Duration::from_millis(1500));
+
+        let snapshot = metrics.latency_snapshot();
+        assert_eq!(snapshot.count, 1);
+        // The observation is beyond the last finite bucket, so it counts in
+        // `count` but in no bucket.
+        assert_eq!(
+            snapshot.buckets.iter().map(|bucket| bucket[1]).sum::<u64>(),
+            0
+        );
+        assert!(
+            (snapshot.p50_ms - 1000.0).abs() < 1e-9,
+            "{}",
+            snapshot.p50_ms
         );
     }
 

@@ -210,6 +210,36 @@ impl From<RawPolarity> for Polarity {
     }
 }
 
+/// Wire spelling of a criterion polarity, matching the on-disk names.
+#[must_use]
+pub fn polarity_name(polarity: Polarity) -> &'static str {
+    match polarity {
+        Polarity::Inclusion => "inclusion",
+        Polarity::Exclusion => "exclusion",
+    }
+}
+
+/// Wire spelling of a criterion kind, matching the on-disk `snake_case` names.
+#[must_use]
+pub fn kind_name(kind: CriterionKind) -> &'static str {
+    match kind {
+        CriterionKind::Age => "age",
+        CriterionKind::Sex => "sex",
+        CriterionKind::Condition => "condition",
+        CriterionKind::Stage => "stage",
+        CriterionKind::PriorTreatment => "prior_treatment",
+        CriterionKind::Medication => "medication",
+        CriterionKind::LabValue => "lab_value",
+        CriterionKind::PerformanceStatus => "performance_status",
+        CriterionKind::Pregnancy => "pregnancy",
+        CriterionKind::Comorbidity => "comorbidity",
+        CriterionKind::Procedure => "procedure",
+        CriterionKind::Lifestyle => "lifestyle",
+        CriterionKind::Consent => "consent",
+        CriterionKind::Other => "other",
+    }
+}
+
 impl From<RawKind> for CriterionKind {
     fn from(raw: RawKind) -> Self {
         match raw {
@@ -325,11 +355,11 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use browspriv_eligibility::{
-        CriterionKind, Evaluation, LabComparator, LabValue, PatientProfile, Polarity,
+        Criterion, CriterionKind, Evaluation, LabComparator, LabValue, PatientProfile, Polarity,
         evaluate_criterion,
     };
 
-    use super::{RULES_FILE, RulesError, load_rules};
+    use super::{RULES_FILE, RawCriterion, RulesError, kind_name, load_rules, polarity_name};
 
     /// Writes `lines` as a zstd-compressed rules file and returns its path.
     fn write_rules(dir: &Path, lines: &[&str]) -> PathBuf {
@@ -475,5 +505,40 @@ mod tests {
         let dir = tempfile::tempdir().expect("temporary directory");
         let error = load_rules(&dir.path().join("absent.jsonl.zst")).expect_err("missing file");
         assert!(matches!(error, RulesError::Io(_)));
+    }
+
+    #[test]
+    fn wire_names_match_the_on_disk_spelling() {
+        let kinds = [
+            (CriterionKind::Age, "age"),
+            (CriterionKind::Sex, "sex"),
+            (CriterionKind::Condition, "condition"),
+            (CriterionKind::Stage, "stage"),
+            (CriterionKind::PriorTreatment, "prior_treatment"),
+            (CriterionKind::Medication, "medication"),
+            (CriterionKind::LabValue, "lab_value"),
+            (CriterionKind::PerformanceStatus, "performance_status"),
+            (CriterionKind::Pregnancy, "pregnancy"),
+            (CriterionKind::Comorbidity, "comorbidity"),
+            (CriterionKind::Procedure, "procedure"),
+            (CriterionKind::Lifestyle, "lifestyle"),
+            (CriterionKind::Consent, "consent"),
+            (CriterionKind::Other, "other"),
+        ];
+        for (kind, name) in kinds {
+            assert_eq!(kind_name(kind), name);
+            // The same spelling deserializes back into the same kind.
+            let raw: RawCriterion = serde_json::from_value(serde_json::json!({
+                "id": 1,
+                "polarity": "exclusion",
+                "kind": name,
+            }))
+            .expect("raw criterion");
+            let criterion = Criterion::from(raw);
+            assert_eq!(criterion.kind, kind, "{name}");
+            assert_eq!(criterion.polarity, Polarity::Exclusion, "{name}");
+        }
+        assert_eq!(polarity_name(Polarity::Inclusion), "inclusion");
+        assert_eq!(polarity_name(Polarity::Exclusion), "exclusion");
     }
 }

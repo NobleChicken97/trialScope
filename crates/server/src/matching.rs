@@ -12,8 +12,8 @@ use std::fmt;
 use std::time::Instant;
 
 use browspriv_eligibility::{
-    LabValue, MAY_BE_ELIGIBLE_WORDING, MatchConfig, PatientProfile, Sex, Verdict, evaluate_ruleset,
-    explain,
+    Criterion, LabValue, MAY_BE_ELIGIBLE_WORDING, MatchConfig, PatientProfile, Sex, Verdict,
+    evaluate_ruleset, explain,
 };
 use serde::{Deserialize, Serialize};
 
@@ -167,6 +167,17 @@ impl MatchRequest {
     }
 }
 
+/// One criterion's structured explanation, beside its rendered line.
+#[derive(Debug, Serialize)]
+pub struct CriterionExplanation {
+    /// Rendered one-line explanation, unchanged from earlier versions.
+    pub line: String,
+    /// Original criterion text from the rule set.
+    pub text: String,
+    /// Criterion kind, on-disk spelling (`age`, `lab_value`, ...).
+    pub kind: &'static str,
+}
+
 /// One grouped match result.
 #[derive(Serialize)]
 pub struct MatchEntry {
@@ -180,8 +191,8 @@ pub struct MatchEntry {
     pub unknown_count: usize,
     /// Criteria that counted against the trial.
     pub violated_count: usize,
-    /// One rendered line per criterion, in rule-set order.
-    pub explanation: Vec<String>,
+    /// One structured explanation per criterion, in rule-set order.
+    pub explanation: Vec<CriterionExplanation>,
     /// Safety statement.
     pub safety: &'static str,
 }
@@ -335,6 +346,23 @@ fn ranked(
             continue;
         };
         let trial = evaluate_ruleset(rules, profile, &config);
+        let criteria: HashMap<u32, &Criterion> = rules
+            .criteria
+            .iter()
+            .map(|criterion| (criterion.id, criterion))
+            .collect();
+        let explanation: Vec<CriterionExplanation> = explain(&trial)
+            .criterion_lines
+            .into_iter()
+            .zip(&trial.reasons)
+            .map(|(line, evaluation)| CriterionExplanation {
+                line,
+                text: criteria
+                    .get(&evaluation.criterion_id)
+                    .map_or_default(|criterion| criterion.text.clone()),
+                kind: crate::rules::kind_name(evaluation.kind),
+            })
+            .collect();
         ranked.push((
             trial.verdict,
             scores.get(&nct_id).copied().unwrap_or(0.0),
@@ -344,7 +372,7 @@ fn ranked(
                 verdict: verdict_key(trial.verdict),
                 unknown_count: trial.unknown_count,
                 violated_count: trial.violated_count,
-                explanation: explain(&trial).criterion_lines,
+                explanation,
                 safety: SAFETY_STATEMENT,
             },
         ));
@@ -500,7 +528,8 @@ mod tests {
             entry
                 .explanation
                 .iter()
-                .any(|line| line.contains("[Age] Satisfied") && line.contains("age_days")),
+                .any(|explained| explained.line.contains("[Age] Satisfied")
+                    && explained.line.contains("age_days")),
             "{:?}",
             entry.explanation
         );

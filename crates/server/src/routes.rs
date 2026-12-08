@@ -24,9 +24,12 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use browspriv_eligibility::{Criterion, RuleSet};
+
 use crate::SAFETY_STATEMENT;
 use crate::logging::{LogEvent, Logger, RequestContext};
 use crate::matching;
+use crate::metrics::LatencySnapshot;
 use crate::profile;
 use crate::rate_limit::{self, RateDecision, RateLimiter};
 use crate::search::{self, AttributeFilter, FilterMode, SearchResult, SexFilter};
@@ -142,8 +145,86 @@ pub struct StatsResponse {
     pub terms: usize,
     /// Number of segments.
     pub segments: usize,
+    /// Request latency summary from the duration histogram.
+    pub latency: LatencyResponse,
     /// Safety statement.
     pub safety: &'static str,
+}
+
+/// Latency summary derived from the request-duration histogram.
+#[derive(Debug, Serialize)]
+pub struct LatencyResponse {
+    /// Estimated 50th percentile, in milliseconds.
+    pub p50_ms: f64,
+    /// Estimated 95th percentile, in milliseconds.
+    pub p95_ms: f64,
+    /// Estimated 99th percentile, in milliseconds.
+    pub p99_ms: f64,
+    /// Total requests observed.
+    pub count: u64,
+    /// `[upper bound in ms, cumulative count]` per finite bucket.
+    pub buckets: Vec<[u64; 2]>,
+}
+
+impl From<LatencySnapshot> for LatencyResponse {
+    fn from(snapshot: LatencySnapshot) -> Self {
+        Self {
+            p50_ms: snapshot.p50_ms,
+            p95_ms: snapshot.p95_ms,
+            p99_ms: snapshot.p99_ms,
+            count: snapshot.count,
+            buckets: snapshot.buckets,
+        }
+    }
+}
+
+/// One parsed criterion returned by the trial detail endpoint.
+#[derive(Debug, Serialize)]
+pub struct CriterionResponse {
+    /// Identifier unique within the trial's rule set.
+    pub id: u32,
+    /// `inclusion` or `exclusion`.
+    pub polarity: &'static str,
+    /// Criterion kind, on-disk spelling (`age`, `lab_value`, ...).
+    pub kind: &'static str,
+    /// Parser confidence in `0.0..=1.0`.
+    pub confidence: f32,
+    /// Original criterion text.
+    pub text: String,
+    /// Byte span of the original text, `[start, end]`.
+    pub span: [u32; 2],
+}
+
+impl From<&Criterion> for CriterionResponse {
+    fn from(criterion: &Criterion) -> Self {
+        Self {
+            id: criterion.id,
+            polarity: crate::rules::polarity_name(criterion.polarity),
+            kind: crate::rules::kind_name(criterion.kind),
+            confidence: criterion.confidence,
+            text: criterion.text.clone(),
+            span: [criterion.span.0, criterion.span.1],
+        }
+    }
+}
+
+/// Cap on the parsed criteria returned by the trial detail endpoint.
+pub const MAX_ELIGIBLE_CRITERIA: usize = 500;
+
+/// Parsed criteria of a trial, sorted by span start and capped at
+/// [`MAX_ELIGIBLE_CRITERIA`].
+///
+/// An absent rule set yields an empty list: trial detail never fails over
+/// missing rules.
+fn eligible_criteria(rules: Option<&RuleSet>) -> Vec<CriterionResponse> {
+    let Some(rules) = rules else {
+        return Vec::new();
+    };
+    let mut criteria: Vec<CriterionResponse> =
+        rules.criteria.iter().map(CriterionResponse::from).collect();
+    criteria.sort_by_key(|criterion| criterion.span[0]);
+    criteria.truncate(MAX_ELIGIBLE_CRITERIA);
+    criteria
 }
 
 /// Error response body.
@@ -397,6 +478,11 @@ async fn trial_handler(
                 "safety".to_owned(),
                 Value::String(SAFETY_STATEMENT.to_owned()),
             );
+            record.insert(
+                "eligible_criteria".to_owned(),
+                serde_json::to_value(eligible_criteria(state.rules.get(&nct_id)))
+                    .unwrap_or_else(|_| Value::Array(Vec::new())),
+            );
             Json(Value::Object(record)).into_response()
         }
         Ok(other) => Json(other).into_response(),
@@ -404,7 +490,8 @@ async fn trial_handler(
     }
 }
 
-/// Stats handler: counts, index version, snapshot date and segment count.
+/// Stats handler: counts, index version, snapshot date, segment count and the
+/// latency summary of the request-duration histogram.
 async fn stats_handler(State(shared): State<Arc<ServerState>>) -> Json<StatsResponse> {
     let state = shared.active();
     Json(StatsResponse {
@@ -413,6 +500,7 @@ async fn stats_handler(State(shared): State<Arc<ServerState>>) -> Json<StatsResp
         snapshot_date: state.snapshot_date.clone(),
         terms: state.term_count,
         segments: state.segments.len(),
+        latency: state.metrics.latency_snapshot().into(),
         safety: SAFETY_STATEMENT,
     })
 }
@@ -677,7 +765,10 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::{ServerConfig, router, router_with_config};
-    use crate::fixtures::{TEST_ADMIN_TOKEN, state_from_docs, swap_fixture, test_state};
+    use crate::fixtures::{
+        TEST_ADMIN_TOKEN, state_from_docs, state_from_docs_and_rules, swap_fixture, test_state,
+        tiny_docs,
+    };
     use crate::logging::LogBuffer;
     use crate::matching::{self, MatchRequest};
     use crate::rate_limit::RateLimiter;
@@ -945,6 +1036,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn trial_detail_lists_the_parsed_criteria() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+
+        let (status, body) = get(&app, "/api/v1/trial/NCT00000001").await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_str(&body).expect("trial JSON");
+        let criteria = value["eligible_criteria"]
+            .as_array()
+            .expect("criteria array");
+        assert_eq!(criteria.len(), 3);
+        let first = &criteria[0];
+        assert_eq!(first["id"], 0);
+        assert_eq!(first["polarity"], "inclusion");
+        assert_eq!(first["kind"], "age");
+        assert_eq!(first["confidence"], 1.0);
+        assert_eq!(first["text"], "Age 18 years or older");
+        assert_eq!(first["span"], serde_json::json!([0, 21]));
+        assert_eq!(criteria[2]["polarity"], "exclusion");
+        assert_eq!(criteria[2]["kind"], "pregnancy");
+    }
+
+    #[tokio::test]
+    async fn trial_detail_criteria_are_sorted_by_span_start() {
+        let rules = vec![serde_json::json!({
+            "trial_nct": "NCT00000001",
+            "criteria": [
+                {"id": 2, "polarity": "exclusion", "kind": "pregnancy", "span": [20, 30], "text": "later"},
+                {"id": 1, "polarity": "inclusion", "kind": "age", "span": [0, 10], "text": "first"},
+            ],
+        })];
+        let (_dir, state) = state_from_docs_and_rules(&tiny_docs(), &rules);
+        let app = router(server(state));
+
+        let (status, body) = get(&app, "/api/v1/trial/NCT00000001").await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_str(&body).expect("trial JSON");
+        let ids: Vec<u64> = value["eligible_criteria"]
+            .as_array()
+            .expect("criteria array")
+            .iter()
+            .map(|criterion| criterion["id"].as_u64().expect("id"))
+            .collect();
+        assert_eq!(ids, vec![1, 2]);
+    }
+
+    #[tokio::test]
+    async fn trial_detail_has_empty_criteria_without_rules() {
+        let (_dir, state) = state_from_docs_and_rules(&tiny_docs(), &[]);
+        let app = router(server(state));
+
+        let (status, body) = get(&app, "/api/v1/trial/NCT00000001").await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_str(&body).expect("trial JSON");
+        assert_eq!(value["eligible_criteria"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn eligible_criteria_are_sorted_and_capped() {
+        use browspriv_eligibility::{Criterion, CriterionKind, Polarity, RuleSet};
+
+        let mut rules = RuleSet::new("NCT00000001");
+        for id in 0..u32::try_from(super::MAX_ELIGIBLE_CRITERIA).expect("fits") + 5 {
+            let mut criterion = Criterion::new(
+                id,
+                Polarity::Inclusion,
+                CriterionKind::Other,
+                format!("criterion {id}"),
+            );
+            // Descending span starts: the last pushed criterion sorts first.
+            criterion.span = (u32::MAX - id, u32::MAX);
+            rules.criteria.push(criterion);
+        }
+
+        let listed = super::eligible_criteria(Some(&rules));
+        assert_eq!(listed.len(), super::MAX_ELIGIBLE_CRITERIA);
+        assert!(
+            listed
+                .windows(2)
+                .all(|pair| pair[0].span[0] <= pair[1].span[0]),
+            "criteria must be sorted by span start"
+        );
+        // The 500 lowest span starts survive: ids 504 down to 5.
+        assert_eq!(listed[0].id, 504);
+        assert_eq!(listed[499].id, 5);
+
+        assert!(super::eligible_criteria(None).is_empty());
+    }
+
+    #[tokio::test]
     async fn stats_and_health() {
         let (_dir, state) = test_state();
         let app = router(server(state));
@@ -953,10 +1134,75 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("\"documents\":3"), "{body}");
         assert!(body.contains("\"segments\""), "{body}");
+        let value: serde_json::Value = serde_json::from_str(&body).expect("stats JSON");
+        let latency = &value["latency"];
+        assert_eq!(latency["count"], 0);
+        assert_eq!(latency["p50_ms"], 0.0);
+        assert_eq!(latency["p95_ms"], 0.0);
+        assert_eq!(latency["p99_ms"], 0.0);
+        let buckets = latency["buckets"].as_array().expect("buckets");
+        assert_eq!(buckets.len(), 8);
+        assert!(buckets.iter().all(|bucket| bucket[1] == 0), "{latency}");
 
         let (status, body) = get(&app, "/healthz").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, "ok");
+    }
+
+    #[tokio::test]
+    async fn stats_reports_the_latency_summary_of_served_requests() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+
+        let (status, _) = get(&app, "/api/v1/search?q=breast%20cancer").await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, body) = get(&app, "/api/v1/stats").await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_str(&body).expect("stats JSON");
+        let latency = &value["latency"];
+        assert_eq!(latency["count"], 1, "{latency}");
+        assert!(latency["p50_ms"].as_f64().expect("p50") > 0.0, "{latency}");
+        let cumulative: Vec<u64> = latency["buckets"]
+            .as_array()
+            .expect("buckets")
+            .iter()
+            .map(|bucket| bucket[1].as_u64().expect("count"))
+            .collect();
+        assert_eq!(cumulative.len(), 8);
+        assert!(
+            cumulative.windows(2).all(|pair| pair[0] <= pair[1]),
+            "{cumulative:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn match_explanations_carry_the_criterion_text_and_kind() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+        let body = serde_json::json!({
+            "age_years": 30,
+            "sex": "female",
+            "conditions": ["breast cancer", "diabetes"],
+        })
+        .to_string();
+
+        let (status, body) = post_json(&app, "/api/v1/match", &body).await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_str(&body).expect("match JSON");
+        let explanation = value["likely_eligible"][0]["explanation"]
+            .as_array()
+            .expect("explanation array");
+        assert_eq!(explanation.len(), 3);
+        assert_eq!(explanation[0]["text"], "Age 18 years or older");
+        assert_eq!(explanation[0]["kind"], "age");
+        assert!(
+            explanation[0]["line"]
+                .as_str()
+                .expect("line")
+                .contains("[Age]"),
+            "{explanation:?}"
+        );
     }
 
     #[tokio::test]

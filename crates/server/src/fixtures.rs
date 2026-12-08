@@ -123,7 +123,7 @@ pub(crate) const TEST_ADMIN_TOKEN: &str = "test-admin-token";
 
 /// Writes the document store and the parsed rules under `root`, returning
 /// their directories.
-fn write_store_and_rules(root: &Path, docs: &[Value]) -> (PathBuf, PathBuf) {
+fn write_store_and_rules(root: &Path, docs: &[Value], rules: &[Value]) -> (PathBuf, PathBuf) {
     let store_dir = root.join("store");
     let rules_dir = root.join("rules");
     fs::create_dir_all(&store_dir).expect("store directory");
@@ -177,7 +177,7 @@ fn write_store_and_rules(root: &Path, docs: &[Value]) -> (PathBuf, PathBuf) {
         3,
     )
     .expect("zstd encoder");
-    for rule in &tiny_rules() {
+    for rule in rules {
         writeln!(
             encoder,
             "{}",
@@ -222,8 +222,17 @@ fn write_index(index_dir: &Path, docs: &[Value], index_version: &str) {
 /// Builds an on-disk index, attributes and document store for `docs` and
 /// loads the server state from them.
 pub(crate) fn state_from_docs(docs: &[Value]) -> (TempDir, Arc<AppState>) {
+    state_from_docs_and_rules(docs, &tiny_rules())
+}
+
+/// Builds an on-disk index, attributes and document store for `docs` with
+/// `rules` as the parsed-rules file, and loads the server state from them.
+pub(crate) fn state_from_docs_and_rules(
+    docs: &[Value],
+    rules: &[Value],
+) -> (TempDir, Arc<AppState>) {
     let dir = tempfile::tempdir().expect("temporary directory");
-    let (store_dir, rules_dir) = write_store_and_rules(dir.path(), docs);
+    let (store_dir, rules_dir) = write_store_and_rules(dir.path(), docs, rules);
     let index_dir = dir.path().join("index");
     write_index(&index_dir, docs, "test");
 
@@ -242,7 +251,7 @@ pub(crate) fn state_from_docs(docs: &[Value]) -> (TempDir, Arc<AppState>) {
 pub(crate) fn swap_fixture() -> (TempDir, Arc<ServerState>, PathBuf) {
     let dir = tempfile::tempdir().expect("temporary directory");
     let docs = tiny_docs();
-    let (store_dir, rules_dir) = write_store_and_rules(dir.path(), &docs);
+    let (store_dir, rules_dir) = write_store_and_rules(dir.path(), &docs, &tiny_rules());
     let indexes = dir.path().join("indexes");
     write_index(&indexes.join("vA"), &docs, "A");
     write_index(&indexes.join("vB"), &docs, "B");
