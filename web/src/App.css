@@ -788,6 +788,124 @@
   margin-bottom: 0.3rem;
 }
 
+.architecture-figure {
+  margin: 0.5rem 0 0;
+}
+
+.architecture-diagram {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+}
+
+.architecture-diagram text {
+  font-family: inherit;
+}
+
+.architecture-diagram .arch-node rect {
+  fill: var(--surface);
+  stroke: var(--border);
+  stroke-width: 1.5;
+}
+
+.architecture-diagram .arch-node--accent rect {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+}
+
+.architecture-diagram .arch-node--muted rect {
+  fill: var(--bg);
+  stroke: var(--border);
+}
+
+.architecture-diagram .arch-label {
+  fill: var(--ink);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.architecture-diagram .arch-detail {
+  fill: var(--muted);
+  font-size: 11.5px;
+}
+
+.architecture-diagram .arch-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.6;
+}
+
+.architecture-diagram .arch-line--dashed {
+  stroke-dasharray: 5 4;
+}
+
+.architecture-diagram .arch-arrowhead {
+  fill: var(--accent);
+}
+
+.architecture-diagram .arch-offline rect {
+  fill: none;
+  stroke: var(--border);
+  stroke-width: 1.2;
+  stroke-dasharray: 6 5;
+}
+
+.architecture-diagram .arch-group-label {
+  fill: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.architecture-caption {
+  color: var(--muted);
+  font-size: 0.85rem;
+  margin-top: 0.35rem;
+}
+
+.benchmark-table-wrap {
+  overflow-x: auto;
+}
+
+.benchmark-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  margin-top: 0.5rem;
+}
+
+.benchmark-table caption {
+  text-align: left;
+  margin-bottom: 0.4rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.benchmark-table th,
+.benchmark-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 0.4rem 0.55rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.benchmark-table thead th {
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+}
+
+.benchmark-table tbody th {
+  font-weight: 600;
+}
+
+.benchmark-table td code {
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
 @media (max-width: 640px) {
   .lab-row {
     grid-template-columns: 1fr;

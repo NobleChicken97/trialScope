@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { expectNoA11yViolations } from '../test/a11y'
 import { AboutPage } from './AboutPage'
@@ -45,5 +45,39 @@ describe('AboutPage', () => {
 
     expect(screen.getByRole('heading', { name: 'Limitations' })).toBeInTheDocument()
     expect(screen.getByText(/never dropped/i)).toBeInTheDocument()
+  })
+
+  it('shows the architecture diagram', () => {
+    render(<AboutPage />)
+
+    expect(
+      screen.getByRole('img', { name: /browsPriv architecture/i }),
+    ).toBeInTheDocument()
+  })
+
+  it('lists every benchmark with its value and source', () => {
+    render(<AboutPage />)
+
+    const table = screen.getByRole('table', {
+      name: /measured benchmarks/i,
+    })
+    // Header row plus one row per benchmark.
+    expect(within(table).getAllByRole('row')).toHaveLength(11)
+    expect(
+      within(table).getByRole('rowheader', { name: 'nfcorpus' }),
+    ).toBeInTheDocument()
+    expect(
+      within(table).getAllByRole('rowheader', { name: 'scifact' }),
+    ).toHaveLength(2)
+    expect(within(table).getByText('0.3091')).toBeInTheDocument()
+    expect(within(table).getByText('0.3218 (Lucene BM25)')).toBeInTheDocument()
+    expect(
+      within(table).getByText('+0.0339 +/- 0.0266 (t = 2.85)'),
+    ).toBeInTheDocument()
+    expect(within(table).getByText('102 MB / 469 MB')).toBeInTheDocument()
+    expect(
+      within(table).getAllByText('docs/benchmarks/ours-vs-lucene.md'),
+    ).toHaveLength(2)
+    expect(within(table).getByText('docs/logs/CP19-v2.md')).toBeInTheDocument()
   })
 })

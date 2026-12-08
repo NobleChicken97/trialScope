@@ -1,4 +1,90 @@
 import { routeHref } from '../lib/router'
+import { ArchitectureDiagram } from './ArchitectureDiagram'
+
+type BenchmarkRow = {
+  collection: string
+  metric: string
+  ours: string
+  baseline: string
+  source: string
+}
+
+/**
+ * Measured numbers only, each traceable to a repository document. Ranges and
+ * deltas are copied as the documents state them; nothing is extrapolated.
+ */
+const BENCHMARK_ROWS: readonly BenchmarkRow[] = [
+  {
+    collection: 'nfcorpus',
+    metric: 'nDCG@10, BM25 with Porter analysis',
+    ours: '0.3091',
+    baseline: '0.3218 (Lucene BM25)',
+    source: 'docs/benchmarks/ours-vs-lucene.md',
+  },
+  {
+    collection: 'scifact',
+    metric: 'nDCG@10, BM25 with Porter analysis',
+    ours: '0.6701',
+    baseline: '0.6789 (Lucene BM25)',
+    source: 'docs/benchmarks/ours-vs-lucene.md',
+  },
+  {
+    collection: 'scifact',
+    metric: 'Reranker 5-fold CV gain, nDCG@10',
+    ours: '+0.0339 +/- 0.0266 (t = 2.85)',
+    baseline: 'nfcorpus: no measurable gain',
+    source: 'docs/logs/CP19-v2.md',
+  },
+  {
+    collection: '9,000 trials',
+    metric: 'Index size with positions',
+    ours: '21.2 MB',
+    baseline: '17.4 MB without positions (+21.3%)',
+    source: 'docs/limitations.md',
+  },
+  {
+    collection: '9,000 trials',
+    metric: 'Single-query latency (k = 10)',
+    ours: 'p50 0.3-4.1 ms; p95 max 8.0 ms',
+    baseline: '-',
+    source: 'docs/logs/CP8.md',
+  },
+  {
+    collection: '100 rps, open loop',
+    metric: 'Cached p95 latency',
+    ours: '0.58 ms',
+    baseline: '-',
+    source: 'docs/benchmarks/loadtest.md',
+  },
+  {
+    collection: '9k / 100k trials',
+    metric: 'Server memory (RSS)',
+    ours: '102 MB / 469 MB',
+    baseline: '-',
+    source: 'docs/logs/CP23-registry-scale.md',
+  },
+  {
+    collection: 'Eligibility labels',
+    metric: 'Kind macro F1',
+    ours: '0.778 / 0.789',
+    baseline: 'LLM-proxy labels as reference',
+    source: 'docs/logs/CP14-16-parser-v2.md',
+  },
+  {
+    collection: 'Eligibility labels',
+    metric: 'Calibrated ECE',
+    ours: '0.013-0.022',
+    baseline: 'Perfect calibration = 0',
+    source: 'docs/logs/CP14-16-parser-v2.md',
+  },
+  {
+    collection: 'Test suites',
+    metric: 'Tests',
+    ours: '323+ Rust; 352 Python; 80+ web',
+    baseline: '-',
+    source: 'cargo test / pytest / npm test',
+  },
+]
 
 /**
  * About page: what browsPriv is, its safety and independence statements,
@@ -27,6 +113,46 @@ export function AboutPage() {
           <a href={routeHref('match')}>Match</a> to check a profile against
           trial criteria.
         </p>
+      </section>
+
+      <section aria-labelledby="about-architecture">
+        <h2 id="about-architecture">Architecture</h2>
+        <ArchitectureDiagram />
+      </section>
+
+      <section aria-labelledby="about-benchmarks">
+        <h2 id="about-benchmarks">Benchmarks</h2>
+        <p>
+          Measured in WSL2 Ubuntu on Windows; a dash means no baseline was
+          measured. Full tables and caveats are in the cited documents.
+        </p>
+        <div className="benchmark-table-wrap">
+          <table className="benchmark-table">
+            <caption>Measured benchmarks: ours vs baseline</caption>
+            <thead>
+              <tr>
+                <th scope="col">Collection</th>
+                <th scope="col">Metric</th>
+                <th scope="col">Ours</th>
+                <th scope="col">Baseline</th>
+                <th scope="col">Source</th>
+              </tr>
+            </thead>
+            <tbody>
+              {BENCHMARK_ROWS.map((row) => (
+                <tr key={`${row.collection}-${row.metric}`}>
+                  <th scope="row">{row.collection}</th>
+                  <td>{row.metric}</td>
+                  <td>{row.ours}</td>
+                  <td>{row.baseline}</td>
+                  <td>
+                    <code>{row.source}</code>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <section aria-labelledby="about-safety">
