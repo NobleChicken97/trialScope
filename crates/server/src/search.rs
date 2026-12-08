@@ -1732,9 +1732,12 @@ pub fn extraction_dictionary() -> Option<&'static ConceptDictionary> {
     DICTIONARY.get_or_init(load_concept_dictionary).as_ref()
 }
 
-/// Loads the zstd-compressed dictionaries from `BROWS_PRIV_ONTOLOGY_DIR`
-/// (default [`DEFAULT_ONTOLOGY_DIR`]).
-fn load_concept_dictionary() -> Option<ConceptDictionary> {
+/// Decompressed ontology dictionary texts, in [`ONTOLOGY_FILES`] order.
+///
+/// The files are read from `BROWS_PRIV_ONTOLOGY_DIR` (default
+/// [`DEFAULT_ONTOLOGY_DIR`]); unreadable or undecodable files are skipped with
+/// a message, and an empty vector means no dictionary is available.
+pub(crate) fn ontology_texts() -> Vec<String> {
     let directory = std::env::var_os("BROWS_PRIV_ONTOLOGY_DIR")
         .map_or_else(|| PathBuf::from(DEFAULT_ONTOLOGY_DIR), PathBuf::from);
     let mut texts: Vec<String> = Vec::new();
@@ -1744,14 +1747,21 @@ fn load_concept_dictionary() -> Option<ConceptDictionary> {
             continue;
         };
         let Ok(decoded) = zstd::decode_all(bytes.as_slice()) else {
-            eprintln!("concept expansion: cannot decompress {}", path.display());
+            eprintln!("concept dictionary: cannot decompress {}", path.display());
             continue;
         };
         match String::from_utf8(decoded) {
             Ok(text) => texts.push(text),
-            Err(_) => eprintln!("concept expansion: {} is not UTF-8", path.display()),
+            Err(_) => eprintln!("concept dictionary: {} is not UTF-8", path.display()),
         }
     }
+    texts
+}
+
+/// Loads the zstd-compressed dictionaries from `BROWS_PRIV_ONTOLOGY_DIR`
+/// (default [`DEFAULT_ONTOLOGY_DIR`]).
+fn load_concept_dictionary() -> Option<ConceptDictionary> {
+    let texts = ontology_texts();
     if texts.is_empty() {
         return None;
     }

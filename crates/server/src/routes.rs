@@ -35,6 +35,7 @@ use crate::profile;
 use crate::rate_limit::{self, RateDecision, RateLimiter};
 use crate::search::{self, AttributeFilter, FilterMode, SearchResult, SexFilter};
 use crate::state::CacheKey;
+use crate::suggest;
 use crate::swap::ServerState;
 
 /// Number of results returned when `k` is not given.
@@ -79,6 +80,17 @@ pub struct SearchParams {
     /// Response format (default JSON; any explicit format lifts the `k` cap
     /// to [`MAX_EXPORT_K`]).
     pub format: Option<FormatParam>,
+}
+
+/// Query parameters of the suggest endpoint.
+#[derive(Debug, Deserialize)]
+pub struct SuggestParams {
+    /// Prefix text; shorter than [`suggest::MIN_PREFIX_CHARS`] returns an
+    /// empty list.
+    pub q: Option<String>,
+    /// Maximum number of suggestions, default [`suggest::DEFAULT_LIMIT`],
+    /// clamped to `1..=`[`suggest::MAX_LIMIT`].
+    pub limit: Option<usize>,
 }
 
 /// Boolean `on|off` query values.
@@ -195,6 +207,17 @@ impl Serialize for SearchResults {
 pub struct SearchResponse {
     /// Ranked results.
     pub results: SearchResults,
+    /// Wall-clock time spent on the request.
+    pub took_ms: u64,
+    /// Safety statement.
+    pub safety: &'static str,
+}
+
+/// Suggest response body.
+#[derive(Debug, Serialize)]
+pub struct SuggestResponse {
+    /// Suggestions ranked by document frequency, then alphabetically.
+    pub suggestions: Vec<suggest::Suggestion>,
     /// Wall-clock time spent on the request.
     pub took_ms: u64,
     /// Safety statement.
@@ -373,6 +396,7 @@ pub fn router_with_config(state: Arc<ServerState>, config: ServerConfig) -> Rout
         .route("/healthz", get(healthz))
         .route("/metrics", get(metrics_handler))
         .route("/api/v1/search", get(search_handler))
+        .route("/api/v1/suggest", get(suggest_handler))
         .route("/api/v1/match", post(match_handler))
         .route("/api/v1/profile/extract", post(extract_handler))
         .route("/api/v1/trial/{nct_id}", get(trial_handler))
@@ -610,6 +634,29 @@ async fn stats_handler(State(shared): State<Arc<ServerState>>) -> Json<StatsResp
         terms: state.term_count,
         segments: state.segments.len(),
         latency: state.metrics.latency_snapshot().into(),
+        safety: SAFETY_STATEMENT,
+    })
+}
+
+/// Suggest handler: prefix-completes over the term and concept dictionaries.
+///
+/// A missing concept dictionary is not an error: concept suggestions are
+/// simply absent and index terms are still returned.
+async fn suggest_handler(
+    State(shared): State<Arc<ServerState>>,
+    Query(params): Query<SuggestParams>,
+) -> Json<SuggestResponse> {
+    let state = shared.active();
+    let started = Instant::now();
+    let suggestions = suggest::suggest(
+        &state,
+        params.q.as_deref().unwrap_or_default(),
+        params.limit.unwrap_or(suggest::DEFAULT_LIMIT),
+    );
+    let took_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    Json(SuggestResponse {
+        suggestions,
+        took_ms,
         safety: SAFETY_STATEMENT,
     })
 }
@@ -1055,6 +1102,41 @@ mod tests {
         assert!(body.contains("NCT00000001"), "{body}");
         assert!(body.contains("\"safety\""), "{body}");
         assert!(body.contains("\"explanation\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn suggest_returns_index_terms_and_safety() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+        let (status, body) = get(&app, "/api/v1/suggest?q=bre").await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_str(&body).expect("JSON body");
+        assert_eq!(value["safety"], crate::SAFETY_STATEMENT);
+        assert!(value["took_ms"].is_u64(), "{body}");
+        let suggestions = value["suggestions"].as_array().expect("suggestions array");
+        assert!(!suggestions.is_empty(), "{body}");
+        assert!(
+            suggestions.iter().any(|item| item["term"] == "breast"
+                && item["source"] == "index"
+                && item["doc_freq"].is_u64()),
+            "{body}"
+        );
+
+        let (status, body) = get(&app, "/api/v1/suggest?q=bre&limit=1").await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_str(&body).expect("JSON body");
+        assert_eq!(value["suggestions"].as_array().expect("array").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn suggest_short_prefix_is_ok_and_empty() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+        let (status, body) = get(&app, "/api/v1/suggest?q=a").await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_str(&body).expect("JSON body");
+        assert_eq!(value["suggestions"], serde_json::json!([]));
+        assert_eq!(value["safety"], crate::SAFETY_STATEMENT);
     }
 
     #[tokio::test]

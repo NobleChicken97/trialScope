@@ -20,6 +20,7 @@ const ROUTER_ROUTES: &[(&str, &str)] = &[
     ("/healthz", "get"),
     ("/metrics", "get"),
     ("/api/v1/search", "get"),
+    ("/api/v1/suggest", "get"),
     ("/api/v1/match", "post"),
     ("/api/v1/profile/extract", "post"),
     ("/api/v1/trial/{nct_id}", "get"),
@@ -31,6 +32,7 @@ const ROUTER_ROUTES: &[(&str, &str)] = &[
 /// response does; see `SAFETY_STATEMENT` in `crates/server/src/lib.rs`).
 const SAFETY_PATHS: &[&str] = &[
     "/api/v1/search",
+    "/api/v1/suggest",
     "/api/v1/match",
     "/api/v1/profile/extract",
     "/api/v1/trial/{nct_id}",
@@ -57,6 +59,8 @@ const REQUIRED_PROPERTIES: &[(&str, &[&str])] = &[
     ),
     ("CriterionExplanation", &["line", "text", "kind"]),
     ("MatchGroupEntry", &["explanation", "safety"]),
+    ("SuggestResponse", &["suggestions", "took_ms", "safety"]),
+    ("Suggestion", &["term", "source", "doc_freq"]),
     ("StatsResponse", &["latency", "safety"]),
     (
         "Latency",

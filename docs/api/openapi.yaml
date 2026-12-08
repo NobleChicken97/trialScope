@@ -170,6 +170,47 @@ paths:
         '504':
           $ref: '#/components/responses/GatewayTimeout'
 
+  /api/v1/suggest:
+    get:
+      operationId: suggestTerms
+      tags: [search]
+      summary: Prefix suggestions
+      description: |
+        Case-insensitive prefix completion over the concept dictionary surface
+        forms (MeSH/ICD-10/RxNorm) and the segment term dictionaries, merged
+        and deduplicated by term and ranked by document frequency descending,
+        then alphabetically. Prefixes shorter than two characters return an
+        empty list with `200`; a server without a loaded concept dictionary
+        suggests index terms only instead of failing.
+
+        `doc_freq` is the posting document count for an index term (best field
+        per segment, summed over segments) and the index frequency of the
+        term's first token for a concept surface form (exact for one token, an
+        upper bound for phrases).
+
+        Each source contributes at most 10,000 examined dictionary entries per
+        request, so very broad prefixes are truncated rather than scanning the
+        whole dictionary.
+
+        Rate limited: 20 req/s per client IP with a burst of 40; a limited
+        request answers `429` with `Retry-After`. Global 5 s request timeout
+        (`504` on expiry).
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+        - $ref: '#/components/parameters/SuggestQuery'
+        - $ref: '#/components/parameters/SuggestLimit'
+      responses:
+        '200':
+          description: Ranked suggestions with the request time and safety statement.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuggestResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
   /api/v1/match:
     post:
       operationId: matchProfile
@@ -490,6 +531,28 @@ components:
       schema:
         type: integer
         minimum: 0
+        default: 10
+    SuggestQuery:
+      name: q
+      in: query
+      required: false
+      description: |
+        Prefix to complete. Trimmed and matched case-insensitively; fewer than
+        two characters returns an empty list.
+      schema:
+        type: string
+      example: diab
+    SuggestLimit:
+      name: limit
+      in: query
+      required: false
+      description: |
+        Maximum number of suggestions. Defaults to 10; values are clamped to
+        1..20.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 20
         default: 10
     AgeYears:
       name: age_years
@@ -1201,6 +1264,52 @@ components:
         confidence: 1.0
         text: Age 18 years or older
         span: [4, 24]
+
+    SuggestResponse:
+      type: object
+      required: [suggestions, took_ms, safety]
+      properties:
+        suggestions:
+          type: array
+          description: Suggestions ranked by document frequency, then alphabetically.
+          items:
+            $ref: '#/components/schemas/Suggestion'
+        took_ms:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Wall-clock time spent on the request, in milliseconds.
+        safety:
+          $ref: '#/components/schemas/Safety'
+      example:
+        suggestions:
+          - term: diabetes mellitus
+            source: concept
+            doc_freq: 412
+          - term: diabetes
+            source: index
+            doc_freq: 388
+        took_ms: 2
+        safety: Informational and educational project. Not a medical device and not medical advice.
+
+    Suggestion:
+      type: object
+      required: [term, source, doc_freq]
+      properties:
+        term:
+          type: string
+          description: Completed term text (lowercase).
+        source:
+          type: string
+          enum: [concept, index]
+          description: Dictionary the term came from.
+        doc_freq:
+          type: integer
+          minimum: 0
+          description: |
+            Document frequency used for ranking: the posting document count for
+            an index term, or the index frequency of the first token for a
+            concept surface form (an upper bound for phrases).
 
     StatsResponse:
       type: object
