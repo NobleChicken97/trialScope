@@ -1,0 +1,1219 @@
+# browsPriv public API - OpenAPI 3.1.0 specification.
+#
+# Maintained by hand against crates/server/src/routes.rs (the router is the
+# source of truth). A browspriv-server test will check this file against the
+# router (paths, parameters and response shapes) starting at the next
+# checkpoint; until then, a disagreement between this spec and the router is a
+# spec bug.
+#
+# This file documents the public HTTP surface only. Deployment and operations
+# notes live in docs/runbooks/.
+
+openapi: 3.1.0
+
+info:
+  title: browsPriv API
+  version: 1.0.0
+  summary: Privacy-preserving trial search and patient-profile matching.
+  description: |
+    HTTP API over a local ClinicalTrials.gov index: ranked full-text search,
+    patient-profile matching against parsed eligibility rules, trial detail,
+    index statistics, and authenticated index administration.
+
+    **Safety:** Informational and educational project. Not a medical device and
+    not medical advice. Every JSON response carries this statement in a
+    `safety` field, and every error body is `{error, safety}`.
+
+    ## Conventions
+
+    - **Rate limiting.** A token bucket per client IP allows 20 requests/s
+      with a burst of 40 by default (`BROWS_PRIV_RATE_LIMIT_RPS` /
+      `BROWS_PRIV_RATE_LIMIT_BURST`). A limited request answers `429` with a
+      `Retry-After` header. `GET /healthz` and `GET /metrics` are exempt.
+    - **Timeout.** Every request runs under a 5 s timeout and answers `504`
+      when it expires; `POST /admin/reload` gets 120 s because it reopens the
+      whole index.
+    - **Input limits.** `q` is capped at 512 characters, search `k` at 100,
+      each match group at 200 results, and the match and extract bodies at
+      8 KiB.
+    - **Privacy.** Query text, profile bodies and notes are never logged or
+      stored. Access logs carry the matched route pattern, status, timing and
+      a request id only.
+    - **Correlation.** Send `X-Request-Id` to have it echoed into the access
+      log (truncated to 64 characters); the server generates one otherwise.
+
+servers:
+  - url: https://de8925wdxjkxu.cloudfront.net
+    description: Deployed staging instance; CloudFront terminates TLS and forwards /api/* to the server.
+  - url: http://127.0.0.1:8080
+    description: Local server (default development bind).
+
+tags:
+  - name: operations
+    description: Operational endpoints - liveness probe, Prometheus scrape and index statistics.
+  - name: search
+    description: Ranked trial search.
+  - name: matching
+    description: Patient-profile matching and field extraction.
+  - name: trials
+    description: Trial detail records.
+  - name: admin
+    description: Authenticated index administration; never public.
+
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      tags: [operations]
+      summary: Liveness probe
+      description: |
+        Operational endpoint: answers the plain-text liveness marker `ok`
+        while the process is serving. Exempt from rate limiting, so a limited
+        probe can never page the operator.
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: The process is serving.
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+              example: ok
+
+  /metrics:
+    get:
+      operationId: getMetrics
+      tags: [operations]
+      summary: Prometheus metrics scrape
+      description: |
+        Operational endpoint: serves the per-instance metrics registry in
+        Prometheus text exposition format 0.0.4. Unauthenticated by design (it
+        is meant for a private-network scrape) and exempt from rate limiting.
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: Metrics exposition.
+          content:
+            text/plain; version=0.0.4:
+              schema:
+                $ref: '#/components/schemas/MetricsResponse'
+
+  /api/v1/search:
+    get:
+      operationId: searchTrials
+      tags: [search]
+      summary: Search trials
+      description: |
+        Ranked full-text search over the trial index. Free-text terms are
+        scored BM25F-style across the indexed fields, quoted phrases are matched
+        exactly from token positions, and field filters (`condition:`,
+        `intervention:`, `title:`, `status:`, `phase:`, `country:`) narrow the
+        result set. Results are ordered by score descending, then NCT id
+        ascending.
+
+        Rate limited: 20 req/s per client IP with a burst of 40; a limited
+        request answers `429` with `Retry-After`. Global 5 s request timeout
+        (`504` on expiry).
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+        - $ref: '#/components/parameters/SearchQuery'
+        - $ref: '#/components/parameters/SearchK'
+        - $ref: '#/components/parameters/AgeYears'
+        - $ref: '#/components/parameters/Sex'
+        - $ref: '#/components/parameters/Expand'
+      responses:
+        '200':
+          description: Ranked results with the request time and safety statement.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResponse'
+        '400':
+          description: |
+            Invalid query. A missing, empty or overlong `q` answers a JSON
+            `ErrorResponse`; a malformed query string (unknown `sex` value, or
+            a non-numeric or out-of-range `age_years`/`k`) is rejected with a
+            plain-text message.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                missingQuery:
+                  summary: q is required
+                  value:
+                    error: q is required
+                    safety: Informational and educational project. Not a medical device and not medical advice.
+                emptyQuery:
+                  summary: q is empty
+                  value:
+                    error: q must not be empty
+                    safety: Informational and educational project. Not a medical device and not medical advice.
+                overlongQuery:
+                  summary: q longer than 512 characters
+                  value:
+                    error: q must be at most 512 characters
+                    safety: Informational and educational project. Not a medical device and not medical advice.
+            text/plain:
+              schema:
+                type: string
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  /api/v1/match:
+    post:
+      operationId: matchProfile
+      tags: [matching]
+      summary: Match a patient profile against trials
+      description: |
+        Searches for candidate trials from the profile text (conditions,
+        medications, notes), evaluates each candidate's eligibility rules and
+        groups explained results into `likely_eligible`, `possibly_eligible`
+        and `likely_ineligible`. Fields recognised in `notes` are reported in
+        `extracted`; explicit request fields win over extracted ones on
+        conflict. The profile lives in memory for the request only and is
+        never logged or stored.
+
+        Rate limited: 20 req/s per client IP with a burst of 40; a limited
+        request answers `429` with `Retry-After`. Global 5 s request timeout
+        (`504` on expiry).
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+      requestBody:
+        required: true
+        description: |
+          Patient profile. Maximum 8 KiB (8192 bytes); a larger body answers
+          `400` (a body over the framework's default limit is rejected with
+          `413` before the handler runs). Every field is optional - missing
+          information makes criteria unknown, and unknown criteria never
+          exclude a trial.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MatchRequest'
+            examples:
+              conditionAndAge:
+                summary: Condition and age profile
+                value:
+                  age_years: 45
+                  sex: female
+                  conditions: [breast cancer]
+                  k: 20
+              notesOnly:
+                summary: Notes only; the extractor fills the structured fields
+                value:
+                  notes: 68 year old man with type 2 diabetes on metformin and high blood pressure
+                  k: 20
+      responses:
+        '200':
+          description: Grouped, explained match results.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MatchResponse'
+        '400':
+          description: Malformed or oversized request body.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                malformedJson:
+                  summary: Not a valid match request
+                  value:
+                    error: request body must be JSON matching the match schema
+                    safety: Informational and educational project. Not a medical device and not medical advice.
+                oversized:
+                  summary: Body over 8 KiB
+                  value:
+                    error: request body must be at most 8192 bytes
+                    safety: Informational and educational project. Not a medical device and not medical advice.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  /api/v1/profile/extract:
+    post:
+      operationId: extractProfile
+      tags: [matching]
+      summary: Extract profile fields from free text
+      description: |
+        Returns the profile fields recognised in `notes` - age, sex,
+        conditions, medications, lab values, ECOG performance status and
+        pregnancy - each with its half-open byte span in the notes and an
+        extractor confidence, ordered by source span. The notes are parsed and
+        dropped within the request: never logged, cached or stored.
+
+        Rate limited: 20 req/s per client IP with a burst of 40; a limited
+        request answers `429` with `Retry-After`. Global 5 s request timeout
+        (`504` on expiry).
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+      requestBody:
+        required: true
+        description: |
+          Free-text notes. Maximum 8 KiB (8192 bytes); a larger body answers
+          `400` (a body over the framework's default limit is rejected with
+          `413` before the handler runs).
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExtractRequest'
+            example:
+              notes: 58 year old woman with type 2 diabetes and breast cancer on metformin, creatinine 1.4 mg/dL, ECOG 2, not pregnant
+      responses:
+        '200':
+          description: Extracted fields plus the safety statement.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExtractResponse'
+        '400':
+          description: Malformed or oversized request body.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                malformedJson:
+                  summary: Not a JSON body with a notes field
+                  value:
+                    error: request body must be JSON with a notes field
+                    safety: Informational and educational project. Not a medical device and not medical advice.
+                oversized:
+                  summary: Body over 8 KiB
+                  value:
+                    error: request body must be at most 8192 bytes
+                    safety: Informational and educational project. Not a medical device and not medical advice.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  /api/v1/trial/{nct_id}:
+    get:
+      operationId: getTrial
+      tags: [trials]
+      summary: Trial detail
+      description: |
+        Returns the full normalized record of one trial with the `safety` field
+        added. Only plain identifiers resolve: traversal-like path segments
+        answer `404`.
+
+        Rate limited: 20 req/s per client IP with a burst of 40; a limited
+        request answers `429` with `Retry-After`. Global 5 s request timeout
+        (`504` on expiry).
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+        - $ref: '#/components/parameters/NctIdPath'
+      responses:
+        '200':
+          description: The stored record with `safety` added.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrialRecord'
+        '400':
+          description: The path segment is not valid UTF-8.
+          content:
+            text/plain:
+              schema:
+                type: string
+        '404':
+          description: Unknown trial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: 'unknown trial: NCT99999999'
+                safety: Informational and educational project. Not a medical device and not medical advice.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  /api/v1/stats:
+    get:
+      operationId: getStats
+      tags: [operations]
+      summary: Index statistics
+      description: |
+        Operational summary of the serving index: document count, manifest
+        version, snapshot date, dictionary size and segment count. Not exempt
+        from rate limiting (only the probe and the metrics scrape are).
+
+        Rate limited: 20 req/s per client IP with a burst of 40; a limited
+        request answers `429` with `Retry-After`. Global 5 s request timeout
+        (`504` on expiry).
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: Index statistics plus the safety statement.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatsResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  /admin/reload:
+    post:
+      operationId: reloadIndex
+      tags: [admin]
+      summary: Hot-swap the serving index
+      description: |
+        Loads the index version named by the pointer file and swaps it in
+        atomically: in-flight requests keep the old generation and new requests
+        see the new one. A failed load answers `500` and the previous index
+        keeps serving; rollback is repointing the pointer and reloading.
+        Disabled unless `BROWS_PRIV_ADMIN_TOKEN` is configured. The request
+        body is ignored - only the headers are read.
+
+        Rate limited like every non-operational route: 20 req/s per client IP
+        with a burst of 40; a limited request answers `429` with `Retry-After`.
+        Runs under a 120 s timeout because it reopens the whole index (`504` on
+        expiry).
+      security:
+        - AdminBearer: []
+        - AdminTokenHeader: []
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: The new index version is serving.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReloadResponse'
+        '401':
+          description: Missing or wrong admin token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: admin token required
+                safety: Informational and educational project. Not a medical device and not medical advice.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          description: The reload failed; the previous index keeps serving.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: 'reload failed, still serving v1: index version directory not found'
+                safety: Informational and educational project. Not a medical device and not medical advice.
+        '503':
+          description: No admin token is configured on this server.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: admin reload is not configured (set BROWS_PRIV_ADMIN_TOKEN)
+                safety: Informational and educational project. Not a medical device and not medical advice.
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+components:
+  securitySchemes:
+    AdminBearer:
+      type: http
+      scheme: bearer
+      description: |
+        `Authorization: Bearer <token>`, where the token is the value of
+        `BROWS_PRIV_ADMIN_TOKEN`.
+    AdminTokenHeader:
+      type: apiKey
+      in: header
+      name: X-Admin-Token
+      description: |
+        Admin token presented directly as a header. Takes precedence when both
+        this header and `Authorization` are sent.
+
+  parameters:
+    RequestIdHeader:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: |
+        Correlation id recorded in the access log (truncated to 64
+        characters). The server generates one when the header is absent or
+        empty.
+      schema:
+        type: string
+        maxLength: 64
+    SearchQuery:
+      name: q
+      in: query
+      required: true
+      description: |
+        Query text. Required and must not be blank. Supports free-text terms,
+        quoted phrases and field filters (`condition:`, `intervention:`,
+        `title:`, `status:`, `phase:`, `country:`).
+      schema:
+        type: string
+        maxLength: 512
+      example: breast cancer
+    SearchK:
+      name: k
+      in: query
+      required: false
+      description: Number of results. Defaults to 10; values above 100 are capped at 100.
+      schema:
+        type: integer
+        minimum: 0
+        default: 10
+    AgeYears:
+      name: age_years
+      in: query
+      required: false
+      description: |
+        Age of the searcher in whole years. A trial matches when its age
+        window contains it; years are converted to days with 365 days per
+        year and missing registry bounds are open.
+      schema:
+        type: integer
+        minimum: 0
+        maximum: 255
+      example: 40
+    Sex:
+      name: sex
+      in: query
+      required: false
+      description: |
+        Sex of the searcher. A trial matches when it is open to that sex:
+        `all` places no restriction; `other` matches only trials open to
+        everyone, because the registry has no non-binary restriction code.
+      schema:
+        type: string
+        enum: [female, male, other, all]
+    Expand:
+      name: expand
+      in: query
+      required: false
+      description: |
+        Enable concept expansion for this query (MeSH/RxNorm synonyms added at
+        half weight). Defaults to the server setting (`--expand on|off` or
+        `BROWS_PRIV_EXPAND`, off unless enabled).
+      schema:
+        type: boolean
+    NctIdPath:
+      name: nct_id
+      in: path
+      required: true
+      description: ClinicalTrials.gov identifier of the trial.
+      schema:
+        type: string
+        pattern: '^NCT[0-9]{8}$'
+      example: NCT07014553
+
+  responses:
+    TooManyRequests:
+      description: Rate limit exceeded (token bucket per client IP).
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying, at least 1.
+          schema:
+            type: string
+            pattern: '^[0-9]+$'
+            example: '1'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: rate limit exceeded; retry later
+            safety: Informational and educational project. Not a medical device and not medical advice.
+    GatewayTimeout:
+      description: The request exceeded the server timeout (5 s, or 120 s for admin reload).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: request timed out
+            safety: Informational and educational project. Not a medical device and not medical advice.
+    InternalServerError:
+      description: |
+        Internal error while reading the index or evaluating the request. The
+        `error` message is not stable and must not be parsed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    PayloadTooLarge:
+      description: |
+        Body over the framework's default request-body limit, rejected before
+        the handler runs. The browsPriv 8 KiB cap is enforced separately and
+        answers `400`.
+      content:
+        text/plain:
+          schema:
+            type: string
+
+  schemas:
+    Safety:
+      type: string
+      description: |
+        Safety statement carried by every JSON response:
+        `Informational and educational project. Not a medical device and not
+        medical advice.`
+      example: Informational and educational project. Not a medical device and not medical advice.
+
+    ErrorResponse:
+      type: object
+      description: Error body of every 4xx/5xx JSON response.
+      required: [error, safety]
+      properties:
+        error:
+          type: string
+          description: Human-readable error message.
+        safety:
+          $ref: '#/components/schemas/Safety'
+
+    SearchResponse:
+      type: object
+      required: [results, took_ms, safety]
+      properties:
+        results:
+          type: array
+          description: Ranked results, best first.
+          items:
+            $ref: '#/components/schemas/SearchResult'
+        took_ms:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Wall-clock time spent on the request, in milliseconds.
+        safety:
+          $ref: '#/components/schemas/Safety'
+
+    SearchResult:
+      type: object
+      required: [nct_id, title, status, phase, conditions, snippet, score, explanation]
+      properties:
+        nct_id:
+          type: string
+          description: ClinicalTrials.gov identifier.
+          example: NCT07014553
+        title:
+          type: string
+          description: Brief registry title.
+        status:
+          type: [string, 'null']
+          description: Recruitment status, or null when unknown.
+        phase:
+          type: [string, 'null']
+          description: Phase string, or null when unknown.
+        conditions:
+          type: array
+          items:
+            type: string
+          description: Condition names.
+        snippet:
+          type: string
+          description: Best-window snippet with `<mark>` highlights.
+        score:
+          type: number
+          format: float
+          description: BM25F score.
+        explanation:
+          type: object
+          required: [terms]
+          properties:
+            terms:
+              type: array
+              description: Per-term contributions, in query order.
+              items:
+                $ref: '#/components/schemas/TermExplanation'
+      example:
+        nct_id: NCT07014553
+        title: Effect of Web-based Nursing Navigator Programme on Breast Cancer Screening Behaviors in Women at High Risk of Breast Cancer
+        status: ACTIVE_NOT_RECRUITING
+        phase: NA
+        conditions: [Breast Cancer Risk]
+        snippet: … of Web-based Nursing Navigator Programme on <mark>Breast</mark> <mark>Cancer</mark> Screening Behaviors in Women at High Risk of <mark>Breast</mark> <mark>Cancer</mark>
+        score: 7.866969
+        explanation:
+          terms:
+            - term: breast
+              field: brief_title
+              idf: 2.3211997
+              tf: 2
+              contribution: 4.9148493
+              weight: 1.0
+            - term: cancer
+              field: brief_title
+              idf: 1.4000537
+              tf: 2
+              contribution: 2.9521196
+              weight: 1.0
+
+    TermExplanation:
+      type: object
+      description: |
+        One term's contribution to one document's score in one field. A
+        free-text term produces one entry per field it occurs in; a quoted
+        phrase reports the phrase as a unit (`term` is the phrase terms joined
+        by spaces, `tf` the phrase occurrences and `contribution` the phrase
+        score, not a per-term BM25 sum).
+      required: [term, field, idf, tf, contribution, weight]
+      properties:
+        term:
+          type: string
+          description: Normalized query term (phrase terms joined by spaces for a phrase).
+        field:
+          type: string
+          description: Indexed field the contribution was scored in.
+          example: brief_title
+        idf:
+          type: number
+          format: float
+          description: Inverse document frequency of the term over the whole index.
+        tf:
+          type: integer
+          minimum: 0
+          description: Term frequency in `field` (phrase occurrences for a phrase entry).
+        contribution:
+          type: number
+          format: float
+          description: Weighted BM25F contribution of the term in this field.
+        weight:
+          type: number
+          format: float
+          description: Query weight of the term - 1.0 for query terms, 0.5 for concept expansions.
+
+    LabInput:
+      type: object
+      description: One laboratory value in a match request.
+      required: [name, value, unit]
+      properties:
+        name:
+          type: string
+          description: Analyte name (`creatinine`).
+        value:
+          type: number
+          format: double
+          description: Measured value.
+        unit:
+          type: string
+          description: Unit as entered (`mg/dL`).
+
+    MatchRequest:
+      type: object
+      description: |
+        Patient profile. Every field is optional: missing information makes
+        criteria unknown, and unknown criteria never exclude a trial. The
+        profile is never logged or stored.
+      properties:
+        age_years:
+          type: integer
+          minimum: 0
+          maximum: 255
+          description: Age in whole years (converted to days with 365 days per year).
+        sex:
+          type: string
+          enum: [female, male, other]
+          description: Sex, when provided.
+        conditions:
+          type: array
+          default: []
+          items:
+            type: string
+          description: Known conditions, free text.
+        medications:
+          type: array
+          default: []
+          items:
+            type: string
+          description: Current and past medications, free text.
+        labs:
+          type: array
+          default: []
+          items:
+            $ref: '#/components/schemas/LabInput'
+          description: A few laboratory values.
+        performance_status:
+          type: integer
+          minimum: 0
+          maximum: 255
+          description: ECOG performance status (conventionally 0-4).
+        pregnant:
+          type: boolean
+          description: Pregnancy status.
+        notes:
+          type: string
+          default: ''
+          description: |
+            Free-text notes: candidate-search text and the source of the
+            extracted profile fields. Never logged.
+        nct_ids:
+          type: array
+          items:
+            type: string
+            pattern: '^NCT[0-9]{8}$'
+          description: |
+            Trials to evaluate instead of searching. Defaults to the search
+            result set (or every trial with rules when there is no search
+            text). Duplicates and ids without rules are ignored.
+        k:
+          type: integer
+          minimum: 0
+          default: 50
+          description: Results per group. Defaults to 50; values above 200 are capped at 200.
+
+    MatchGroupEntry:
+      type: object
+      description: One grouped match result.
+      required: [nct_id, title, verdict, unknown_count, violated_count, explanation, safety]
+      properties:
+        nct_id:
+          type: string
+          description: ClinicalTrials.gov identifier.
+          example: NCT01042548
+        title:
+          type: string
+          description: Brief registry title.
+        verdict:
+          type: string
+          enum: [likely_eligible, possibly_eligible, likely_ineligible]
+          description: Group this entry was sorted into.
+        unknown_count:
+          type: integer
+          minimum: 0
+          description: Criteria that could not be decided from the profile.
+        violated_count:
+          type: integer
+          minimum: 0
+          description: Criteria that counted against the trial.
+        explanation:
+          type: array
+          items:
+            type: string
+          description: |
+            One rendered line per criterion, in rule-set order, in the format
+            `#<id> [<Kind>] <Result> (confidence <0.00>, profile field <field>): <reason>`.
+        safety:
+          $ref: '#/components/schemas/Safety'
+
+    MatchResponse:
+      type: object
+      required: [likely_eligible, possibly_eligible, likely_ineligible, extracted, wording, safety, took_ms]
+      properties:
+        likely_eligible:
+          type: array
+          description: No criterion counted against the trial and few are unknown.
+          items:
+            $ref: '#/components/schemas/MatchGroupEntry'
+        possibly_eligible:
+          type: array
+          description: No criterion counted against the trial but many are unknown.
+          items:
+            $ref: '#/components/schemas/MatchGroupEntry'
+        likely_ineligible:
+          type: array
+          description: At least one criterion counted against the trial.
+          items:
+            $ref: '#/components/schemas/MatchGroupEntry'
+        extracted:
+          type: array
+          description: Fields recognised in `notes`, with source span and confidence.
+          items:
+            $ref: '#/components/schemas/ExtractedField'
+        wording:
+          type: string
+          description: The only affirmative sentence the API may produce.
+          example: may be eligible based on the information provided
+        safety:
+          $ref: '#/components/schemas/Safety'
+        took_ms:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Wall-clock time spent on the request, in milliseconds.
+      example:
+        likely_eligible:
+          - nct_id: NCT01042548
+            title: Proteomics and Radiomics Research of Breast Cancer Markers in Tissue, Interstitial Fluid and Serum
+            verdict: likely_eligible
+            unknown_count: 2
+            violated_count: 0
+            explanation:
+              - '#0 [Age] Satisfied (confidence 1.00, profile field age_days): age 45 years is within at least 18 years'
+              - '#1 [Procedure] Unknown (confidence 1.00, profile field none): Procedure criteria are not checked automatically'
+            safety: Informational and educational project. Not a medical device and not medical advice.
+        possibly_eligible:
+          - nct_id: NCT03400215
+            title: Gradient-Echo Spectroscopic Imaging Study of Saturated Fat and Breast Cancer
+            verdict: possibly_eligible
+            unknown_count: 9
+            violated_count: 0
+            explanation:
+              - '#0 [Procedure] Unknown (confidence 0.60, profile field none): Procedure criteria are not checked automatically'
+              - '#1 [LabValue] Unknown (confidence 0.60, profile field labs): the criterion has no structured lab check'
+            safety: Informational and educational project. Not a medical device and not medical advice.
+        likely_ineligible:
+          - nct_id: NCT07014553
+            title: Effect of Web-based Nursing Navigator Programme on Breast Cancer Screening Behaviors in Women at High Risk of Breast Cancer
+            verdict: likely_ineligible
+            unknown_count: 8
+            violated_count: 2
+            explanation:
+              - '#0 [Age] Satisfied (confidence 0.60, profile field age_days): age 45 years is within 30 to 70 years'
+              - '#1 [Condition] Violated (confidence 1.00, profile field conditions): negated criterion (underlying check Satisfied): matched profile conditions entry "breast cancer"'
+            safety: Informational and educational project. Not a medical device and not medical advice.
+        extracted: []
+        wording: may be eligible based on the information provided
+        safety: Informational and educational project. Not a medical device and not medical advice.
+        took_ms: 2
+
+    ExtractedField:
+      type: object
+      description: One field extracted from free-text notes.
+      required: [field, value, span, confidence]
+      properties:
+        field:
+          type: string
+          enum: [age, sex, condition, medication, lab, performance_status, pregnant]
+          description: Which profile field was recognised.
+        value:
+          type: string
+          description: Human-readable value (`45`, `female`, `breast cancer`, `creatinine 1.2 mg/dL`).
+        span:
+          type: array
+          description: Half-open byte span `[start, end)` of the source text in the notes.
+          minItems: 2
+          maxItems: 2
+          items:
+            type: integer
+            minimum: 0
+        confidence:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 1
+          description: Extractor confidence in `0..=1`.
+
+    ExtractRequest:
+      type: object
+      description: Body of `POST /api/v1/profile/extract`.
+      properties:
+        notes:
+          type: string
+          default: ''
+          description: Free-text description of the patient. Never logged or stored.
+
+    ExtractResponse:
+      type: object
+      required: [extracted, safety]
+      properties:
+        extracted:
+          type: array
+          description: Fields recognised in the notes, ordered by source span.
+          items:
+            $ref: '#/components/schemas/ExtractedField'
+        safety:
+          $ref: '#/components/schemas/Safety'
+      example:
+        extracted:
+          - field: age
+            value: '58'
+            span: [0, 11]
+            confidence: 0.9
+          - field: sex
+            value: female
+            span: [12, 17]
+            confidence: 0.8
+          - field: condition
+            value: diabetes mellitus, type 2
+            span: [23, 38]
+            confidence: 0.75
+          - field: condition
+            value: breast neoplasms
+            span: [43, 56]
+            confidence: 0.75
+          - field: medication
+            value: metformin
+            span: [60, 69]
+            confidence: 0.75
+          - field: lab
+            value: creatinine 1.4 mg/dL
+            span: [71, 91]
+            confidence: 0.8
+          - field: performance_status
+            value: '2'
+            span: [93, 99]
+            confidence: 0.9
+          - field: pregnant
+            value: 'false'
+            span: [101, 113]
+            confidence: 0.8
+        safety: Informational and educational project. Not a medical device and not medical advice.
+
+    TrialRecord:
+      type: object
+      description: |
+        The full normalized trial record as stored by the ingestion pipeline
+        (python/ingest/schema.py, schema version 1.0.0), plus the `safety`
+        field the server adds. Free-form: unknown keys may appear and must be
+        ignored. Every key of the stored record is always present - an absent
+        registry value is `null`, an empty list is `[]` - but only the known
+        keys are listed here.
+      required: [nct_id]
+      additionalProperties: true
+      properties:
+        nct_id:
+          type: string
+          pattern: '^NCT[0-9]{8}$'
+          description: ClinicalTrials.gov identifier, the record key.
+        brief_title:
+          type: [string, 'null']
+          description: Brief registry title.
+        official_title:
+          type: [string, 'null']
+          description: Official registry title.
+        summary:
+          type: [string, 'null']
+          description: Brief summary from the registry.
+        description:
+          type: [string, 'null']
+          description: Detailed description from the registry.
+        conditions:
+          type: array
+          items:
+            type: string
+          description: Condition names.
+        keywords:
+          type: array
+          items:
+            type: string
+        interventions:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            properties:
+              type:
+                type: [string, 'null']
+              name:
+                type: string
+        arms:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            properties:
+              label:
+                type: [string, 'null']
+              type:
+                type: [string, 'null']
+              description:
+                type: [string, 'null']
+              intervention_names:
+                type: array
+                items:
+                  type: string
+        outcomes:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            properties:
+              kind:
+                type: string
+                enum: [primary, secondary]
+              measure:
+                type: [string, 'null']
+              description:
+                type: [string, 'null']
+              time_frame:
+                type: [string, 'null']
+        min_age:
+          type: [integer, 'null']
+          description: Minimum age in whole days, or null.
+        max_age:
+          type: [integer, 'null']
+          description: Maximum age in whole days, or null.
+        sex:
+          type: [string, 'null']
+          description: Registry sex eligibility code (e.g. FEMALE, MALE, ALL), or null.
+        healthy_volunteers:
+          type: [boolean, 'null']
+        eligibility_text:
+          type: [string, 'null']
+          description: Eligibility criteria as reported by the registry.
+        phase:
+          type: [string, 'null']
+          description: Comma-joined registry phase codes in registry order, e.g. `PHASE1,PHASE2` or `NA`.
+        status:
+          type: [string, 'null']
+          description: Recruitment status, e.g. `RECRUITING`, `COMPLETED`, `ACTIVE_NOT_RECRUITING`.
+        study_type:
+          type: [string, 'null']
+        countries:
+          type: array
+          items:
+            type: string
+        start_date:
+          type: [string, 'null']
+          description: Partial ISO 8601 date as the registry reports it (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`).
+        completion_date:
+          type: [string, 'null']
+        last_update_date:
+          type: [string, 'null']
+        enrollment:
+          type: [integer, 'null']
+        mesh_conditions:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            properties:
+              id:
+                type: [string, 'null']
+              term:
+                type: string
+        mesh_interventions:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            properties:
+              id:
+                type: [string, 'null']
+              term:
+                type: string
+        snapshot_date:
+          type: string
+          description: Registry snapshot date the record was ingested from.
+        content_hash:
+          type: string
+          description: sha256 over the canonical JSON of the record excluding `content_hash` and `snapshot_date`.
+        safety:
+          $ref: '#/components/schemas/Safety'
+      example:
+        # Abbreviated: the stored record has 27 keys plus `safety`. The values
+        # shown are the ones recorded in the CP13/CP17 logs.
+        nct_id: NCT07014553
+        brief_title: Effect of Web-based Nursing Navigator Programme on Breast Cancer Screening Behaviors in Women at High Risk of Breast Cancer
+        status: ACTIVE_NOT_RECRUITING
+        phase: NA
+        conditions: [Breast Cancer Risk]
+        snapshot_date: '2026-12-06'
+        safety: Informational and educational project. Not a medical device and not medical advice.
+
+    StatsResponse:
+      type: object
+      required: [documents, index_version, snapshot_date, terms, segments, safety]
+      properties:
+        documents:
+          type: integer
+          minimum: 0
+          description: Number of indexed documents.
+        index_version:
+          type: string
+          description: Index version from the manifest.
+        snapshot_date:
+          type: string
+          description: Registry snapshot date.
+        terms:
+          type: integer
+          minimum: 0
+          description: Dictionary entries, summed over segments.
+        segments:
+          type: integer
+          minimum: 0
+          description: Number of segments.
+        safety:
+          $ref: '#/components/schemas/Safety'
+      example:
+        documents: 9000
+        index_version: v1
+        snapshot_date: '2026-12-06'
+        terms: 209908
+        segments: 2
+        safety: Informational and educational project. Not a medical device and not medical advice.
+
+    HealthResponse:
+      type: string
+      description: Plain-text liveness marker.
+      example: ok
+
+    MetricsResponse:
+      type: string
+      description: |
+        Prometheus text exposition format 0.0.4, served from the per-instance
+        metrics registry (`Content-Type: text/plain; version=0.0.4`).
+      example: |
+        # HELP http_requests_total HTTP requests by route and status.
+        # TYPE http_requests_total counter
+        http_requests_total{route="/api/v1/search",status="200"} 1
+        # HELP search_queries_total Search queries served.
+        # TYPE search_queries_total counter
+        search_queries_total 1
+        # HELP match_requests_total Eligibility match requests served.
+        # TYPE match_requests_total counter
+        match_requests_total 1
+        # HELP rate_limited_total Requests rejected by the rate limiter.
+        # TYPE rate_limited_total counter
+        rate_limited_total 0
+        # HELP index_version Index version currently served.
+        # TYPE index_version gauge
+        index_version{version="v1"} 1
+
+    ReloadResponse:
+      type: object
+      required: [previous_version, index_version, index_dir, generation, took_ms, safety]
+      properties:
+        previous_version:
+          type: string
+          description: Version that was serving before the swap.
+        index_version:
+          type: string
+          description: Version now serving.
+        index_dir:
+          type: string
+          description: Directory the new version was opened from.
+        generation:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monotonic swap counter.
+        took_ms:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Time spent loading and swapping, in milliseconds.
+        safety:
+          $ref: '#/components/schemas/Safety'
+      example:
+        previous_version: v1
+        index_version: v2
+        index_dir: data/indexes/v2
+        generation: 1
+        took_ms: 412
+        safety: Informational and educational project. Not a medical device and not medical advice.
