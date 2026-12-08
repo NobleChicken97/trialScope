@@ -53,13 +53,60 @@ describe('MatchResultCard', () => {
     const unknownOnly: MatchEntry = {
       ...entry,
       explanation: [
-        '#9 [Other] Unknown (confidence 0.50, profile field none): not enough information',
+        {
+          line: '#9 [Other] Unknown (confidence 0.50, profile field none): not enough information',
+          text: 'Not enough information was provided',
+          kind: 'other',
+        },
       ],
     }
     const { container } = renderCard(unknownOnly)
 
     await user.click(screen.getByRole('button', { name: 'Show criteria' }))
     expect(screen.getByText('No criterion could be decided.')).toBeInTheDocument()
+    await expectNoA11yViolations(container)
+  })
+
+  it('shows the structured kind badge and criterion text', async () => {
+    const user = userEvent.setup()
+    renderCard()
+
+    await user.click(screen.getByRole('button', { name: 'Show criteria' }))
+
+    expect(screen.getByText('Age')).toBeInTheDocument()
+    expect(screen.getByText('Age between 18 and 75 years')).toBeInTheDocument()
+    expect(screen.getByText('Condition')).toBeInTheDocument()
+    expect(screen.getByText('Diagnosis of breast cancer')).toBeInTheDocument()
+    // The rendered evaluation line is still shown beside the criterion.
+    expect(screen.getByText(/age 45 is within 18-75/)).toBeInTheDocument()
+  })
+
+  it('truncates long criterion text and expands it', async () => {
+    const user = userEvent.setup()
+    const longText =
+      'A very long criterion text that keeps going well past the display limit so the card has to truncate it and offer an expand control to the reader'
+    const longEntry: MatchEntry = {
+      ...entry,
+      explanation: [
+        {
+          line: '#5 [Age] Satisfied (confidence 0.90, profile field age): age 45 is within 18-75',
+          text: longText,
+          kind: 'age',
+        },
+      ],
+    }
+    const { container } = renderCard(longEntry)
+
+    await user.click(screen.getByRole('button', { name: 'Show criteria' }))
+    expect(screen.queryByText(longText)).not.toBeInTheDocument()
+
+    const expand = screen.getByRole('button', { name: 'Show full text' })
+    expect(expand).toHaveAttribute('aria-expanded', 'false')
+    await user.click(expand)
+
+    expect(expand).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText(longText)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Show less' })).toBeInTheDocument()
     await expectNoA11yViolations(container)
   })
 })

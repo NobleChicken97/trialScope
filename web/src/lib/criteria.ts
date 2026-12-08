@@ -1,21 +1,25 @@
 /**
- * Parsing of the rendered criterion lines returned by POST /api/v1/match.
+ * Parsing of the structured criterion explanations returned by
+ * POST /api/v1/match.
  *
- * The server (crates/eligibility/src/explanation.rs) renders one line per
- * criterion as:
+ * Each explanation carries `{line, text, kind}`. The server renders `line`
+ * (crates/eligibility/src/explanation.rs) as:
  *
  *   `#<id> [<Kind>] <Result> (confidence <0.00>, profile field <field>): <reason>`
  *
- * The client splits that into displayable parts and groups the undecided
- * criteria separately. Lines that do not match the format are kept verbatim
- * as the reason so nothing the server sent is dropped.
+ * The client splits that into displayable parts, keeps `text` and `kind` from
+ * the structured object and groups the undecided criteria separately. Lines
+ * that do not match the format are kept verbatim as the reason so nothing the
+ * server sent is dropped.
  */
 
-/** One parsed criterion explanation line. */
+import type { MatchExplanation } from '../api'
+
+/** One parsed criterion explanation. */
 export interface CriterionLine {
   /** Criterion identifier within the trial's rule set, when present. */
   id: string
-  /** Criterion kind (`Age`, `Condition`, `LabValue`, ...). */
+  /** Criterion kind, on-disk spelling from the server (`age`, ...). */
   kind: string
   /** Three-valued evaluation: `Satisfied`, `Violated` or `Unknown`. */
   result: string
@@ -25,36 +29,48 @@ export interface CriterionLine {
   profileField: string
   /** Why the criterion evaluated the way it did. */
   reason: string
-  /** The line exactly as the server sent it. */
+  /** Original criterion text from the rule set. */
+  text: string
+  /** The rendered line exactly as the server sent it. */
   raw: string
 }
 
 const LINE_PATTERN =
   /^#(\d+) \[([^\]]+)\] (\w+) \(confidence ([\d.]+), profile field ([^)]+)\): (.*)$/
 
-/** Parses one rendered criterion line. */
-export function parseCriterionLine(raw: string): CriterionLine {
+/** Parses one structured criterion explanation. */
+export function parseCriterionLine(explanation: MatchExplanation): CriterionLine {
+  const raw = explanation.line
   const parts = LINE_PATTERN.exec(raw)
   if (!parts) {
     return {
       id: '',
-      kind: 'Other',
+      kind: explanation.kind || 'other',
       result: 'Unknown',
       confidence: '',
       profileField: 'none',
       reason: raw,
+      text: explanation.text,
       raw,
     }
   }
   return {
     id: parts[1],
-    kind: parts[2],
+    kind: explanation.kind || parts[2],
     result: parts[3],
     confidence: parts[4],
     profileField: parts[5],
     reason: parts[6],
+    text: explanation.text,
     raw,
   }
+}
+
+/** Human-readable label of an on-disk criterion kind (`lab_value` -> `Lab value`). */
+export function formatKind(kind: string): string {
+  const words = kind.replace(/_/g, ' ').trim()
+  if (words === '') return 'Other'
+  return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
 /** True when the criterion could not be decided from the profile. */

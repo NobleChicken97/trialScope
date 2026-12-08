@@ -1,14 +1,16 @@
 /**
- * Converts a half-open UTF-8 byte span into a JavaScript string slice.
+ * Converts a half-open UTF-8 byte span into UTF-16 string indices.
  *
- * The server reports byte offsets into the notes, while JavaScript strings
- * are UTF-16 code units, so a naive `slice` would drift after any non-ASCII
- * character (or split a multi-unit character).
+ * The server reports byte offsets, while JavaScript strings are UTF-16 code
+ * units, so a naive `slice` would drift after any non-ASCII character (or
+ * split a surrogate pair). The returned indices are clamped to the text; an
+ * inverted or empty span slices to an empty string.
  */
-export function sliceByteSpan(text: string, span: [number, number]): string {
+export function byteSpanToIndices(
+  text: string,
+  span: [number, number],
+): [number, number] {
   const [start, end] = span
-  if (start >= end) return ''
-
   let bytes = 0
   let startIndex: number | null = null
   let endIndex = text.length
@@ -29,5 +31,15 @@ export function sliceByteSpan(text: string, span: [number, number]): string {
     startIndex = index
   }
 
-  return text.slice(startIndex ?? text.length, endIndex)
+  return [startIndex ?? text.length, endIndex]
+}
+
+/**
+ * Converts a half-open UTF-8 byte span into a JavaScript string slice.
+ *
+ * See {@link byteSpanToIndices} for the offset conversion.
+ */
+export function sliceByteSpan(text: string, span: [number, number]): string {
+  const [start, end] = byteSpanToIndices(text, span)
+  return text.slice(start, end)
 }

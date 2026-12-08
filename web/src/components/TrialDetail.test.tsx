@@ -1,9 +1,15 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
+import type { TrialRecord } from '../api'
 import { expectNoA11yViolations } from '../test/a11y'
-import { jsonResponse, mockApi } from '../test/helpers'
+import { jsonResponse, mockApi, trialResponse } from '../test/helpers'
 import { TrialDetail } from './TrialDetail'
+
+/** The parsed-criteria list, named by its heading. */
+function parsedList() {
+  return screen.getByRole('list', { name: /parsed criteria/i })
+}
 
 describe('TrialDetail', () => {
   it('loads the trial record and links to the registry', async () => {
@@ -22,6 +28,92 @@ describe('TrialDetail', () => {
     ).toHaveAttribute('href', 'https://clinicaltrials.gov/study/NCT01234567')
     expect(fetchMock).toHaveBeenCalledTimes(1)
 
+    await expectNoA11yViolations(container)
+  })
+
+  it('highlights each parsed criterion span with a numbered marker', async () => {
+    mockApi()
+    const { container } = render(
+      <TrialDetail nctId="NCT01234567" onClose={vi.fn()} />,
+    )
+    await screen.findByText(/Inclusion Criteria/)
+
+    const marks = Array.from(container.querySelectorAll('mark.criterion-mark'))
+    expect(marks.map((mark) => mark.getAttribute('data-criterion'))).toEqual([
+      '1',
+      '2',
+    ])
+    expect(marks[0]).toHaveTextContent('adults')
+    expect(marks[1]).toHaveTextContent('breast cancer')
+    // The remainder of the registered text stays as plain text.
+    expect(screen.getByText(/Inclusion Criteria/)).toHaveTextContent(
+      /Inclusion Criteria:/,
+    )
+  })
+
+  it('lists kind, polarity and confidence for each parsed criterion', async () => {
+    mockApi()
+    render(<TrialDetail nctId="NCT01234567" onClose={vi.fn()} />)
+    await screen.findByText(/Inclusion Criteria/)
+
+    const list = within(parsedList())
+    expect(list.getByText('Age')).toBeInTheDocument()
+    expect(list.getByText('Condition')).toBeInTheDocument()
+    expect(list.getAllByText('Inclusion')).toHaveLength(2)
+    expect(list.getByText('confidence 0.90')).toBeInTheDocument()
+    expect(list.getByText('confidence 0.82')).toBeInTheDocument()
+    expect(list.getByText('adults')).toBeInTheDocument()
+    expect(list.getByText('breast cancer')).toBeInTheDocument()
+    expect(list.getAllByRole('listitem')).toHaveLength(2)
+  })
+
+  it('marks exclusion criteria distinctly', async () => {
+    const text = 'Inclusion Criteria: adults. Exclusion Criteria: pregnant women.'
+    const record: TrialRecord = {
+      ...trialResponse,
+      eligibility_text: text,
+      eligible_criteria: [
+        {
+          id: 1,
+          polarity: 'inclusion',
+          kind: 'age',
+          confidence: 0.9,
+          text: 'adults',
+          span: [text.indexOf('adults'), text.indexOf('adults') + 'adults'.length],
+        },
+        {
+          id: 2,
+          polarity: 'exclusion',
+          kind: 'pregnancy',
+          confidence: 0.77,
+          text: 'pregnant women',
+          span: [
+            text.indexOf('pregnant women'),
+            text.indexOf('pregnant women') + 'pregnant women'.length,
+          ],
+        },
+      ],
+    }
+    mockApi({ trial: record })
+    render(<TrialDetail nctId="NCT01234567" onClose={vi.fn()} />)
+    await screen.findByText(/Inclusion Criteria/)
+
+    const list = within(parsedList())
+    expect(list.getByText('Exclusion')).toBeInTheDocument()
+    expect(list.getByText('confidence 0.77')).toBeInTheDocument()
+  })
+
+  it('shows a hint and no highlights when no criteria were parsed', async () => {
+    mockApi({ trial: { ...trialResponse, eligible_criteria: [] } })
+    const { container } = render(
+      <TrialDetail nctId="NCT01234567" onClose={vi.fn()} />,
+    )
+    await screen.findByText(/Inclusion Criteria/)
+
+    expect(
+      screen.getByText('No criteria were parsed for this trial.'),
+    ).toBeInTheDocument()
+    expect(container.querySelectorAll('mark.criterion-mark')).toHaveLength(0)
     await expectNoA11yViolations(container)
   })
 

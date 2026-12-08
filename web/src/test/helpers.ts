@@ -50,6 +50,19 @@ export const statsResponse: StatsResponse = {
   snapshot_date: '2026-11-01',
   terms: 50000,
   segments: 2,
+  latency: {
+    p50_ms: 2.5,
+    p95_ms: 12,
+    p99_ms: 40,
+    count: 100,
+    buckets: [
+      [5, 40],
+      [10, 70],
+      [25, 90],
+      [50, 99],
+      [100, 100],
+    ],
+  },
   safety: SAFETY,
 }
 
@@ -62,8 +75,16 @@ export const matchResponse: MatchResponse = {
       unknown_count: 1,
       violated_count: 0,
       explanation: [
-        '#1 [Age] Satisfied (confidence 0.90, profile field age): age 45 is within 18-75',
-        '#2 [Condition] Unknown (confidence 0.80, profile field conditions): condition "breast cancer" was not found in the profile',
+        {
+          line: '#1 [Age] Satisfied (confidence 0.90, profile field age): age 45 is within 18-75',
+          text: 'Age between 18 and 75 years',
+          kind: 'age',
+        },
+        {
+          line: '#2 [Condition] Unknown (confidence 0.80, profile field conditions): condition "breast cancer" was not found in the profile',
+          text: 'Diagnosis of breast cancer',
+          kind: 'condition',
+        },
       ],
       safety: SAFETY,
     },
@@ -76,7 +97,11 @@ export const matchResponse: MatchResponse = {
       unknown_count: 1,
       violated_count: 0,
       explanation: [
-        '#3 [LabValue] Unknown (confidence 0.70, profile field labs): creatinine was not provided',
+        {
+          line: '#3 [LabValue] Unknown (confidence 0.70, profile field labs): creatinine was not provided',
+          text: 'Creatinine below 1.5 mg/dL',
+          kind: 'lab_value',
+        },
       ],
       safety: SAFETY,
     },
@@ -89,7 +114,11 @@ export const matchResponse: MatchResponse = {
       unknown_count: 0,
       violated_count: 1,
       explanation: [
-        '#4 [Condition] Violated (confidence 0.95, profile field conditions): required condition "asthma" is absent',
+        {
+          line: '#4 [Condition] Violated (confidence 0.95, profile field conditions): required condition "asthma" is absent',
+          text: 'Diagnosis of asthma',
+          kind: 'condition',
+        },
       ],
       safety: SAFETY,
     },
@@ -109,6 +138,24 @@ export const trialResponse: TrialRecord = {
   countries: ['Belgium'],
   summary: 'A test record for the detail view.',
   eligibility_text: 'Inclusion Criteria: adults with breast cancer.',
+  eligible_criteria: [
+    {
+      id: 1,
+      polarity: 'inclusion',
+      kind: 'age',
+      confidence: 0.9,
+      text: 'adults',
+      span: [20, 26],
+    },
+    {
+      id: 2,
+      polarity: 'inclusion',
+      kind: 'condition',
+      confidence: 0.82,
+      text: 'breast cancer',
+      span: [32, 45],
+    },
+  ],
   min_age: 6575,
   max_age: null,
   sex: 'ALL',

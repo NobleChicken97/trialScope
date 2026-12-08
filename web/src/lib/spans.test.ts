@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { sliceByteSpan } from './spans'
+import { byteSpanToIndices, sliceByteSpan } from './spans'
+
+describe('byteSpanToIndices', () => {
+  it('returns UTF-16 indices for a byte span', () => {
+    expect(byteSpanToIndices('café 45', [6, 8])).toEqual([5, 7])
+  })
+
+  it('clamps to the text and flattens empty spans', () => {
+    expect(byteSpanToIndices('abc', [1, 99])).toEqual([1, 3])
+    expect(byteSpanToIndices('abc', [4, 4])).toEqual([3, 3])
+  })
+})
 
 describe('sliceByteSpan', () => {
   it('slices an ASCII span', () => {

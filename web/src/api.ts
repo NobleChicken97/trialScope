@@ -61,6 +61,20 @@ export interface SearchResponse {
   safety: string
 }
 
+/** Request latency summary derived from the server's duration histogram. */
+export interface Latency {
+  /** Estimated 50th percentile, in milliseconds. */
+  p50_ms: number
+  /** Estimated 95th percentile, in milliseconds. */
+  p95_ms: number
+  /** Estimated 99th percentile, in milliseconds. */
+  p99_ms: number
+  /** Total requests observed. */
+  count: number
+  /** `[upper bound in ms, cumulative count]` per finite bucket. */
+  buckets: Array<[number, number]>
+}
+
 /** Body of GET /api/v1/stats. */
 export interface StatsResponse {
   /** Number of indexed documents. */
@@ -73,6 +87,8 @@ export interface StatsResponse {
   terms: number
   /** Number of segments. */
   segments: number
+  /** Request latency summary from the duration histogram. */
+  latency: Latency
   /** Safety statement. */
   safety: string
 }
@@ -115,9 +131,31 @@ export interface TrialRecord {
     type?: string
     description?: string
   }>
+  /** Parsed eligibility criteria, capped at 500 and sorted by span start. */
+  eligible_criteria?: EligibleCriterion[]
   /** Safety statement added by the server. */
   safety?: string
   [field: string]: unknown
+}
+
+/**
+ * One parsed eligibility criterion of a trial, returned beside the record.
+ *
+ * The server sorts the list by span start and caps it at 500 entries.
+ */
+export interface EligibleCriterion {
+  /** Identifier unique within the trial's rule set. */
+  id: number
+  /** Whether the criterion includes or excludes patients. */
+  polarity: 'inclusion' | 'exclusion'
+  /** Criterion kind, on-disk spelling (`age`, `lab_value`, ...). */
+  kind: string
+  /** Parser confidence in `0.0..=1.0`. */
+  confidence: number
+  /** Original criterion text. */
+  text: string
+  /** UTF-8 byte span `[start, end]` of the criterion in the eligibility text. */
+  span: [number, number]
 }
 
 /** Sex as accepted by the match API. */
@@ -197,6 +235,21 @@ export type MatchVerdict =
   | 'possibly_eligible'
   | 'likely_ineligible'
 
+/**
+ * One criterion's structured explanation in a match result.
+ *
+ * `line` is the rendered one-line evaluation (kept from earlier versions);
+ * `text` and `kind` carry the original criterion text and its kind.
+ */
+export interface MatchExplanation {
+  /** Rendered one-line explanation. */
+  line: string
+  /** Original criterion text from the rule set. */
+  text: string
+  /** Criterion kind, on-disk spelling (`age`, `lab_value`, ...). */
+  kind: string
+}
+
 /** One grouped match result. */
 export interface MatchEntry {
   /** ClinicalTrials.gov identifier. */
@@ -209,11 +262,8 @@ export interface MatchEntry {
   unknown_count: number
   /** Criteria that counted against the trial. */
   violated_count: number
-  /**
-   * One rendered line per criterion, in rule-set order. The server format is
-   * `#<id> [<Kind>] <Result> (confidence <0.00>, profile field <field>): <reason>`.
-   */
-  explanation: string[]
+  /** One structured explanation per criterion, in rule-set order. */
+  explanation: MatchExplanation[]
   /** Safety statement. */
   safety: string
 }

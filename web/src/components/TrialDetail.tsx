@@ -1,7 +1,12 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { getTrial, isAbortError } from '../api'
 import type { TrialRecord } from '../api'
+import { formatKind } from '../lib/criteria'
+import {
+  MAX_PARSED_CRITERIA,
+  buildEligibilitySegments,
+} from '../lib/eligibility'
 import { formatAge, formatPhase, formatSex } from '../lib/format'
 import { StatusBadge } from './StatusBadge'
 
@@ -86,6 +91,14 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
   }
 
   const title = trial?.brief_title ?? trial?.official_title ?? `Trial ${nctId}`
+  const criteria = (trial?.eligible_criteria ?? []).slice(
+    0,
+    MAX_PARSED_CRITERIA,
+  )
+  const segments = buildEligibilitySegments(
+    trial?.eligibility_text ?? '',
+    trial?.eligible_criteria ?? [],
+  )
 
   return (
     <div
@@ -197,11 +210,81 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
               </section>
             )}
 
-            {trial.eligibility_text && (
-              <details className="eligibility" open>
-                <summary>Eligibility criteria (as registered)</summary>
-                <pre>{trial.eligibility_text}</pre>
-              </details>
+            {(trial.eligibility_text || criteria.length > 0) && (
+              <section
+                className="eligibility-panel"
+                aria-labelledby="trial-eligibility-heading"
+              >
+                <h3 id="trial-eligibility-heading">Eligibility criteria</h3>
+                <div className="eligibility-split">
+                  {trial.eligibility_text && (
+                    <details className="eligibility" open>
+                      <summary>As registered</summary>
+                      <pre className="eligibility-text">
+                        {segments.map((segment, index) =>
+                          segment.criterion === null ? (
+                            <Fragment key={index}>{segment.text}</Fragment>
+                          ) : (
+                            <mark
+                              key={index}
+                              className="criterion-mark"
+                              data-criterion={segment.criterion}
+                            >
+                              {segment.text}
+                              <sup
+                                className="criterion-marker"
+                                aria-hidden="true"
+                              >
+                                {segment.criterion}
+                              </sup>
+                            </mark>
+                          ),
+                        )}
+                      </pre>
+                    </details>
+                  )}
+
+                  <div className="parsed-criteria">
+                    <h4 id="parsed-criteria-heading">
+                      Parsed criteria ({criteria.length})
+                    </h4>
+                    {criteria.length === 0 ? (
+                      <p className="hint">
+                        No criteria were parsed for this trial.
+                      </p>
+                    ) : (
+                      <ol
+                        className="parsed-list"
+                        aria-labelledby="parsed-criteria-heading"
+                      >
+                        {criteria.map((criterion, index) => (
+                          <li
+                            key={`${criterion.id}-${index}`}
+                            className="parsed-item"
+                          >
+                            <p className="parsed-head">
+                              <span className="kind-badge">
+                                {formatKind(criterion.kind)}
+                              </span>
+                              <span
+                                className={`polarity-badge polarity-badge--${criterion.polarity}`}
+                              >
+                                {criterion.polarity === 'exclusion'
+                                  ? 'Exclusion'
+                                  : 'Inclusion'}
+                              </span>
+                              <span className="confidence-chip">
+                                confidence {criterion.confidence.toFixed(2)}
+                              </span>
+                            </p>
+                            <p className="parsed-text">{criterion.text}</p>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </div>
+                </div>
+              </section>
             )}
 
             {trial.interventions && trial.interventions.length > 0 && (

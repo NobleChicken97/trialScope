@@ -64,7 +64,7 @@ describe('App', () => {
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveAccessibleName(/example therapy/i)
     expect(
-      await screen.findByText(/Inclusion Criteria: adults with breast cancer/),
+      await screen.findByText(/Inclusion Criteria/),
     ).toBeInTheDocument()
   })
 
@@ -94,7 +94,7 @@ describe('App', () => {
     await user.click(
       await screen.findByRole('button', { name: 'View trial details' }),
     )
-    await screen.findByText(/Inclusion Criteria: adults with breast cancer/)
+    await screen.findByText(/Inclusion Criteria/)
 
     await expectNoA11yViolations(container)
   })
@@ -126,7 +126,7 @@ describe('App', () => {
     })
     await user.click(trigger)
     await screen.findByRole('dialog')
-    await screen.findByText(/Inclusion Criteria: adults with breast cancer/)
+    await screen.findByText(/Inclusion Criteria/)
 
     await user.keyboard('{Escape}')
 
