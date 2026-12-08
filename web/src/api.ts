@@ -27,9 +27,29 @@ export interface TermExplanation {
   contribution: number
 }
 
+/** One reranker feature's contribution to a result's final score. */
+export interface RerankerFeature {
+  /** Feature name from the serving contract (`bm25_score`, ...). */
+  name: string
+  /** Feature value of this candidate. */
+  value: number
+  /** Signed contribution of the feature to the score. */
+  contribution: number
+}
+
+/** Reranker output for one result, present only when reranking ran. */
+export interface RerankerExplanation {
+  /** Raw `LambdaMART` score: the final ranking score of the result. */
+  score: number
+  /** Strongest feature contributions, by absolute value (capped at 5). */
+  top_features: RerankerFeature[]
+}
+
 /** Per-term ranking explanation of one result. */
 export interface Explanation {
   terms: TermExplanation[]
+  /** Reranker score and its top features, when reranking ran. */
+  reranker?: RerankerExplanation
 }
 
 /** One ranked search hit. */
@@ -46,7 +66,7 @@ export interface SearchResult {
   conditions: string[]
   /** Best-window snippet with `<mark>` highlights. */
   snippet: string
-  /** BM25F-lite score. */
+  /** Final ranking score: BM25F-lite, or the reranker score when reranking ran. */
   score: number
   /** Per-term ranking explanation. */
   explanation: Explanation
@@ -343,7 +363,6 @@ async function postJson<T>(
   return (await response.json()) as T
 }
 
-/** Searches trials. `k` is capped at 100 by the server. */
 /** Attribute filters of a search request, sent beside `q` and `k`. */
 export interface SearchAttributeFilters {
   /** Age in whole years (`age_years`). */
@@ -352,13 +371,39 @@ export interface SearchAttributeFilters {
   sex?: string
 }
 
-/** Runs a search query and returns ranked results. */
-export function searchTrials(
+/** Order of the returned search result pool. */
+export type SearchSort = 'relevance' | 'start_date' | 'enrollment'
+
+/** Response format of the search endpoint. */
+export type SearchFormat = 'json' | 'csv' | 'trec'
+
+/**
+ * Optional switches of a search request.
+ *
+ * Omitted fields keep the server defaults; toggles are sent as `on`/`off`,
+ * the spelling the endpoint accepts.
+ */
+export interface SearchRequestOptions {
+  /** Rescore the top candidates with the reranker (400 when none is loaded). */
+  rerank?: boolean
+  /** Concept expansion for this request, overriding the process default. */
+  expand?: boolean
+  /** Order of the returned pool (server default: relevance). */
+  sort?: SearchSort
+  /** Response format (an explicit format lifts the server's `k` cap). */
+  format?: SearchFormat
+}
+
+/**
+ * Query parameters of `GET /api/v1/search`: the text query, page size,
+ * attribute filters and ranking/export switches.
+ */
+export function searchQueryParams(
   query: string,
   k = 10,
   filters: SearchAttributeFilters = {},
-  signal?: AbortSignal,
-): Promise<SearchResponse> {
+  options: SearchRequestOptions = {},
+): URLSearchParams {
   const params = new URLSearchParams({ q: query, k: String(k) })
   if (filters.ageYears !== undefined) {
     params.set('age_years', String(filters.ageYears))
@@ -366,7 +411,55 @@ export function searchTrials(
   if (filters.sex !== undefined) {
     params.set('sex', filters.sex)
   }
+  if (options.rerank !== undefined) {
+    params.set('rerank', options.rerank ? 'on' : 'off')
+  }
+  if (options.expand !== undefined) {
+    params.set('expand', options.expand ? 'on' : 'off')
+  }
+  if (options.sort !== undefined) params.set('sort', options.sort)
+  if (options.format !== undefined) params.set('format', options.format)
+  return params
+}
+
+/** Absolute URL of a search request, for downloads outside the JSON client. */
+export function searchUrl(
+  query: string,
+  k = 10,
+  filters: SearchAttributeFilters = {},
+  options: SearchRequestOptions = {},
+): string {
+  return `${API_BASE}/api/v1/search?${searchQueryParams(query, k, filters, options).toString()}`
+}
+
+/** Searches trials. `k` is capped at 100 by the server. */
+export function searchTrials(
+  query: string,
+  k = 10,
+  filters: SearchAttributeFilters = {},
+  signal?: AbortSignal,
+  options: SearchRequestOptions = {},
+): Promise<SearchResponse> {
+  const params = searchQueryParams(query, k, filters, options)
   return getJson<SearchResponse>(`/api/v1/search?${params.toString()}`, signal)
+}
+
+/**
+ * Fetches the results of a search in the requested export format.
+ *
+ * The caller saves the blob under a file name of its choice, so the server
+ * does not need to set a Content-Disposition header.
+ */
+export async function fetchSearchExport(
+  query: string,
+  k: number,
+  filters: SearchAttributeFilters,
+  options: SearchRequestOptions & { format: SearchFormat },
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const response = await fetch(searchUrl(query, k, filters, options), { signal })
+  if (!response.ok) return readError(response)
+  return response.blob()
 }
 
 /** Fetches the full record of one trial. */

@@ -82,9 +82,46 @@ export function ResultCard({ result, onOpenTrial }: ResultCardProps) {
             </table>
           )}
           <p className="hint">
-            Score {result.score.toFixed(3)} combines these term contributions
-            with field weights.
+            {result.explanation.reranker
+              ? 'The reranker score below is the final ranking score; the term contributions are the BM25F retrieval inputs.'
+              : `Score ${result.score.toFixed(3)} combines these term contributions with field weights.`}
           </p>
+          {result.explanation.reranker && (
+            <section
+              className="reranker-panel"
+              aria-label="Reranker explanation"
+            >
+              <h4>Reranker</h4>
+              <p>
+                Reranker score{' '}
+                {result.explanation.reranker.score.toFixed(3)} is the final
+                ranking score for this result.
+              </p>
+              {result.explanation.reranker.top_features.length > 0 && (
+                <table>
+                  <caption>Top reranker feature contributions</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Feature</th>
+                      <th scope="col">Value</th>
+                      <th scope="col">Contribution</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {result.explanation.reranker.top_features.map(
+                      (feature) => (
+                        <tr key={feature.name}>
+                          <th scope="row">{feature.name}</th>
+                          <td>{feature.value.toFixed(3)}</td>
+                          <td>{feature.contribution.toFixed(3)}</td>
+                        </tr>
+                      ),
+                    )}
+                  </tbody>
+                </table>
+              )}
+            </section>
+          )}
         </section>
       )}
     </article>

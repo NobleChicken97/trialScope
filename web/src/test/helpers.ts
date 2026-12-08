@@ -15,10 +15,13 @@ export const MATCH_WORDING =
 
 /** Minimal Response-shaped object for fetch mocks (no dependency on Node's Response). */
 export function jsonResponse(body: unknown, status = 200): Response {
+  const text = typeof body === 'string' ? body : JSON.stringify(body)
   return {
     ok: status >= 200 && status < 300,
     status,
     json: async () => body,
+    text: async () => text,
+    blob: async () => new Blob([text]),
   } as unknown as Response
 }
 
@@ -168,6 +171,8 @@ export const trialResponse: TrialRecord = {
 
 interface ApiOverrides {
   search?: unknown
+  /** HTTP status of the search response (default 200). */
+  searchStatus?: number
   match?: unknown
   extract?: unknown
   trial?: unknown
@@ -184,7 +189,10 @@ export function mockApi(overrides: ApiOverrides = {}) {
       const url = String(input)
       const method = init?.method ?? 'GET'
       if (url.includes('/api/v1/search')) {
-        return jsonResponse(overrides.search ?? searchResponse)
+        return jsonResponse(
+          overrides.search ?? searchResponse,
+          overrides.searchStatus ?? 200,
+        )
       }
       if (url.includes('/api/v1/profile/extract')) {
         return jsonResponse(overrides.extract ?? { extracted: [], safety: SAFETY })

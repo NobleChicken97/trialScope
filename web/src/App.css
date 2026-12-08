@@ -158,6 +158,14 @@
   background: #f0f4f9;
 }
 
+.reranker-panel {
+  margin-top: 0.9rem;
+  padding: 0.6rem 0.75rem;
+  background: var(--accent-soft);
+  border: 1px solid #b9d2ec;
+  border-radius: 8px;
+}
+
 .stats-panel {
   margin-top: 2rem;
   background: var(--surface);

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { isAbortError, searchTrials } from '../api'
-import type { SearchResponse } from '../api'
+import { ApiError, fetchSearchExport, isAbortError, searchTrials } from '../api'
+import type { SearchFormat, SearchResponse } from '../api'
 import type { FilterValues } from '../lib/filters'
 import { EMPTY_FILTERS, composeQuery, searchParams } from '../lib/filters'
+import { downloadBlob, exportFilename } from '../lib/export'
 import {
   URL_WRITE_DELAY_MS,
   hashParams,
@@ -11,6 +12,8 @@ import {
   writeHashParams,
 } from '../lib/urlstate'
 import type { SearchUrlState } from '../lib/urlstate'
+import { AdvancedOptions } from './AdvancedOptions'
+import type { AdvancedOptionsValues } from './AdvancedOptions'
 import { CopyLinkButton } from './CopyLinkButton'
 import { Filters } from './Filters'
 import { ResultCard } from './ResultCard'
@@ -18,15 +21,21 @@ import { SearchBar } from './SearchBar'
 import { StatsPanel } from './StatsPanel'
 
 /** Search options carried in the URL beside the query and filters. */
-interface SearchOptions {
+interface SearchOptions extends AdvancedOptionsValues {
   k: number
-  rerank: boolean
-  expand: boolean
 }
+
+/** Formats the export buttons offer, in display order. */
+const EXPORT_FORMATS: SearchFormat[] = ['json', 'csv', 'trec']
 
 /** Splits URL state into the fields the page keeps in separate state. */
 function optionsOf(state: SearchUrlState): SearchOptions {
-  return { k: state.k, rerank: state.rerank, expand: state.expand }
+  return {
+    k: state.k,
+    rerank: state.rerank,
+    expand: state.expand,
+    sort: state.sort,
+  }
 }
 
 /** Reads the search state described by the current hash. */
@@ -50,6 +59,11 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
   const [restoreKey, setRestoreKey] = useState(0)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** The server answered 400 because no reranker model is loaded. */
+  const [rerankUnavailable, setRerankUnavailable] = useState(false)
+  /** Format of the export in flight, if any. */
+  const [exporting, setExporting] = useState<SearchFormat | null>(null)
+  const [exportError, setExportError] = useState<string | null>(null)
   const inFlight = useRef<AbortController | null>(null)
 
   const effectiveQuery = composeQuery(query, filters)
@@ -65,6 +79,7 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
       setQuery(nextQuery)
       setFilters(nextFilters)
       setOptions(nextOptions)
+      setRerankUnavailable(false)
       // The endpoint needs free-text terms: a query made only of field
       // filters returns no results, so filters wait for a text query.
       if (nextQuery.trim() === '' || effective === '') {
@@ -83,10 +98,21 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
           nextOptions.k,
           searchParams(nextFilters),
           controller.signal,
+          nextOptions,
         )
         setResponse(next)
       } catch (caught) {
-        if (!isAbortError(caught)) {
+        if (isAbortError(caught)) return
+        // The reranker is optional on the server: a 400 while it was
+        // requested means no model is loaded, so turn the toggle back off.
+        if (
+          nextOptions.rerank &&
+          caught instanceof ApiError &&
+          caught.status === 400
+        ) {
+          setRerankUnavailable(true)
+          setOptions((current) => ({ ...current, rerank: false }))
+        } else {
           setError(caught instanceof Error ? caught.message : 'Search failed')
         }
       } finally {
@@ -145,6 +171,31 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
     return window.location.href
   }
 
+  /** Fetches one export format and saves it under a browsPriv file name. */
+  async function exportResults(format: SearchFormat) {
+    if (effectiveQuery === '' || exporting !== null) return
+    setExporting(format)
+    setExportError(null)
+    try {
+      const blob = await fetchSearchExport(
+        effectiveQuery,
+        options.k,
+        searchParams(filters),
+        {
+          rerank: options.rerank,
+          expand: options.expand,
+          sort: options.sort,
+          format,
+        },
+      )
+      downloadBlob(blob, exportFilename(query, format))
+    } catch (caught) {
+      setExportError(caught instanceof Error ? caught.message : 'Export failed')
+    } finally {
+      setExporting(null)
+    }
+  }
+
   return (
     <>
       <section className="search-section" aria-labelledby="search-heading">
@@ -161,12 +212,45 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
           onChange={(next) => void runSearch(query, next, options)}
           onClear={() => void runSearch(query, EMPTY_FILTERS, options)}
         />
+        <AdvancedOptions
+          values={options}
+          onChange={(next) =>
+            void runSearch(query, filters, { ...options, ...next })
+          }
+        />
+        {rerankUnavailable && (
+          <p className="hint rerank-unavailable" role="status">
+            The reranker is not available on this server.
+          </p>
+        )}
         <CopyLinkButton getLink={copyLink} />
       </section>
 
       <p className="result-count" role="status" aria-live="polite">
         {resultCountText}
       </p>
+
+      <div className="export-actions" role="group" aria-label="Export results">
+        <span className="export-label">Export:</span>
+        {EXPORT_FORMATS.map((format) => (
+          <button
+            key={format}
+            type="button"
+            disabled={effectiveQuery === '' || exporting !== null}
+            onClick={() => void exportResults(format)}
+          >
+            {exporting === format
+              ? `Exporting ${format.toUpperCase()}…`
+              : `Export ${format.toUpperCase()}`}
+          </button>
+        ))}
+      </div>
+
+      {exportError && (
+        <p role="alert" className="error">
+          {exportError}
+        </p>
+      )}
 
       {error && (
         <p role="alert" className="error">

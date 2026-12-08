@@ -169,7 +169,7 @@ describe('SearchPage', () => {
 
   it('restores the query and filters from the URL and runs the search', async () => {
     window.location.hash =
-      '#/search?q=diabetes&status=RECRUITING&age_years=40&sex=female&k=5'
+      '#/search?q=diabetes&status=RECRUITING&age_years=40&sex=female&k=5&sort=enrollment'
     const fetchMock = mockApi()
     render(
       <main>
@@ -184,6 +184,7 @@ describe('SearchPage', () => {
     expect(screen.getByLabelText('Status')).toHaveValue('RECRUITING')
     expect(screen.getByLabelText('Age (years)')).toHaveValue(40)
     expect(screen.getByLabelText('Sex')).toHaveValue('female')
+    expect(screen.getByLabelText('Sort by')).toHaveValue('enrollment')
 
     const searchCalls = fetchMock.mock.calls
       .map(([input]) => String(input))
@@ -194,6 +195,7 @@ describe('SearchPage', () => {
     expect(last.searchParams.get('age_years')).toBe('40')
     expect(last.searchParams.get('sex')).toBe('female')
     expect(last.searchParams.get('k')).toBe('5')
+    expect(last.searchParams.get('sort')).toBe('enrollment')
   })
 
   it('restores the state on back and forward navigation', async () => {
@@ -256,5 +258,104 @@ describe('SearchPage', () => {
     const copied = writeText.mock.calls[0][0] as string
     expect(copied).toContain('#/search?q=diabetes')
     expect(await screen.findByText('Link copied.')).toBeInTheDocument()
+  })
+
+  it('keeps advanced options collapsed by default', async () => {
+    mockApi()
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByText('1,000')
+
+    const disclosure = screen.getByText('Advanced options').closest('details')
+    expect(disclosure).not.toHaveAttribute('open')
+  })
+
+  it('composes the rerank, expand and sort controls into the request', async () => {
+    const fetchMock = mockApi()
+    const user = userEvent.setup()
+    const { container } = render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByText('1,000')
+
+    await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+
+    await user.click(screen.getByLabelText('Rerank results'))
+    await user.click(screen.getByLabelText('Expand query'))
+    await user.selectOptions(screen.getByLabelText('Sort by'), 'start_date')
+
+    const lastSearch = () => {
+      const calls = fetchMock.mock.calls
+        .map(([input]) => String(input))
+        .filter((url) => url.includes('/api/v1/search'))
+      return new URL(calls[calls.length - 1])
+    }
+    expect(lastSearch().searchParams.get('rerank')).toBe('on')
+    expect(lastSearch().searchParams.get('expand')).toBe('on')
+    expect(lastSearch().searchParams.get('sort')).toBe('start_date')
+
+    await user.click(screen.getByLabelText('Rerank results'))
+    expect(lastSearch().searchParams.get('rerank')).toBe('off')
+    await expectNoA11yViolations(container)
+  })
+
+  it('turns rerank off and explains when the server has no reranker', async () => {
+    window.location.hash = '#/search?q=breast&rerank=1'
+    mockApi({
+      search: { error: 'rerank=on requires a loaded reranker model' },
+      searchStatus: 400,
+    })
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByText('1,000')
+
+    expect(
+      await screen.findByText('The reranker is not available on this server.'),
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText('Rerank results')).not.toBeChecked()
+  })
+
+  it('exports the current results as a downloadable file', async () => {
+    const fetchMock = mockApi()
+    const user = userEvent.setup()
+    Object.assign(URL, {
+      createObjectURL: vi.fn(() => 'blob:mock'),
+      revokeObjectURL: vi.fn(),
+    })
+    const downloads: string[] = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
+      function (this: HTMLAnchorElement) {
+        downloads.push(this.download)
+      },
+    )
+
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByText('1,000')
+
+    await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await user.click(screen.getByRole('button', { name: 'Export CSV' }))
+
+    const exportCall = fetchMock.mock.calls
+      .map(([input]) => String(input))
+      .find((url) => url.includes('format=csv'))
+    expect(exportCall).toBeDefined()
+    expect(new URL(exportCall as string).searchParams.get('q')).toBe('diabetes')
+    await waitFor(() =>
+      expect(downloads).toEqual(['browspriv-diabetes-csv.csv']),
+    )
   })
 })

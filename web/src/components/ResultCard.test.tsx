@@ -21,6 +21,21 @@ const result: SearchResult = {
   },
 }
 
+const reranked: SearchResult = {
+  ...result,
+  score: 2.25,
+  explanation: {
+    terms: result.explanation.terms,
+    reranker: {
+      score: 2.25,
+      top_features: [
+        { name: 'bm25_score', value: 3.5, contribution: 1.4 },
+        { name: 'phase_match', value: 1, contribution: -0.3 },
+      ],
+    },
+  },
+}
+
 describe('ResultCard', () => {
   it('renders the title, NCT id, status text and highlighted snippet', () => {
     const { container } = render(
@@ -85,6 +100,32 @@ describe('ResultCard', () => {
 
     await user.click(screen.getByRole('button', { name: 'Hide why this result' }))
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  })
+
+  it('shows the reranker score and top features in the why panel', async () => {
+    const user = userEvent.setup()
+    const { container } = render(
+      <main>
+        <ResultCard result={reranked} onOpenTrial={vi.fn()} />
+      </main>,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Why this result' }))
+
+    const panel = screen.getByRole('region', { name: 'Reranker explanation' })
+    expect(panel).toHaveTextContent(
+      'Reranker score 2.250 is the final ranking score',
+    )
+    expect(
+      screen.getByRole('table', { name: /top reranker feature/i }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('rowheader', { name: 'bm25_score' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('rowheader', { name: 'phase_match' }),
+    ).toBeInTheDocument()
+    await expectNoA11yViolations(container)
   })
 
   it('opens the trial detail view', async () => {

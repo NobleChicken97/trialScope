@@ -36,6 +36,7 @@ describe('search URL state', () => {
     k: 25,
     rerank: true,
     expand: true,
+    sort: 'enrollment' as const,
   }
 
   it('round-trips the full search state', () => {
@@ -50,6 +51,7 @@ describe('search URL state', () => {
     expect(params.get('k')).toBe('25')
     expect(params.get('rerank')).toBe('1')
     expect(params.get('expand')).toBe('1')
+    expect(params.get('sort')).toBe('enrollment')
 
     expect(searchStateFromParams(params)).toEqual(fullState)
   })
@@ -61,6 +63,7 @@ describe('search URL state', () => {
       k: DEFAULT_SEARCH_K,
       rerank: false,
       expand: false,
+      sort: 'relevance',
     })
     expect(params.toString()).toBe('')
   })
@@ -72,6 +75,7 @@ describe('search URL state', () => {
       k: DEFAULT_SEARCH_K,
       rerank: false,
       expand: false,
+      sort: 'relevance',
     })
     expect(params.get('q')).toBe('asthma')
     expect(searchStateFromParams(params)).toEqual({
@@ -80,12 +84,13 @@ describe('search URL state', () => {
       k: DEFAULT_SEARCH_K,
       rerank: false,
       expand: false,
+      sort: 'relevance',
     })
   })
 
   it('ignores unknown parameters and invalid values', () => {
     const params = new URLSearchParams(
-      'q=diabetes&status=NOPE&phase=PHASE9&age_years=500&sex=robot&k=0&rerank=maybe&utm_source=x',
+      'q=diabetes&status=NOPE&phase=PHASE9&age_years=500&sex=robot&k=0&rerank=maybe&sort=sideways&utm_source=x',
     )
     expect(searchStateFromParams(params)).toEqual({
       query: 'diabetes',
@@ -93,7 +98,20 @@ describe('search URL state', () => {
       k: DEFAULT_SEARCH_K,
       rerank: false,
       expand: false,
+      sort: 'relevance',
     })
+  })
+
+  it('keeps each sort the server accepts and drops the rest', () => {
+    expect(searchStateFromParams(new URLSearchParams('sort=start_date')).sort).toBe(
+      'start_date',
+    )
+    expect(searchStateFromParams(new URLSearchParams('sort=enrollment')).sort).toBe(
+      'enrollment',
+    )
+    expect(searchStateFromParams(new URLSearchParams('sort=bogus')).sort).toBe(
+      'relevance',
+    )
   })
 
   it('clamps k to the range the API accepts', () => {

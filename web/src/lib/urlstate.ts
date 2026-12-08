@@ -4,13 +4,13 @@
  * The app is a static build behind a hash router, so shareable page state
  * lives after the `?` of the hash:
  *
- * - search: `#/search?q=diabetes&status=RECRUITING&phase=PHASE3&country=India&age_years=40&sex=female&k=10&rerank=1&expand=1`
+ * - search: `#/search?q=diabetes&status=RECRUITING&phase=PHASE3&country=India&age_years=40&sex=female&k=10&rerank=1&expand=1&sort=start_date`
  * - match:  `#/match?p={"a":45,"s":"female","c":["breast cancer"]}` (compact JSON)
  *
  * Parsing is defensive: unknown parameters, malformed JSON and values of the
  * wrong shape are dropped, and absent fields fall back to the page defaults.
  */
-import type { MatchRequest, MatchSex } from '../api'
+import type { MatchRequest, MatchSex, SearchSort } from '../api'
 import type { FilterValues } from './filters'
 import {
   MAX_AGE_YEARS,
@@ -45,6 +45,8 @@ export interface SearchUrlState {
   rerank: boolean
   /** Query expansion toggle, kept for links produced by newer builds. */
   expand: boolean
+  /** Order of the returned result pool (`relevance` when absent). */
+  sort: SearchSort
 }
 
 /** Match page state carried in the URL. */
@@ -126,6 +128,11 @@ function flag(value: string | null): boolean {
   return value === '1' || value === 'true'
 }
 
+/** Parses the result order; unknown values fall back to relevance. */
+function sortParam(value: string | null): SearchSort {
+  return value === 'start_date' || value === 'enrollment' ? value : 'relevance'
+}
+
 /** The age filter as typed, or empty when it is not a valid age. */
 function ageParam(value: string | null): string {
   const age = integerInRange(value, MIN_AGE_YEARS, MAX_AGE_YEARS)
@@ -145,6 +152,7 @@ export function searchStateToParams(state: SearchUrlState): URLSearchParams {
   if (state.k !== DEFAULT_SEARCH_K) params.set('k', String(state.k))
   if (state.rerank) params.set('rerank', '1')
   if (state.expand) params.set('expand', '1')
+  if (state.sort !== 'relevance') params.set('sort', state.sort)
   return params
 }
 
@@ -162,6 +170,7 @@ export function searchStateFromParams(params: URLSearchParams): SearchUrlState {
     k: integerInRange(params.get('k'), 1, 100) ?? DEFAULT_SEARCH_K,
     rerank: flag(params.get('rerank')),
     expand: flag(params.get('expand')),
+    sort: sortParam(params.get('sort')),
   }
 }
 
