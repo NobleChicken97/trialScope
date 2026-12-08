@@ -12,6 +12,10 @@
 //! (format v2) instead of being treated as an AND of their terms; see
 //! [`exact_phrase_matches`]. The top `k` documents keep the engine's
 //! deterministic tie-break: score descending, then document id ascending.
+//! When a request enables reranking, the top candidates are rescored by the
+//! learned reranker (see [`rerank_candidates`]) and ordered by its score
+//! instead, and [`sort_results`] can reorder the returned pool by a document
+//! attribute.
 
 // The public names repeat the module name (`search::SearchResult`), which is
 // the crate API, so the module-name prefix is intentional.
@@ -26,7 +30,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use browspriv_engine::query::{Clause, Field as QueryField};
-use browspriv_engine::{ConceptDictionary, EXACT_WEIGHT, InMemoryIndex};
+use browspriv_engine::{ConceptDictionary, EXACT_WEIGHT, InMemoryIndex, rerank};
 use browspriv_indexer::SegmentError;
 use browspriv_indexer::fields::{FIELD_COUNT, Field};
 use browspriv_indexer::for_each_token;
@@ -119,10 +123,74 @@ pub struct TermExplanation {
 }
 
 /// The ranking explanation of one result.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct Explanation {
     /// Per-term contributions, in query order.
     pub terms: Vec<TermExplanation>,
+    /// Reranker score and its strongest feature contributions; present only
+    /// when the request enabled `rerank` and a model was loaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reranker: Option<RerankerExplanation>,
+}
+
+/// One feature's share of a reranker score.
+///
+/// `contribution` is the path-dependent mean-difference value of the feature
+/// (see [`browspriv_engine::rerank`]): the contributions plus the model's base
+/// value add up to [`RerankerExplanation::score`]. `value` is the feature
+/// input itself, so a large contribution from a small value reads as a steep
+/// split.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RerankerFeature {
+    /// Feature name from the serving contract (`bm25_score`, ...).
+    pub name: String,
+    /// Feature value of this candidate.
+    pub value: f32,
+    /// Signed contribution of the feature to the score.
+    pub contribution: f32,
+}
+
+/// Reranker output for one result.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RerankerExplanation {
+    /// Raw `LambdaMART` score (the leaf sum).
+    pub score: f32,
+    /// Strongest feature contributions, by absolute value, capped at
+    /// [`TOP_FEATURES`].
+    pub top_features: Vec<RerankerFeature>,
+}
+
+/// Number of feature contributions reported per reranked result.
+pub const TOP_FEATURES: usize = 5;
+
+/// Search switches that change the retrieved and returned result set.
+///
+/// The defaults reproduce the plain BM25F search: no reranking and the
+/// process-wide concept-expansion default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct SearchOptions {
+    /// Rescore the top candidates with the loaded reranker and order by its
+    /// score.
+    pub rerank: bool,
+    /// Per-request concept-expansion override; `None` keeps the process-wide
+    /// default (`--expand` / `BROWS_PRIV_EXPAND`).
+    pub expand: Option<bool>,
+}
+
+/// Order applied to the returned result pool.
+///
+/// The retrieval step has already selected the top `k` documents by
+/// relevance, so these orders reorder that pool only: they are not a
+/// full-corpus sort and cannot pull in a document outside it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum SortOrder {
+    /// BM25F (or reranker) order.
+    #[default]
+    Relevance,
+    /// Start date, most recent first; missing dates last.
+    StartDate,
+    /// Target enrollment, largest first; missing values last.
+    Enrollment,
 }
 
 /// One ranked search hit.
@@ -140,7 +208,7 @@ pub struct SearchResult {
     pub conditions: Vec<String>,
     /// Best-window snippet with `<mark>` highlights.
     pub snippet: String,
-    /// BM25F score.
+    /// Final ranking score: BM25F, or the reranker score when `rerank` is on.
     pub score: f32,
     /// Per-term ranking explanation.
     pub explanation: Explanation,
@@ -151,12 +219,16 @@ pub struct SearchResult {
 pub enum SearchError {
     /// A segment posting list could not be decoded.
     Segment(SegmentError),
+    /// The reranker model could not score a candidate (a model/serving
+    /// contract violation; the model is validated when it is loaded).
+    Rerank(rerank::RerankError),
 }
 
 impl fmt::Display for SearchError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Segment(error) => write!(formatter, "segment error: {error}"),
+            Self::Rerank(error) => write!(formatter, "reranker error: {error}"),
         }
     }
 }
@@ -165,7 +237,14 @@ impl std::error::Error for SearchError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Segment(error) => Some(error),
+            Self::Rerank(error) => Some(error),
         }
+    }
+}
+
+impl From<rerank::RerankError> for SearchError {
+    fn from(error: rerank::RerankError) -> Self {
+        Self::Rerank(error)
     }
 }
 
@@ -368,7 +447,41 @@ pub fn search_with_filter(
     k: usize,
     attribute_filter: Option<(AttributeFilter, FilterMode)>,
 ) -> Result<Vec<SearchResult>, SearchError> {
+    search_with_options(state, query, k, attribute_filter, SearchOptions::default())
+}
+
+/// Like [`search_with_filter`], with the rerank and expansion switches of
+/// [`SearchOptions`].
+///
+/// With `rerank` enabled and a model loaded, the top
+/// [`AppState::rerank_top_n`] BM25F candidates are rescored by the reranker,
+/// ordered by its score (ties by document id) and cut to `k`; each result's
+/// explanation then carries the reranker score and its strongest feature
+/// contributions. Without a loaded model the option is ignored (the HTTP
+/// route rejects `rerank=on` with a 400 instead).
+///
+/// # Errors
+///
+/// Returns [`SearchError`] when a segment posting list is malformed or the
+/// reranker cannot score a candidate.
+pub fn search_with_options(
+    state: &AppState,
+    query: &str,
+    k: usize,
+    attribute_filter: Option<(AttributeFilter, FilterMode)>,
+    options: SearchOptions,
+) -> Result<Vec<SearchResult>, SearchError> {
     let parsed = browspriv_engine::parse_query(query);
+    let rerank_model = if options.rerank {
+        state.reranker.as_deref()
+    } else {
+        None
+    };
+    let pool = if rerank_model.is_some() {
+        k.max(state.rerank_top_n)
+    } else {
+        k
+    };
     let Ranked {
         candidates,
         mut explanations,
@@ -376,12 +489,23 @@ pub fn search_with_filter(
     } = rank_candidates(
         state,
         &parsed,
-        k,
+        pool,
         attribute_filter,
         POST_FILTER_POOL,
         &state.ranking,
-        expand_dictionary(),
+        expand_dictionary_with(options.expand),
     )?;
+
+    let (candidates, reranked) = match rerank_model {
+        Some(model) => {
+            let terms = query_terms(query);
+            rerank_candidates(state, &candidates, &explanations, &terms, model, k)?
+        }
+        None => (
+            candidates.into_iter().take(k).collect::<Vec<_>>(),
+            HashMap::new(),
+        ),
+    };
 
     let snippet_terms = snippet_terms(&parsed);
     let mut results = Vec::with_capacity(candidates.len());
@@ -390,6 +514,7 @@ pub fn search_with_filter(
         let meta = &state.docs[index];
         let explanation = Explanation {
             terms: explanations.remove(&doc_id).unwrap_or_default(),
+            reranker: reranked.get(&doc_id).cloned(),
         };
         let field = matched_fields
             .get(&doc_id)
@@ -407,6 +532,170 @@ pub fn search_with_filter(
         });
     }
     Ok(results)
+}
+
+/// Reranked candidates in final order plus the reranker explanation per
+/// kept document.
+type RerankedPool = (Vec<(u32, f32)>, HashMap<u32, RerankerExplanation>);
+
+/// Rescores the candidate pool with `model` and keeps the best `k`.
+///
+/// Returns the reordered `(doc_id, score)` pairs and the reranker explanation
+/// per kept document. The order is deterministic: reranker score descending,
+/// then document id ascending.
+fn rerank_candidates(
+    state: &AppState,
+    candidates: &[(u32, f32)],
+    explanations: &HashMap<u32, Vec<TermExplanation>>,
+    query_terms: &[String],
+    model: &rerank::Model,
+    k: usize,
+) -> Result<RerankedPool, SearchError> {
+    let lengths: Vec<u32> = candidates
+        .iter()
+        .map(|&(doc_id, _)| document_length(state, doc_id))
+        .collect();
+    let length_ranks = rerank::doc_length_ranks(&lengths);
+    let mut rescored: Vec<(u32, f32, RerankerExplanation)> = Vec::with_capacity(candidates.len());
+    for (position, &(doc_id, bm25_score)) in candidates.iter().enumerate() {
+        let term_contributions =
+            term_contributions(explanations.get(&doc_id).map_or(&[][..], Vec::as_slice));
+        let features = rerank::feature_vector(&rerank::FeatureInput {
+            bm25_score,
+            term_contributions: &term_contributions,
+            query_terms,
+            doc_length: lengths[position],
+            doc_length_rank: length_ranks[position],
+        });
+        let score = model.score(&features)?;
+        let contributions = model.contributions(&features)?;
+        rescored.push((
+            doc_id,
+            score,
+            reranker_explanation(&features, &contributions, score),
+        ));
+    }
+    rescored.sort_by(|left, right| {
+        right
+            .1
+            .total_cmp(&left.1)
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    rescored.truncate(k);
+    let mut reranked = HashMap::with_capacity(rescored.len());
+    let mut ordered = Vec::with_capacity(rescored.len());
+    for (doc_id, score, explanation) in rescored {
+        ordered.push((doc_id, score));
+        let _ = reranked.insert(doc_id, explanation);
+    }
+    Ok((ordered, reranked))
+}
+
+/// Sums the explanation's per-field contributions per distinct query term.
+///
+/// Concept expansions (weight below `1.0`) are left out: the feature contract
+/// ranks query terms only, matching `python/ranker/features.py`, whose term
+/// list comes from the raw query.
+fn term_contributions(entries: &[TermExplanation]) -> Vec<(String, f32)> {
+    let mut contributions: BTreeMap<String, f32> = BTreeMap::new();
+    for entry in entries {
+        if entry.weight < 1.0 {
+            continue;
+        }
+        *contributions.entry(entry.term.clone()).or_insert(0.0) += entry.contribution;
+    }
+    contributions.into_iter().collect()
+}
+
+/// The analyzed query tokens, in order and with repeats.
+///
+/// This mirrors the `analyze(query)` term list of
+/// `python/ranker/features.py` on the serving analyzer: the raw query string
+/// is split verbatim (field filters and quotes included) with
+/// [`for_each_token`].
+fn query_terms(query: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    for_each_token(query, |token| terms.push(token.to_owned()));
+    terms
+}
+
+/// Document length in analyzed tokens: the sum of its per-field lengths.
+fn document_length(state: &AppState, doc_id: u32) -> u32 {
+    state
+        .field_lengths
+        .get(doc_index(doc_id))
+        .map_or(0, |lengths| {
+            lengths
+                .iter()
+                .fold(0_u32, |total, &value| total.saturating_add(value))
+        })
+}
+
+/// Builds the reranker explanation from the feature vector and contributions.
+fn reranker_explanation(
+    features: &[f32; rerank::FEATURES.len()],
+    contributions: &[f32],
+    score: f32,
+) -> RerankerExplanation {
+    let mut ranked: Vec<(usize, f32)> = contributions
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|&(_, contribution)| contribution != 0.0)
+        .collect();
+    ranked.sort_by(|left, right| {
+        right
+            .1
+            .abs()
+            .total_cmp(&left.1.abs())
+            .then_with(|| rerank::FEATURES[left.0].cmp(rerank::FEATURES[right.0]))
+    });
+    RerankerExplanation {
+        score,
+        top_features: ranked
+            .iter()
+            .take(TOP_FEATURES)
+            .map(|&(slot, contribution)| RerankerFeature {
+                name: rerank::FEATURES[slot].to_owned(),
+                value: features[slot],
+                contribution,
+            })
+            .collect(),
+    }
+}
+
+/// Reorders a returned result pool by a document attribute.
+///
+/// `results` is the top-k pool already selected by relevance, so this sorts
+/// that pool, not the whole corpus (see [`SortOrder`]). The sort is stable:
+/// documents with equal or missing keys keep their relevance order.
+#[must_use]
+pub fn sort_results(
+    state: &AppState,
+    mut results: Vec<SearchResult>,
+    order: SortOrder,
+) -> Vec<SearchResult> {
+    match order {
+        SortOrder::Relevance => {}
+        SortOrder::StartDate => results.sort_by_key(|result| {
+            std::cmp::Reverse(
+                attribute_row(state, &result.nct_id).and_then(|row| row.start_date_days),
+            )
+        }),
+        SortOrder::Enrollment => results.sort_by_key(|result| {
+            std::cmp::Reverse(attribute_row(state, &result.nct_id).and_then(|row| row.enrollment))
+        }),
+    }
+    results
+}
+
+/// Attribute row of one result, when the document is in the index.
+fn attribute_row(
+    state: &AppState,
+    nct_id: &str,
+) -> Option<browspriv_indexer::attributes::AttributeRow> {
+    let doc_id = *state.doc_ids.get(nct_id)?;
+    state.attributes.row(doc_id)
 }
 
 /// Ranks `query` and returns `(doc_id, score)` pairs, applying an attribute
@@ -1403,6 +1692,12 @@ pub fn expand_enabled() -> bool {
     }
 }
 
+/// Whether concept expansion is enabled, honouring a per-request override.
+#[must_use]
+pub fn expand_enabled_with(expand: Option<bool>) -> bool {
+    expand.unwrap_or_else(expand_enabled)
+}
+
 /// The expansion dictionary, when expansion is enabled.
 ///
 /// Loaded once per process; a missing or unreadable artifact disables
@@ -1412,6 +1707,19 @@ fn expand_dictionary() -> Option<&'static ConceptDictionary> {
         return None;
     }
     DICTIONARY.get_or_init(load_concept_dictionary).as_ref()
+}
+
+/// The expansion dictionary under a per-request override.
+///
+/// `Some(true)` loads the dictionary even when the process default is off,
+/// `Some(false)` disables expansion for this request, and `None` keeps the
+/// process-wide behaviour of [`expand_dictionary`].
+fn expand_dictionary_with(expand: Option<bool>) -> Option<&'static ConceptDictionary> {
+    match expand {
+        Some(false) => None,
+        Some(true) => DICTIONARY.get_or_init(load_concept_dictionary).as_ref(),
+        None => expand_dictionary(),
+    }
 }
 
 /// The concept dictionary for profile extraction.
@@ -1747,10 +2055,12 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        AttributeFilter, FilterMode, POST_FILTER_POOL, SexFilter, rank, rank_with_ranking, search,
-        search_with_filter,
+        AttributeFilter, FilterMode, POST_FILTER_POOL, SearchOptions, SexFilter, SortOrder,
+        TOP_FEATURES, document_length, expand_dictionary_with, expand_enabled_with, query_terms,
+        rank, rank_with_ranking, search, search_with_filter, search_with_options, sort_results,
+        term_contributions,
     };
-    use crate::fixtures::{state_from_docs, test_state};
+    use crate::fixtures::{TEST_MODEL, state_from_docs, state_from_docs_reranked, test_state};
     use crate::ranking::RankingConfig;
 
     #[test]
@@ -2504,5 +2814,180 @@ mod tests {
                 "case {case}: query {query:?}, filter {filter:?}"
             );
         }
+    }
+
+    #[test]
+    fn rerank_off_keeps_the_previous_ranking() {
+        let (_dir, state) = test_state();
+        let previous = search_with_filter(&state, "breast cancer", 10, None).expect("search");
+        let options = SearchOptions {
+            rerank: false,
+            expand: None,
+        };
+        let plain =
+            search_with_options(&state, "breast cancer", 10, None, options).expect("search");
+        assert_eq!(previous, plain);
+    }
+
+    #[test]
+    fn rerank_on_is_deterministic_and_score_ordered() {
+        let docs = vec![
+            json!({"nct_id": "NCT00000001", "brief_title": "breast cancer chemotherapy",
+                "summary": "a long summary about breast cancer treatment and chemotherapy options"}),
+            json!({"nct_id": "NCT00000002", "brief_title": "breast cancer", "summary": "short"}),
+            json!({"nct_id": "NCT00000003", "brief_title": "breast cancer prevention",
+                "summary": "prevention study"}),
+        ];
+        let (_dir, state) = state_from_docs_reranked(&docs, TEST_MODEL);
+        let options = SearchOptions {
+            rerank: true,
+            expand: None,
+        };
+        let first = search_with_options(&state, "breast cancer", 3, None, options).expect("search");
+        let second =
+            search_with_options(&state, "breast cancer", 3, None, options).expect("search");
+        assert_eq!(first, second, "rerank must be deterministic");
+        assert!(!first.is_empty());
+        for pair in first.windows(2) {
+            let left = pair[0]
+                .explanation
+                .reranker
+                .as_ref()
+                .expect("reranked")
+                .score;
+            let right = pair[1]
+                .explanation
+                .reranker
+                .as_ref()
+                .expect("reranked")
+                .score;
+            assert!(left >= right, "results must be reranker-score ordered");
+        }
+        for result in &first {
+            let reranker = result.explanation.reranker.as_ref().expect("reranked");
+            assert_eq!(result.score, reranker.score, "score is the ranking score");
+            assert!(!reranker.top_features.is_empty());
+            assert!(reranker.top_features.len() <= TOP_FEATURES);
+            for feature in &reranker.top_features {
+                assert!(!feature.name.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn rerank_keeps_only_the_best_k_of_the_pool() {
+        let docs = (1..=20)
+            .map(|i| {
+                json!({
+                    "nct_id": format!("NCT{i:08}"),
+                    "brief_title": "breast cancer study",
+                    "summary": "breast cancer summary ".repeat(i),
+                })
+            })
+            .collect::<Vec<_>>();
+        let (_dir, state) = state_from_docs_reranked(&docs, TEST_MODEL);
+        let options = SearchOptions {
+            rerank: true,
+            expand: None,
+        };
+        let results =
+            search_with_options(&state, "breast cancer", 5, None, options).expect("search");
+        assert_eq!(results.len(), 5);
+        let pool = rank(&state, "breast cancer", 20, None).expect("rank");
+        assert!(pool.len() > 5, "the pool must be wider than k");
+    }
+
+    #[test]
+    fn rerank_features_follow_the_python_contract() {
+        let (_dir, state) = test_state();
+        assert_eq!(
+            document_length(&state, 0),
+            state.field_lengths[0].iter().sum::<u32>()
+        );
+        assert_eq!(
+            query_terms("Breast-Cancer status:recruiting"),
+            ["breast", "cancer", "status", "recruiting"]
+        );
+        let entries = vec![
+            super::TermExplanation {
+                term: "breast".to_owned(),
+                field: "brief_title".to_owned(),
+                idf: 1.0,
+                tf: 1,
+                contribution: 2.0,
+                weight: 1.0,
+            },
+            super::TermExplanation {
+                term: "breast".to_owned(),
+                field: "summary".to_owned(),
+                idf: 1.0,
+                tf: 1,
+                contribution: 0.5,
+                weight: 1.0,
+            },
+            super::TermExplanation {
+                term: "expanded".to_owned(),
+                field: "summary".to_owned(),
+                idf: 1.0,
+                tf: 1,
+                contribution: 4.0,
+                weight: 0.5,
+            },
+        ];
+        assert_eq!(
+            term_contributions(&entries),
+            vec![("breast".to_owned(), 2.5)],
+            "fields sum per term and expansions are left out"
+        );
+    }
+
+    #[test]
+    fn per_request_expansion_override_wins_over_the_default() {
+        assert!(expand_enabled_with(Some(true)));
+        assert!(!expand_enabled_with(Some(false)));
+        assert!(expand_dictionary_with(Some(false)).is_none());
+    }
+
+    #[test]
+    fn sort_reorders_the_pool_by_attribute() {
+        let docs = vec![
+            json!({"nct_id": "NCT00000001", "brief_title": "breast cancer",
+                "start_date": "2020-01-01", "enrollment": 10}),
+            json!({"nct_id": "NCT00000002", "brief_title": "breast cancer",
+                "start_date": "2024-06-01", "enrollment": 300}),
+            json!({"nct_id": "NCT00000003", "brief_title": "breast cancer"}),
+            json!({"nct_id": "NCT00000004", "brief_title": "breast cancer",
+                "start_date": "2022-03-01", "enrollment": 50}),
+        ];
+        let (_dir, state) = state_from_docs(&docs);
+        let pool = search(&state, "breast cancer", 10).expect("search");
+        assert_eq!(pool.len(), 4);
+
+        let ids = |results: &[super::SearchResult]| {
+            results
+                .iter()
+                .map(|result| result.nct_id.clone())
+                .collect::<Vec<_>>()
+        };
+        let by_date = sort_results(&state, pool.clone(), SortOrder::StartDate);
+        assert_eq!(
+            ids(&by_date),
+            ["NCT00000002", "NCT00000004", "NCT00000001", "NCT00000003"],
+            "newest first, missing date last"
+        );
+        let by_enrollment = sort_results(&state, pool.clone(), SortOrder::Enrollment);
+        assert_eq!(
+            ids(&by_enrollment),
+            ["NCT00000002", "NCT00000004", "NCT00000001", "NCT00000003"],
+            "largest first, missing enrollment last"
+        );
+        assert_eq!(
+            sort_results(&state, pool.clone(), SortOrder::Relevance),
+            pool,
+            "relevance is the identity"
+        );
+        // Stable: equal keys keep the relevance order.
+        let by_date_again = sort_results(&state, pool.clone(), SortOrder::StartDate);
+        assert_eq!(by_date, by_date_again);
     }
 }

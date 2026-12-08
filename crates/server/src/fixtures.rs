@@ -121,6 +121,41 @@ pub(crate) fn test_state() -> (TempDir, Arc<AppState>) {
 /// Admin token used by [`swap_fixture`].
 pub(crate) const TEST_ADMIN_TOKEN: &str = "test-admin-token";
 
+/// Two-tree reranker model over the 11-feature serving contract: the first
+/// tree splits on `bm25_score` (f0), the second on `doc_length` (f6).
+pub(crate) const TEST_MODEL: &str = "\
+tree
+version=v4
+num_class=1
+num_tree_per_iteration=1
+max_feature_idx=10
+objective=lambdarank
+feature_names=bm25_score term_contrib_0 term_contrib_1 term_contrib_2 term_contrib_3 term_contrib_4 doc_length term_match_count query_length term_match_ratio doc_length_rank
+Tree=0
+num_leaves=2
+split_feature=0
+threshold=1.0
+decision_type=2
+left_child=-1
+right_child=-2
+leaf_value=-1.0 2.0
+leaf_weight=1
+leaf_count=1
+Tree=1
+num_leaves=2
+split_feature=6
+threshold=8.0
+decision_type=2
+left_child=-1
+right_child=-2
+leaf_value=0.5 -0.5
+leaf_weight=1
+leaf_count=1
+end of trees
+
+end of model
+";
+
 /// Writes the document store and the parsed rules under `root`, returning
 /// their directories.
 fn write_store_and_rules(root: &Path, docs: &[Value], rules: &[Value]) -> (PathBuf, PathBuf) {
@@ -243,6 +278,17 @@ pub(crate) fn state_from_docs_and_rules(
         crate::ranking::RankingConfig::default(),
     )
     .expect("server state");
+    (dir, Arc::new(state))
+}
+
+/// Builds the default fixture state with a reranker parsed from `model` (a
+/// `LightGBM` text dump) attached.
+pub(crate) fn state_from_docs_reranked(docs: &[Value], model: &str) -> (TempDir, Arc<AppState>) {
+    let (dir, state) = state_from_docs(docs);
+    let model = browspriv_engine::rerank::Model::parse(model).expect("test model");
+    let state = Arc::try_unwrap(state)
+        .expect("unique state")
+        .with_reranker(Some(Arc::new(model)));
     (dir, Arc::new(state))
 }
 

@@ -17,8 +17,9 @@
 //! stopword removal and stemming ([`analysis`]), the query parser
 //! ([`query`]), the in-memory inverted index with token positions and phrase
 //! matching ([`index`]), the BM25 scorer with phrase scoring ([`bm25`]), the
-//! field-weighted BM25F scorer ([`bm25f`]) and the dynamic pruning retrievers
-//! ([`pruning`]), all re-exported at the crate root.
+//! field-weighted BM25F scorer ([`bm25f`]), the dynamic pruning retrievers
+//! ([`pruning`]) and the reranker model parser, scorer and feature assembly
+//! ([`rerank`]), all re-exported at the crate root.
 
 // Test code uses concise assertion styles that the pedantic lint set flags;
 // production code keeps the strict set.
@@ -38,6 +39,7 @@ pub mod concepts;
 pub mod index;
 pub mod pruning;
 pub mod query;
+pub mod rerank;
 pub mod tokenizer;
 
 #[cfg(test)]

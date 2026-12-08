@@ -27,6 +27,7 @@ use serde_json::Value;
 use browspriv_eligibility::{Criterion, RuleSet};
 
 use crate::SAFETY_STATEMENT;
+use crate::export;
 use crate::logging::{LogEvent, Logger, RequestContext};
 use crate::matching;
 use crate::metrics::LatencySnapshot;
@@ -42,6 +43,10 @@ pub const DEFAULT_K: usize = 10;
 /// Maximum number of results one request may return.
 pub const MAX_K: usize = 100;
 
+/// Maximum number of results an export request (`format=csv|trec|json`) may
+/// return.
+pub const MAX_EXPORT_K: usize = 1000;
+
 /// Maximum query length in characters.
 pub const MAX_QUERY_CHARS: usize = 512;
 
@@ -56,13 +61,77 @@ pub const ADMIN_RELOAD_TIMEOUT: Duration = Duration::from_secs(120);
 pub struct SearchParams {
     /// Query text.
     pub q: Option<String>,
-    /// Number of results, default [`DEFAULT_K`], capped at [`MAX_K`].
+    /// Number of results, default [`DEFAULT_K`], capped at [`MAX_K`] (or
+    /// [`MAX_EXPORT_K`] when `format` is given).
     pub k: Option<usize>,
     /// Age of the searcher in whole years; a trial matches when its age
     /// window contains it.
     pub age_years: Option<u8>,
     /// Sex of the searcher; a trial matches when it is open to that sex.
     pub sex: Option<SexParam>,
+    /// Rescore the top candidates with the reranker (default off; `on`
+    /// answers 400 when no model is loaded).
+    pub rerank: Option<Toggle>,
+    /// Concept expansion for this request, overriding the process default.
+    pub expand: Option<Toggle>,
+    /// Order of the returned pool (default relevance).
+    pub sort: Option<SortParam>,
+    /// Response format (default JSON; any explicit format lifts the `k` cap
+    /// to [`MAX_EXPORT_K`]).
+    pub format: Option<FormatParam>,
+}
+
+/// Boolean `on|off` query values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Toggle {
+    /// Enabled.
+    On,
+    /// Disabled.
+    Off,
+}
+
+impl Toggle {
+    /// The boolean the toggle stands for.
+    #[must_use]
+    pub fn enabled(self) -> bool {
+        matches!(self, Self::On)
+    }
+}
+
+/// `sort` values of the search endpoint.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortParam {
+    /// Ranking order.
+    #[default]
+    Relevance,
+    /// Start date, most recent first.
+    StartDate,
+    /// Target enrollment, largest first.
+    Enrollment,
+}
+
+impl From<SortParam> for search::SortOrder {
+    fn from(raw: SortParam) -> Self {
+        match raw {
+            SortParam::Relevance => Self::Relevance,
+            SortParam::StartDate => Self::StartDate,
+            SortParam::Enrollment => Self::Enrollment,
+        }
+    }
+}
+
+/// `format` values of the search endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FormatParam {
+    /// The standard JSON response.
+    Json,
+    /// One CSV row per result.
+    Csv,
+    /// One TREC run line per result.
+    Trec,
 }
 
 /// Sex values accepted by the search endpoint.
@@ -346,7 +415,10 @@ async fn metrics_handler(State(shared): State<Arc<ServerState>>) -> Response {
 /// Search handler: validates the query, then serves cached or fresh results.
 ///
 /// The active index generation is cloned once at entry; the whole request,
-/// including its cache use, runs against that snapshot.
+/// including its cache use, runs against that snapshot. `sort` reorders the
+/// returned pool after the cache (it never changes which documents are
+/// retrieved), while `rerank` and `expand` change the pool itself and are
+/// part of the cache key.
 async fn search_handler(
     State(shared): State<Arc<ServerState>>,
     Query(params): Query<SearchParams>,
@@ -364,9 +436,24 @@ async fn search_handler(
         return bad_request(&format!("q must be at most {MAX_QUERY_CHARS} characters"));
     }
 
-    let k = params.k.unwrap_or(DEFAULT_K).min(MAX_K);
+    let rerank = params.rerank.is_some_and(Toggle::enabled);
+    if rerank && state.reranker.is_none() {
+        return bad_request(
+            "rerank=on requires a loaded reranker model (set BROWS_PRIV_RERANK_MODEL)",
+        );
+    }
+    let expand = params.expand.map(Toggle::enabled);
+    let format = params.format.unwrap_or(FormatParam::Json);
+    let max_k = if params.format.is_some() {
+        MAX_EXPORT_K
+    } else {
+        MAX_K
+    };
+    let k = params.k.unwrap_or(DEFAULT_K).min(max_k);
     let key = CacheKey::new(&state.index_version, &query, k)
-        .with_attribute_filter(attribute_filter.map(|(filter, _)| filter));
+        .with_attribute_filter(attribute_filter.map(|(filter, _)| filter))
+        .with_rerank(rerank)
+        .with_expand(search::expand_enabled_with(expand));
     let started = Instant::now();
 
     let results = if let Some(cached) = state.cache_get(&key) {
@@ -374,7 +461,8 @@ async fn search_handler(
         cached
     } else {
         state.metrics.cache_miss();
-        match search::search_with_filter(&state, &query, k, attribute_filter) {
+        let options = search::SearchOptions { rerank, expand };
+        match search::search_with_options(&state, &query, k, attribute_filter, options) {
             Ok(results) => {
                 let results = Arc::new(results);
                 state.cache_put(key, Arc::clone(&results));
@@ -384,13 +472,34 @@ async fn search_handler(
         }
     };
 
+    let results = match params.sort.unwrap_or_default() {
+        SortParam::Relevance => results,
+        sort => Arc::new(search::sort_results(
+            &state,
+            results.as_ref().clone(),
+            sort.into(),
+        )),
+    };
+
     let took_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    Json(SearchResponse {
-        results: SearchResults(results),
-        took_ms,
-        safety: SAFETY_STATEMENT,
-    })
-    .into_response()
+    match format {
+        FormatParam::Json => Json(SearchResponse {
+            results: SearchResults(results),
+            took_ms,
+            safety: SAFETY_STATEMENT,
+        })
+        .into_response(),
+        FormatParam::Csv => (
+            [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
+            export::csv(&results),
+        )
+            .into_response(),
+        FormatParam::Trec => (
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            export::trec(&results, export::TREC_QID),
+        )
+            .into_response(),
+    }
 }
 
 /// Match handler: caps the body size, parses the profile, then matches it.
@@ -766,8 +875,8 @@ mod tests {
 
     use super::{ServerConfig, router, router_with_config};
     use crate::fixtures::{
-        TEST_ADMIN_TOKEN, state_from_docs, state_from_docs_and_rules, swap_fixture, test_state,
-        tiny_docs,
+        TEST_ADMIN_TOKEN, TEST_MODEL, state_from_docs, state_from_docs_and_rules,
+        state_from_docs_reranked, swap_fixture, test_state, tiny_docs,
     };
     use crate::logging::LogBuffer;
     use crate::matching::{self, MatchRequest};
@@ -1019,6 +1128,153 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         let (status, _) = get(&app, "/api/v1/search?q=breast&age_years=abc").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn search_validates_rerank_expand_sort_and_format() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+
+        // rerank=on needs a loaded model; this fixture has none.
+        let (status, body) = get(&app, "/api/v1/search?q=breast&rerank=on").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("reranker"), "{body}");
+
+        // Unknown values are rejected by the query extractor.
+        for value in ["banana", "ON", "1"] {
+            for name in ["rerank", "expand", "sort", "format"] {
+                let (status, _) =
+                    get(&app, &format!("/api/v1/search?q=breast&{name}={value}")).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{name}={value}");
+            }
+        }
+
+        for uri in [
+            "/api/v1/search?q=breast&rerank=off",
+            "/api/v1/search?q=breast&expand=on",
+            "/api/v1/search?q=breast&expand=off",
+            "/api/v1/search?q=breast&sort=relevance",
+            "/api/v1/search?q=breast&sort=start_date",
+            "/api/v1/search?q=breast&sort=enrollment",
+            "/api/v1/search?q=breast&format=json",
+            "/api/v1/search?q=breast&format=csv",
+            "/api/v1/search?q=breast&format=trec",
+        ] {
+            let (status, _) = get(&app, uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn search_reranks_when_a_model_is_loaded() {
+        let (_dir, state) = state_from_docs_reranked(&tiny_docs(), TEST_MODEL);
+        let app = router(server(state));
+
+        let (status, body) = get(&app, "/api/v1/search?q=breast%20cancer&rerank=on").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("\"reranker\""), "{body}");
+        assert!(body.contains("\"top_features\""), "{body}");
+        assert!(body.contains("\"score\""), "{body}");
+
+        // The same request without rerank keeps the plain explanation.
+        let (status, body) = get(&app, "/api/v1/search?q=breast%20cancer").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!body.contains("\"reranker\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn search_sorts_the_returned_pool_by_attribute() {
+        let docs = vec![
+            serde_json::json!({"nct_id": "NCT00000001", "brief_title": "breast cancer",
+                "start_date": "2020-01-01", "enrollment": 10}),
+            serde_json::json!({"nct_id": "NCT00000002", "brief_title": "breast cancer",
+                "start_date": "2024-06-01", "enrollment": 300}),
+            serde_json::json!({"nct_id": "NCT00000003", "brief_title": "breast cancer"}),
+        ];
+        let (_dir, state) = state_from_docs(&docs);
+        let app = router(server(state));
+
+        let ids = |body: &str| -> Vec<String> {
+            let value: serde_json::Value = serde_json::from_str(body).expect("JSON");
+            value["results"]
+                .as_array()
+                .expect("results")
+                .iter()
+                .map(|result| result["nct_id"].as_str().expect("id").to_owned())
+                .collect()
+        };
+        let (_, body) = get(&app, "/api/v1/search?q=breast%20cancer&sort=start_date").await;
+        assert_eq!(
+            ids(&body),
+            ["NCT00000002", "NCT00000001", "NCT00000003"],
+            "newest first, missing date last"
+        );
+        let (_, body) = get(&app, "/api/v1/search?q=breast%20cancer&sort=enrollment").await;
+        assert_eq!(
+            ids(&body),
+            ["NCT00000002", "NCT00000001", "NCT00000003"],
+            "largest first, missing enrollment last"
+        );
+        let (_, body) = get(&app, "/api/v1/search?q=breast%20cancer").await;
+        assert_eq!(
+            ids(&body),
+            ["NCT00000001", "NCT00000002", "NCT00000003"],
+            "equal scores tie-break by document id"
+        );
+    }
+
+    #[tokio::test]
+    async fn search_exports_csv_and_trec() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+
+        let (status, body) = get(&app, "/api/v1/search?q=breast&format=csv").await;
+        assert_eq!(status, StatusCode::OK);
+        let mut lines = body.lines();
+        assert_eq!(
+            lines.next(),
+            Some("nct_id,title,status,phase,score,snippet")
+        );
+        let rows: Vec<&str> = lines.collect();
+        assert_eq!(rows.len(), 2, "{body}");
+        assert!(rows.iter().all(|row| row.starts_with("NCT")), "{body}");
+
+        let (status, body) = get(&app, "/api/v1/search?q=breast&format=trec").await;
+        assert_eq!(status, StatusCode::OK);
+        let lines: Vec<&str> = body.lines().collect();
+        assert_eq!(lines.len(), 2, "{body}");
+        for (position, line) in lines.iter().enumerate() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            assert_eq!(parts.len(), 6, "{line}");
+            assert_eq!(parts[0], "q");
+            assert_eq!(parts[1], "Q0");
+            assert!(parts[2].starts_with("NCT"), "{line}");
+            assert_eq!(parts[3], (position + 1).to_string());
+            assert!(parts[4].parse::<f64>().is_ok(), "{line}");
+            assert_eq!(parts[5], "browspriv");
+        }
+    }
+
+    #[tokio::test]
+    async fn export_k_is_capped_at_one_thousand() {
+        let docs = (0..150)
+            .map(|i| {
+                serde_json::json!({"nct_id": format!("NCT{i:08}"), "brief_title": "cancer study"})
+            })
+            .collect::<Vec<_>>();
+        let (_dir, state) = state_from_docs(&docs);
+        let app = router(server(state));
+
+        // Without a format the standard cap (100) still applies.
+        let (_, body) = get(&app, "/api/v1/search?q=cancer&k=150").await;
+        let value: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+        assert_eq!(value["results"].as_array().expect("results").len(), 100);
+
+        // An explicit format lifts it to 1000.
+        let (_, body) = get(&app, "/api/v1/search?q=cancer&k=150&format=trec").await;
+        assert_eq!(body.lines().count(), 150);
+        let (_, body) = get(&app, "/api/v1/search?q=cancer&k=5000&format=csv").await;
+        assert_eq!(body.lines().count(), 151, "header plus 150 results");
     }
 
     #[tokio::test]

@@ -1,5 +1,6 @@
 //! Shared server state: the on-disk segments, the document store, the
-//! attribute columns, the index manifest and the query cache.
+//! attribute columns, the index manifest, the loaded reranker model and the
+//! query cache.
 //!
 //! Segments and attributes are opened once at startup. The document store
 //! (`docs.jsonl.zst`, one JSON record per line, document id = line number) is
@@ -18,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use browspriv_eligibility::RuleSet;
+use browspriv_engine::rerank::{self, Model};
 use browspriv_indexer::SegmentError;
 use browspriv_indexer::attributes::{Attributes, AttributesError};
 use browspriv_indexer::fields::{FIELD_COUNT, Field, for_each_token};
@@ -34,6 +36,18 @@ use crate::search::{AttributeFilter, SearchResult, TermExplanation};
 
 /// Default index directory, relative to the working directory.
 pub const DEFAULT_INDEX_DIR: &str = "data/indexes/v2";
+
+/// Default reranker model file, relative to the working directory.
+pub const DEFAULT_RERANK_MODEL: &str = "data/models/reranker-v2.txt";
+
+/// Environment variable naming the reranker model file.
+pub const RERANK_MODEL_ENV: &str = "BROWS_PRIV_RERANK_MODEL";
+
+/// Number of BM25 candidates the reranker rescores when `rerank=on`.
+pub const DEFAULT_RERANK_TOP_N: usize = 100;
+
+/// Environment variable overriding [`DEFAULT_RERANK_TOP_N`].
+pub const RERANK_TOP_N_ENV: &str = "BROWS_PRIV_RERANK_TOP_N";
 
 /// Default document store directory, relative to the working directory.
 pub const DEFAULT_STORE_DIR: &str = "data/parsed/v1";
@@ -84,6 +98,10 @@ pub struct CacheKey {
     pub k: usize,
     /// Attribute filter applied to the results, if any.
     pub attribute_filter: Option<AttributeFilter>,
+    /// Whether the reranker reordered the results.
+    pub rerank: bool,
+    /// Effective concept-expansion state of the request.
+    pub expand: bool,
 }
 
 impl CacheKey {
@@ -95,6 +113,8 @@ impl CacheKey {
             query: normalize_query(query),
             k,
             attribute_filter: None,
+            rerank: false,
+            expand: false,
         }
     }
 
@@ -102,6 +122,20 @@ impl CacheKey {
     #[must_use]
     pub fn with_attribute_filter(mut self, attribute_filter: Option<AttributeFilter>) -> Self {
         self.attribute_filter = attribute_filter;
+        self
+    }
+
+    /// Records whether the reranker reordered the results.
+    #[must_use]
+    pub fn with_rerank(mut self, rerank: bool) -> Self {
+        self.rerank = rerank;
+        self
+    }
+
+    /// Records the effective concept-expansion state.
+    #[must_use]
+    pub fn with_expand(mut self, expand: bool) -> Self {
+        self.expand = expand;
         self
     }
 }
@@ -146,6 +180,10 @@ pub struct AppState {
     pub ranking: RankingConfig,
     /// Attribute columns (filter and ranking inputs).
     pub attributes: Attributes,
+    /// Loaded reranker model; `None` disables the `rerank=on` search option.
+    pub reranker: Option<Arc<Model>>,
+    /// Number of BM25 candidates the reranker rescores.
+    pub rerank_top_n: usize,
     /// Index version from the manifest.
     pub index_version: String,
     /// Snapshot date of the registry data.
@@ -284,7 +322,18 @@ impl AppState {
     ) -> Result<Self, StateError> {
         let index_dir = index_dir.as_ref().to_path_buf();
         let ranking = RankingConfig::load(&index_dir)?;
-        Self::load_with_ranking(index_dir, store_dir, rules_dir, ranking)
+        let mut state = Self::load_with_ranking(index_dir, store_dir, rules_dir, ranking)?;
+        state.rerank_top_n = rerank_top_n_from_env();
+        state.reranker = load_reranker_from_env(state.rerank_top_n);
+        Ok(state)
+    }
+
+    /// Attaches a reranker model (or removes it), for tests and embedders
+    /// that load the model themselves.
+    #[must_use]
+    pub fn with_reranker(mut self, reranker: Option<Arc<Model>>) -> Self {
+        self.reranker = reranker;
+        self
     }
 
     /// Like [`AppState::load`], with field weights supplied by the caller
@@ -392,6 +441,8 @@ impl AppState {
             field_avgdl,
             ranking,
             attributes,
+            reranker: None,
+            rerank_top_n: DEFAULT_RERANK_TOP_N,
             index_version,
             snapshot_date,
             term_count,
@@ -453,6 +504,87 @@ impl AppState {
         let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         cache.len()
     }
+}
+
+/// Top-N rerank pool from `BROWS_PRIV_RERANK_TOP_N`, default
+/// [`DEFAULT_RERANK_TOP_N`]; zero and unparsable values fall back to the
+/// default.
+fn rerank_top_n_from_env() -> usize {
+    std::env::var(RERANK_TOP_N_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|&value| value > 0)
+        .unwrap_or(DEFAULT_RERANK_TOP_N)
+}
+
+/// Loads the reranker model named by `BROWS_PRIV_RERANK_MODEL` (default
+/// [`DEFAULT_RERANK_MODEL`]) for rescoring the top `top_n` candidates.
+///
+/// A missing model disables reranking with a warning instead of failing the
+/// server: the search endpoint keeps serving BM25 results. A model that is
+/// present but unreadable, malformed or trained on a different feature set is
+/// also disabled, with the reason printed.
+fn load_reranker_from_env(top_n: usize) -> Option<Arc<Model>> {
+    let path = std::env::var_os(RERANK_MODEL_ENV)
+        .map_or_else(|| PathBuf::from(DEFAULT_RERANK_MODEL), PathBuf::from);
+    if !path.exists() {
+        eprintln!(
+            "warning: reranker model {} not found; reranking disabled",
+            path.display()
+        );
+        return None;
+    }
+    match load_reranker(&path) {
+        Ok(model) => {
+            println!(
+                "reranker: {} trees from {} (rescores the top {top_n} candidates)",
+                model.tree_count(),
+                path.display()
+            );
+            Some(Arc::new(model))
+        }
+        Err(error) => {
+            eprintln!(
+                "warning: reranker model {} disabled: {error}",
+                path.display()
+            );
+            None
+        }
+    }
+}
+
+/// Reads and validates one reranker model file.
+///
+/// The feature-name manifest next to the model is checked when it exists, and
+/// the model must follow the [`rerank::FEATURES`] serving contract.
+fn load_reranker(path: &Path) -> Result<Model, String> {
+    let text =
+        fs::read_to_string(path).map_err(|error| format!("cannot read the model: {error}"))?;
+    let model = Model::parse(&text).map_err(|error| error.to_string())?;
+    if !rerank::is_features_contract(model.feature_names()) {
+        return Err(format!(
+            "model features {:?} do not match the serving contract {:?}",
+            model.feature_names(),
+            rerank::FEATURES
+        ));
+    }
+    let manifest = manifest_path(path);
+    if manifest.exists() {
+        let text = fs::read_to_string(&manifest)
+            .map_err(|error| format!("cannot read {}: {error}", manifest.display()))?;
+        model
+            .check_manifest(&text)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(model)
+}
+
+/// Manifest file that accompanies a model file: `name.txt` becomes
+/// `name.manifest.json`.
+fn manifest_path(model: &Path) -> PathBuf {
+    let mut name = model.file_stem().unwrap_or_default().to_os_string();
+    name.push(".manifest.json");
+    model.with_file_name(name)
 }
 
 /// Byte- and entry-bounded query result cache.
@@ -538,6 +670,13 @@ fn result_set_bytes(results: &[SearchResult]) -> usize {
         total += result.explanation.terms.capacity() * std::mem::size_of::<TermExplanation>();
         for term in &result.explanation.terms {
             total += term.term.capacity() + term.field.capacity();
+        }
+        if let Some(reranker) = &result.explanation.reranker {
+            total += reranker.top_features.capacity()
+                * std::mem::size_of::<crate::search::RerankerFeature>();
+            for feature in &reranker.top_features {
+                total += feature.name.capacity();
+            }
         }
     }
     total
@@ -691,7 +830,7 @@ mod tests {
             conditions: Vec::new(),
             snippet: String::new(),
             score: 0.0,
-            explanation: Explanation { terms: Vec::new() },
+            explanation: Explanation::default(),
         }
     }
 
@@ -702,6 +841,8 @@ mod tests {
             query: query.to_owned(),
             k: 10,
             attribute_filter: None,
+            rerank: false,
+            expand: false,
         }
     }
 
