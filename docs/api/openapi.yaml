@@ -1,10 +1,10 @@
 # browsPriv public API - OpenAPI 3.1.0 specification.
 #
 # Maintained by hand against crates/server/src/routes.rs (the router is the
-# source of truth). A browspriv-server test will check this file against the
-# router (paths, parameters and response shapes) starting at the next
-# checkpoint; until then, a disagreement between this spec and the router is a
-# spec bug.
+# source of truth). crates/server/tests/openapi_routes.rs checks this file
+# against the router (paths and methods, title, and the safety field of the
+# documented success responses); a disagreement between this spec and the
+# router is a spec bug.
 #
 # This file documents the public HTTP surface only. Deployment and operations
 # notes live in docs/runbooks/.
@@ -113,6 +113,11 @@ paths:
         result set. Results are ordered by score descending, then NCT id
         ascending.
 
+        Concept expansion is a process-wide server setting, not a query
+        parameter: `--expand on|off` (or `BROWS_PRIV_EXPAND`, off unless
+        enabled) adds MeSH/RxNorm synonyms at half weight to every search the
+        process serves.
+
         Rate limited: 20 req/s per client IP with a burst of 40; a limited
         request answers `429` with `Retry-After`. Global 5 s request timeout
         (`504` on expiry).
@@ -122,7 +127,6 @@ paths:
         - $ref: '#/components/parameters/SearchK'
         - $ref: '#/components/parameters/AgeYears'
         - $ref: '#/components/parameters/Sex'
-        - $ref: '#/components/parameters/Expand'
       responses:
         '200':
           description: Ranked results with the request time and safety statement.
@@ -511,16 +515,6 @@ components:
       schema:
         type: string
         enum: [female, male, other, all]
-    Expand:
-      name: expand
-      in: query
-      required: false
-      description: |
-        Enable concept expansion for this query (MeSH/RxNorm synonyms added at
-        half weight). Defaults to the server setting (`--expand on|off` or
-        `BROWS_PRIV_EXPAND`, off unless enabled).
-      schema:
-        type: boolean
     NctIdPath:
       name: nct_id
       in: path
@@ -786,6 +780,24 @@ components:
           default: 50
           description: Results per group. Defaults to 50; values above 200 are capped at 200.
 
+    CriterionExplanation:
+      type: object
+      description: One criterion's structured explanation, beside its rendered line.
+      required: [line, text, kind]
+      properties:
+        line:
+          type: string
+          description: Rendered one-line explanation.
+          example: '#0 [Age] Satisfied (confidence 1.00, profile field age_days): age 45 years is within at least 18 years'
+        text:
+          type: string
+          description: Original criterion text from the rule set.
+          example: Age 18 years or older
+        kind:
+          type: string
+          description: Criterion kind, on-disk spelling (`age`, `lab_value`, ...).
+          example: age
+
     MatchGroupEntry:
       type: object
       description: One grouped match result.
@@ -812,11 +824,12 @@ components:
           description: Criteria that counted against the trial.
         explanation:
           type: array
-          items:
-            type: string
           description: |
-            One rendered line per criterion, in rule-set order, in the format
+            One structured explanation per criterion, in rule-set order. `line`
+            keeps the rendered format
             `#<id> [<Kind>] <Result> (confidence <0.00>, profile field <field>): <reason>`.
+          items:
+            $ref: '#/components/schemas/CriterionExplanation'
         safety:
           $ref: '#/components/schemas/Safety'
 
@@ -863,8 +876,12 @@ components:
             unknown_count: 2
             violated_count: 0
             explanation:
-              - '#0 [Age] Satisfied (confidence 1.00, profile field age_days): age 45 years is within at least 18 years'
-              - '#1 [Procedure] Unknown (confidence 1.00, profile field none): Procedure criteria are not checked automatically'
+              - line: '#0 [Age] Satisfied (confidence 1.00, profile field age_days): age 45 years is within at least 18 years'
+                text: Age 18 years or older
+                kind: age
+              - line: '#1 [Procedure] Unknown (confidence 1.00, profile field none): Procedure criteria are not checked automatically'
+                text: Prior invasive procedure
+                kind: procedure
             safety: Informational and educational project. Not a medical device and not medical advice.
         possibly_eligible:
           - nct_id: NCT03400215
@@ -873,8 +890,12 @@ components:
             unknown_count: 9
             violated_count: 0
             explanation:
-              - '#0 [Procedure] Unknown (confidence 0.60, profile field none): Procedure criteria are not checked automatically'
-              - '#1 [LabValue] Unknown (confidence 0.60, profile field labs): the criterion has no structured lab check'
+              - line: '#0 [Procedure] Unknown (confidence 0.60, profile field none): Procedure criteria are not checked automatically'
+                text: Prior radiation therapy
+                kind: procedure
+              - line: '#1 [LabValue] Unknown (confidence 0.60, profile field labs): the criterion has no structured lab check'
+                text: creatinine below 1.5 mg/dL
+                kind: lab_value
             safety: Informational and educational project. Not a medical device and not medical advice.
         likely_ineligible:
           - nct_id: NCT07014553
@@ -883,8 +904,12 @@ components:
             unknown_count: 8
             violated_count: 2
             explanation:
-              - '#0 [Age] Satisfied (confidence 0.60, profile field age_days): age 45 years is within 30 to 70 years'
-              - '#1 [Condition] Violated (confidence 1.00, profile field conditions): negated criterion (underlying check Satisfied): matched profile conditions entry "breast cancer"'
+              - line: '#0 [Age] Satisfied (confidence 0.60, profile field age_days): age 45 years is within 30 to 70 years'
+                text: Age between 30 and 70 years
+                kind: age
+              - line: '#1 [Condition] Violated (confidence 1.00, profile field conditions): negated criterion (underlying check Satisfied): matched profile conditions entry "breast cancer"'
+                text: No history of breast cancer
+                kind: condition
             safety: Informational and educational project. Not a medical device and not medical advice.
         extracted: []
         wording: may be eligible based on the information provided
@@ -978,11 +1003,11 @@ components:
       type: object
       description: |
         The full normalized trial record as stored by the ingestion pipeline
-        (python/ingest/schema.py, schema version 1.0.0), plus the `safety`
-        field the server adds. Free-form: unknown keys may appear and must be
-        ignored. Every key of the stored record is always present - an absent
-        registry value is `null`, an empty list is `[]` - but only the known
-        keys are listed here.
+        (python/ingest/schema.py, schema version 1.0.0), plus the `safety` and
+        `eligible_criteria` fields the server adds. Free-form: unknown keys may
+        appear and must be ignored. Every key of the stored record is always
+        present - an absent registry value is `null`, an empty list is `[]` -
+        but only the known keys are listed here.
       required: [nct_id]
       additionalProperties: true
       properties:
@@ -1113,6 +1138,14 @@ components:
         content_hash:
           type: string
           description: sha256 over the canonical JSON of the record excluding `content_hash` and `snapshot_date`.
+        eligible_criteria:
+          type: array
+          description: |
+            Parsed eligibility criteria of the trial, sorted by span start and
+            capped at 500 entries; empty when no rule set is stored for the
+            trial. Added by the server to the stored record.
+          items:
+            $ref: '#/components/schemas/EligibleCriterion'
         safety:
           $ref: '#/components/schemas/Safety'
       example:
@@ -1126,9 +1159,52 @@ components:
         snapshot_date: '2026-12-06'
         safety: Informational and educational project. Not a medical device and not medical advice.
 
+    EligibleCriterion:
+      type: object
+      description: One parsed eligibility criterion of a trial.
+      required: [id, polarity, kind, confidence, text, span]
+      properties:
+        id:
+          type: integer
+          minimum: 0
+          description: Identifier unique within the trial's rule set.
+        polarity:
+          type: string
+          enum: [inclusion, exclusion]
+          description: Whether the criterion includes or excludes patients.
+        kind:
+          type: string
+          description: Criterion kind, on-disk spelling (`age`, `lab_value`, ...).
+          example: age
+        confidence:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 1
+          description: Parser confidence in `0.0..=1.0`.
+        text:
+          type: string
+          description: Original criterion text.
+          example: Age 18 years or older
+        span:
+          type: array
+          description: Byte span of the original text, `[start, end]`.
+          minItems: 2
+          maxItems: 2
+          items:
+            type: integer
+            minimum: 0
+      example:
+        id: 0
+        polarity: inclusion
+        kind: age
+        confidence: 1.0
+        text: Age 18 years or older
+        span: [4, 24]
+
     StatsResponse:
       type: object
-      required: [documents, index_version, snapshot_date, terms, segments, safety]
+      required: [documents, index_version, snapshot_date, terms, segments, latency, safety]
       properties:
         documents:
           type: integer
@@ -1148,6 +1224,8 @@ components:
           type: integer
           minimum: 0
           description: Number of segments.
+        latency:
+          $ref: '#/components/schemas/Latency'
         safety:
           $ref: '#/components/schemas/Safety'
       example:
@@ -1156,7 +1234,59 @@ components:
         snapshot_date: '2026-12-06'
         terms: 209908
         segments: 2
+        latency:
+          p50_ms: 1.8
+          p95_ms: 7.4
+          p99_ms: 18.2
+          count: 42
+          buckets: [[1, 12], [5, 30], [10, 37], [20, 41], [40, 42], [100, 42], [300, 42], [1000, 42]]
         safety: Informational and educational project. Not a medical device and not medical advice.
+
+    Latency:
+      type: object
+      description: Request latency summary estimated from the duration histogram.
+      required: [p50_ms, p95_ms, p99_ms, count, buckets]
+      properties:
+        p50_ms:
+          type: number
+          format: double
+          minimum: 0
+          description: Estimated 50th percentile, in milliseconds.
+        p95_ms:
+          type: number
+          format: double
+          minimum: 0
+          description: Estimated 95th percentile, in milliseconds.
+        p99_ms:
+          type: number
+          format: double
+          minimum: 0
+          description: Estimated 99th percentile, in milliseconds.
+        count:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Total requests observed.
+        buckets:
+          type: array
+          description: |
+            `[upper bound in ms, cumulative count]` per finite histogram bucket
+            (bounds 1, 5, 10, 20, 40, 100, 300 and 1000 ms). Counts are
+            cumulative and non-decreasing.
+          items:
+            type: array
+            minItems: 2
+            maxItems: 2
+            items:
+              type: integer
+              format: int64
+              minimum: 0
+      example:
+        p50_ms: 1.8
+        p95_ms: 7.4
+        p99_ms: 18.2
+        count: 42
+        buckets: [[1, 12], [5, 30], [10, 37], [20, 41], [40, 42], [100, 42], [300, 42], [1000, 42]]
 
     HealthResponse:
       type: string
