@@ -166,9 +166,7 @@ def test_resolve_store_reads_markers_from_parsed_manifest(tmp_path):
     raw = tmp_path / "raw.jsonl"
     raw.write_text("", encoding="utf-8")
     (parsed / "manifest.json").write_text(
-        json.dumps(
-            {"snapshot_date": "2026-12-06", "input": {"file": str(raw)}}
-        ),
+        json.dumps({"snapshot_date": "2026-12-06", "input": {"file": str(raw)}}),
         encoding="utf-8",
     )
     layout = refresh.resolve_store(parsed)
@@ -221,8 +219,6 @@ def test_api_failure_keeps_store_intact(tmp_path, monkeypatch):
 
     monkeypatch.setattr(refresh, "fetch_updates", boom)
     with pytest.raises(urllib.error.URLError):
-        refresh.main(
-            ["--store", str(raw), "--since", "2026-12-06", "--snapshot", "2026-12-08"]
-        )
+        refresh.main(["--store", str(raw), "--since", "2026-12-06", "--snapshot", "2026-12-08"])
     assert raw.read_bytes() == before_raw
     assert manifest.read_bytes() == before_manifest
