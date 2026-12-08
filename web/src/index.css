@@ -13,6 +13,11 @@
   --danger-soft: #fdecec;
   --radius: 10px;
   --shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 4px 16px rgba(15, 23, 42, 0.06);
+  /* Text on an accent-colored surface (buttons, active nav link). */
+  --on-accent: #ffffff;
+  /* Tinted surfaces for chips, table heads and stat tiles. */
+  --surface-soft: #f2f6fb;
+  --surface-chip: #eef2f7;
 
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue',
     Arial, sans-serif;
@@ -68,7 +73,7 @@ select {
 
 button {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
   border: 1px solid var(--accent);
   border-radius: 8px;
   padding: 0.55rem 0.9rem;
@@ -191,6 +196,71 @@ pre {
   border-color: var(--accent);
 }
 
+/* Autocomplete listbox under a SuggestInput (ARIA combobox pattern) */
+
+.suggest-field {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.suggest-field > input {
+  width: 100%;
+}
+
+.suggest-list {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 0.25rem;
+  list-style: none;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  max-height: 16rem;
+  overflow-y: auto;
+}
+
+.suggest-option {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.55rem;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.suggest-option--active {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.suggest-term {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.suggest-source {
+  flex: none;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  background: var(--surface-chip);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 0.4rem;
+}
+
 .filters {
   margin-top: 1.25rem;
   border: 1px dashed var(--border);
@@ -228,7 +298,7 @@ pre {
 
 .filter select:disabled {
   cursor: not-allowed;
-  background: #eef2f7;
+  background: var(--surface-chip);
   color: var(--muted);
 }
 
@@ -294,7 +364,7 @@ pre {
   display: block;
   margin-top: 0.35rem;
   padding: 0.4rem 0.55rem;
-  background: #eef2f7;
+  background: var(--surface-chip);
   border: 1px solid var(--border);
   border-radius: 6px;
   overflow-wrap: anywhere;
@@ -358,6 +428,8 @@ pre {
   margin: 1.5rem 0 0.75rem;
   font-weight: 600;
   color: var(--muted);
+  /* Keeps the layout steady between "Searching…" and the result summary. */
+  min-height: 1.5em;
 }
 
 .empty-state {
@@ -375,5 +447,52 @@ pre {
 
   .search-row button {
     width: 100%;
+  }
+
+  .suggest-field {
+    flex: none;
+    width: 100%;
+  }
+}
+
+/*
+ * Dark mode follows the operating system preference and reuses the same
+ * variable names, so every component that styles through var() adapts.
+ * Pastel status chips and highlighted snippets keep their own light
+ * background and dark text: they stay legible on either theme.
+ */
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #0d1523;
+    --surface: #151f2e;
+    --ink: #e7eef7;
+    --muted: #a4b3c5;
+    --border: #34455c;
+    --accent: #82b6ef;
+    --accent-strong: #b4d3f5;
+    --accent-soft: #1b2b3e;
+    --focus: #fbbf24;
+    --danger: #f29b9b;
+    --danger-soft: #3a1a1a;
+    --on-accent: #0a1a2b;
+    --surface-soft: #1c2938;
+    --surface-chip: #243243;
+    --shadow:
+      0 1px 2px rgba(0, 0, 0, 0.5), 0 4px 16px rgba(0, 0, 0, 0.45);
+  }
+
+  .safety-banner {
+    background: #2b230f;
+    border-color: #6b5a24;
+    border-left-color: #d97706;
+    color: #f3e2b5;
+  }
+
+  .content-warning {
+    background: #2e1616;
+    border-color: #6b2b2b;
+    border-left-color: #dc2626;
+    color: #f0c9c9;
   }
 }

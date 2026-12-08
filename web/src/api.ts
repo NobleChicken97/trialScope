@@ -505,3 +505,40 @@ export function extractProfile(
 ): Promise<ExtractResponse> {
   return postJson<ExtractResponse>('/api/v1/profile/extract', { notes }, signal)
 }
+
+/** One prefix completion returned by GET /api/v1/suggest. */
+export interface Suggestion {
+  /** Completed term, lowercase. */
+  term: string
+  /** Dictionary the term came from. */
+  source: 'concept' | 'index'
+  /** Document frequency used for ranking. */
+  doc_freq: number
+}
+
+/** Body of GET /api/v1/suggest. */
+export interface SuggestResponse {
+  suggestions: Suggestion[]
+  /** Wall-clock time spent on the request. */
+  took_ms: number
+  /** Safety statement. */
+  safety: string
+}
+
+/**
+ * Fetches prefix completions for `q`.
+ *
+ * The endpoint needs at least two characters and clamps `limit` to 1..=20;
+ * a shorter prefix simply returns an empty list.
+ */
+export function suggestTerms(
+  q: string,
+  limit = 8,
+  signal?: AbortSignal,
+): Promise<SuggestResponse> {
+  const params = new URLSearchParams({ q, limit: String(limit) })
+  return getJson<SuggestResponse>(
+    `/api/v1/suggest?${params.toString()}`,
+    signal,
+  )
+}

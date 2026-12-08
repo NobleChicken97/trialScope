@@ -18,6 +18,7 @@ import {
 } from '../lib/urlstate'
 import { CopyLinkButton } from './CopyLinkButton'
 import { MatchResultCard } from './MatchResultCard'
+import { SuggestInput } from './SuggestInput'
 
 /** Results requested per group. The server defaults to 50 and caps at 200. */
 const MATCH_K = 20
@@ -690,26 +691,30 @@ export function MatchPage() {
 
           <div className="field">
             <label htmlFor={`${formId}-conditions`}>Conditions</label>
-            <input
+            <SuggestInput
               id={`${formId}-conditions`}
-              type="text"
-              maxLength={500}
-              placeholder="e.g. type 2 diabetes, hypertension"
               value={form.conditions}
-              onChange={(event) => update('conditions', event.target.value)}
+              onChange={(next) => update('conditions', next)}
+              inputProps={{
+                type: 'text',
+                maxLength: 500,
+                placeholder: 'e.g. type 2 diabetes, hypertension',
+              }}
             />
             <p className="hint">Separate entries with commas.</p>
           </div>
 
           <div className="field">
             <label htmlFor={`${formId}-medications`}>Medications</label>
-            <input
+            <SuggestInput
               id={`${formId}-medications`}
-              type="text"
-              maxLength={500}
-              placeholder="e.g. metformin, lisinopril"
               value={form.medications}
-              onChange={(event) => update('medications', event.target.value)}
+              onChange={(next) => update('medications', next)}
+              inputProps={{
+                type: 'text',
+                maxLength: 500,
+                placeholder: 'e.g. metformin, lisinopril',
+              }}
             />
             <p className="hint">Current and past medications, comma separated.</p>
           </div>

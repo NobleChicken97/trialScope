@@ -173,6 +173,8 @@ interface ApiOverrides {
   search?: unknown
   /** HTTP status of the search response (default 200). */
   searchStatus?: number
+  /** Body of GET /api/v1/suggest (default: no suggestions). */
+  suggest?: unknown
   match?: unknown
   extract?: unknown
   trial?: unknown
@@ -192,6 +194,11 @@ export function mockApi(overrides: ApiOverrides = {}) {
         return jsonResponse(
           overrides.search ?? searchResponse,
           overrides.searchStatus ?? 200,
+        )
+      }
+      if (url.includes('/api/v1/suggest')) {
+        return jsonResponse(
+          overrides.suggest ?? { suggestions: [], took_ms: 0, safety: SAFETY },
         )
       }
       if (url.includes('/api/v1/profile/extract')) {

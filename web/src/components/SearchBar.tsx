@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import { SuggestInput } from './SuggestInput'
 
 interface SearchBarProps {
   /** Called with the trimmed query, from Enter or the debounced input. */
@@ -48,16 +49,17 @@ export function SearchBar({
         Search clinical trials
       </label>
       <div className="search-row">
-        <input
+        <SuggestInput
           id="trial-search"
-          type="search"
           value={value}
-          onChange={(event) => setValue(event.target.value)}
-          placeholder="e.g. breast cancer, diabetes, NCT01234567"
-          autoComplete="off"
-          maxLength={512}
-          enterKeyHint="search"
-          aria-describedby="search-hint"
+          onChange={setValue}
+          inputProps={{
+            type: 'search',
+            placeholder: 'e.g. breast cancer, diabetes, NCT01234567',
+            maxLength: 512,
+            enterKeyHint: 'search',
+            'aria-describedby': 'search-hint',
+          }}
         />
         <button type="submit" disabled={busy || value.trim() === ''}>
           {busy ? 'Searching…' : 'Search'}
