@@ -30,11 +30,11 @@ Measured 2026-12-06 in WSL2 Ubuntu on Windows. TBD means not measured yet.
 | Judged collections | BEIR nfcorpus (3,633 docs, 323 judged queries), scifact (5,183 docs, 300) |
 | Lucene baseline (Anserini 2.4.0, BM25 k1=0.9 b=0.4) | nDCG@10 0.3218 nfcorpus / 0.6789 scifact |
 | Ours (BM25, Porter) | nDCG@10 0.3091 / 0.6701 |
-| Reranker (5-fold topic CV) | +0.0032 +/- 0.0053 nfcorpus (within noise) / +0.0166 +/- 0.0143 scifact |
-| Warm search | 0.5-0.65 ms per query (curl time_total, loopback, k=10) |
-| Server memory | ~122-188 MB RSS |
+| Reranker v2 (5-fold topic CV) | nfcorpus no gain / scifact +0.0339 +/- 0.0266 (paired t=2.85); cross-collection transfer negative both ways |
+| Warm search | p50 0.3-4.1 ms across queries, p95 max 8.0 ms (single queries, CP8); open-loop cached p95 0.58 ms at 100 rps |
+| Server memory | 102 MB RSS at 9k trials, 469 MB at 100k (full-registry extrapolation ~2.8 GB) |
 | Index size | 21.2 MB with positions / 17.4 MB without (+21.3%) |
-| Eligibility parser | 133,879 criteria from 8,984 trials; 39.8% unstructured; F1 TBD |
+| Eligibility parser | 133,879 criteria from 8,984 trials; 39.8% unstructured at v1; v2 kind macro F1 0.778/0.789 on LLM-proxy labels (not hand labels); calibrated ECE 0.013-0.022 |
 
 Full tables and caveats: docs/benchmarks/ours-vs-lucene.md and
 docs/benchmarks/lucene-baseline.md.
