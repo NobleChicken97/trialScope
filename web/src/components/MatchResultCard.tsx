@@ -1,17 +1,20 @@
 import { useId, useState } from 'react'
-import type { MatchEntry, MatchVerdict } from '../api'
+import type { MatchEntry } from '../api'
 import { formatKind, isUnknown, parseCriterionLine } from '../lib/criteria'
 import type { CriterionLine } from '../lib/criteria'
 
-/** Display label of each verdict. The vocabulary is fixed by the PRD. */
-const VERDICT_LABELS: Record<MatchVerdict, string> = {
-  likely_eligible: 'Likely eligible',
-  possibly_eligible: 'Possibly eligible',
-  likely_ineligible: 'Likely ineligible',
-}
-
 /** Characters of criterion text shown before the expand toggle. */
 const TEXT_LIMIT = 140
+
+/**
+ * Visible glyph for each three-valued result. The word beside it always
+ * carries the meaning; the glyph is decoration and aria-hidden.
+ */
+const RESULT_GLYPHS: Record<string, string> = {
+  Satisfied: '✓',
+  Violated: '×',
+  Unknown: '?',
+}
 
 /** Original criterion text, truncated with an expand toggle when long. */
 function CriterionText({ text }: { text: string }) {
@@ -38,23 +41,27 @@ function CriterionText({ text }: { text: string }) {
 /** One criterion with its kind, confidence, result, text and reason. */
 function CriterionRow({ line }: { line: CriterionLine }) {
   const resultClass = line.result.toLowerCase()
+  const glyph = RESULT_GLYPHS[line.result] ?? '·'
   return (
     <li className="criterion-row">
       <p className="criterion-head">
         {line.id !== '' && <span className="criterion-id">#{line.id}</span>}
         <span className="criterion-kind">{formatKind(line.kind)}</span>
-        <span className={`result-badge result-badge--${resultClass}`}>
-          {line.result}
+        <span className={`criterion-result criterion-result--${resultClass}`}>
+          <span className="criterion-glyph" aria-hidden="true">
+            {glyph}
+          </span>
+          <span className={`result-badge result-badge--${resultClass}`}>
+            {line.result}
+          </span>
         </span>
         {line.confidence !== '' && (
-          <span className="criterion-confidence">
+          <span className="confidence-chip criterion-confidence">
             confidence {line.confidence}
           </span>
         )}
         {line.profileField !== 'none' && (
-          <span className="criterion-field">
-            profile field: {line.profileField}
-          </span>
+          <span className="criterion-field">field {line.profileField}</span>
         )}
       </p>
       <CriterionText text={line.text} />
@@ -63,7 +70,7 @@ function CriterionRow({ line }: { line: CriterionLine }) {
   )
 }
 
-/** One matched trial with its expandable criterion-by-criterion explanation. */
+/** One matched trial as a hairline row with an expandable criterion list. */
 export function MatchResultCard({ entry }: { entry: MatchEntry }) {
   const [open, setOpen] = useState(false)
   const titleId = useId()
@@ -75,18 +82,21 @@ export function MatchResultCard({ entry }: { entry: MatchEntry }) {
 
   return (
     <article className="match-card" aria-labelledby={titleId}>
+      <p className="match-card__meta">
+        <span className="nct-id">{entry.nct_id}</span>
+        <span className="match-figure">
+          <span className="mono-label">Violated</span>
+          <span className="match-figure__value">{entry.violated_count}</span>
+        </span>
+        <span className="match-figure">
+          <span className="mono-label">Unknown</span>
+          <span className="match-figure__value">{entry.unknown_count}</span>
+        </span>
+      </p>
+
       <h3 id={titleId} className="match-card-title">
         {entry.title || 'Untitled trial'}
       </h3>
-
-      <p className="match-meta">
-        <span className="nct-id">{entry.nct_id}</span>
-        <span className={`verdict-badge verdict-badge--${entry.verdict}`}>
-          {VERDICT_LABELS[entry.verdict]}
-        </span>
-        <span>{entry.violated_count} violated</span>
-        <span>{entry.unknown_count} unknown</span>
-      </p>
 
       <button
         type="button"
@@ -126,8 +136,6 @@ export function MatchResultCard({ entry }: { entry: MatchEntry }) {
               </ul>
             </section>
           )}
-
-          <p className="hint">{entry.safety}</p>
         </div>
       )}
     </article>

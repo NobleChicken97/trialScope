@@ -372,10 +372,13 @@ function ContentWarning() {
       role="note"
       aria-label="Before you enter a profile"
     >
-      <span className="content-warning-icon" aria-hidden="true">
+      <p className="mono-label content-warning__label">
+        Before you enter a profile
+      </p>
+      <span className="content-warning__glyph" aria-hidden="true">
         !
       </span>
-      <div>
+      <div className="content-warning__body">
         <p>
           <strong>Not medical advice.</strong> Do not enter names or
           identifying information. Profiles are processed in memory and never
@@ -391,25 +394,164 @@ function ContentWarning() {
   )
 }
 
+/**
+ * Removing one chip removes that entry from the comma-separated form value.
+ * The text field keeps every existing behaviour; the chips are a second,
+ * more legible view of the same value.
+ */
+function EntryChips({
+  label,
+  value,
+  onRemove,
+}: {
+  label: string
+  value: string
+  onRemove: (index: number) => void
+}) {
+  const entries = splitList(value)
+  if (entries.length === 0) return null
+  return (
+    <ul className="entry-chips" aria-label={`${label} entries`}>
+      {entries.map((entry, index) => (
+        <li key={`${entry}-${index}`} className="entry-chip">
+          <span className="entry-chip__text">{entry}</span>
+          <button
+            type="button"
+            className="entry-chip__remove"
+            aria-label={`Remove ${label.toLowerCase()} ${entry}`}
+            onClick={() => onRemove(index)}
+          >
+            <span aria-hidden="true">×</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** Visible key for the three-valued criteria and the false-exclusion bias. */
+function VerdictLegend() {
+  return (
+    <section className="match-legend" aria-labelledby="match-legend-heading">
+      <h2 id="match-legend-heading" className="mono-label match-legend__title">
+        How to read this
+      </h2>
+      <dl className="match-legend__list">
+        <div className="match-legend__item">
+          <dt>
+            <span className="match-legend__glyph match-legend__glyph--satisfied" aria-hidden="true">
+              ✓
+            </span>
+            <span>Satisfied</span>
+          </dt>
+          <dd>The information provided meets the criterion as written.</dd>
+        </div>
+        <div className="match-legend__item">
+          <dt>
+            <span className="match-legend__glyph match-legend__glyph--violated" aria-hidden="true">
+              ×
+            </span>
+            <span>Violated</span>
+          </dt>
+          <dd>
+            The information provided conflicts with the criterion. A trial with
+            a violated criterion is grouped as likely ineligible.
+          </dd>
+        </div>
+        <div className="match-legend__item">
+          <dt>
+            <span className="match-legend__glyph match-legend__glyph--unknown" aria-hidden="true">
+              ?
+            </span>
+            <span>Unknown</span>
+          </dt>
+          <dd>
+            The profile does not say, so the criterion stays open. Unknown
+            criteria are counted in their own group and are never treated as
+            exclusions.
+          </dd>
+        </div>
+        <div className="match-legend__item match-legend__bias">
+          <dt>False-exclusion bias</dt>
+          <dd>
+            Missing information must not hide a trial. We prefer to show a trial
+            with its unknowns, in possibly eligible, over excluding it on
+            information the profile never provided.
+          </dd>
+        </div>
+      </dl>
+    </section>
+  )
+}
+
+/** Loading skeleton shaped like the three verdict panels. */
+function MatchSkeleton() {
+  return (
+    <div className="match-skeleton" aria-hidden="true">
+      {[0, 1, 2].map((panel) => (
+        <div className="match-skeleton__panel" key={panel}>
+          <span className="skeleton-bar skeleton-bar--label" />
+          <span className="skeleton-bar skeleton-bar--heading" />
+          <span className="skeleton-bar skeleton-bar--line" />
+          <span className="skeleton-bar skeleton-bar--meta" />
+        </div>
+      ))}
+    </div>
+  )
+}
+
 interface MatchGroupProps {
   title: string
   tone: 'positive' | 'caution' | 'negative'
+  kicker: string
+  flag: string
+  glyph: string
   entries: MatchEntry[]
   wording: string
   safety: string
 }
 
-/** One verdict group: heading with count, server wording, cards and safety. */
-function MatchGroup({ title, tone, entries, wording, safety }: MatchGroupProps) {
+/**
+ * One verdict panel: a mono kicker, a display count, a status flag stated in
+ * words and glyph, the server wording, hairline result rows and the safety
+ * statement. Status never depends on colour.
+ */
+function MatchGroup({
+  title,
+  tone,
+  kicker,
+  flag,
+  glyph,
+  entries,
+  wording,
+  safety,
+}: MatchGroupProps) {
   const headingId = useId()
   return (
     <section
-      className={`match-group match-group--${tone}`}
+      className={`verdict-panel verdict-panel--${tone}`}
       aria-labelledby={headingId}
     >
-      <h2 id={headingId}>
-        {title} ({entries.length})
-      </h2>
+      <header className="verdict-panel__head">
+        <div className="verdict-panel__heading">
+          <p className="mono-label verdict-panel__kicker">{kicker}</p>
+          <h2 id={headingId}>
+            {title}
+            <span className="visually-hidden"> ({entries.length})</span>
+          </h2>
+        </div>
+        <p className="verdict-panel__count" aria-hidden="true">
+          {String(entries.length).padStart(2, '0')}
+        </p>
+      </header>
+
+      <p className="verdict-panel__flag">
+        <span className="verdict-panel__glyph" aria-hidden="true">
+          {glyph}
+        </span>
+        <span>{flag}</span>
+      </p>
+
       <p className="group-wording">{wording}</p>
 
       {entries.length === 0 ? (
@@ -565,6 +707,14 @@ export function MatchPage() {
     setExtracted((current) => current.filter((row) => row.key !== key))
   }
 
+  function removeEntry(key: 'conditions' | 'medications', index: number) {
+    setForm((current) => {
+      const entries = splitList(current[key])
+      entries.splice(index, 1)
+      return { ...current, [key]: entries.join(', ') }
+    })
+  }
+
   function updateLab(key: number, field: 'name' | 'value' | 'unit', value: string) {
     setForm((current) => ({
       ...current,
@@ -592,6 +742,7 @@ export function MatchPage() {
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    setError(null)
     const base = buildRequest(form)
     const { body, errors: extractedErrors } = applyExtracted(base, extracted)
     const nextErrors = [...validate(form, body), ...extractedErrors]
@@ -615,330 +766,457 @@ export function MatchPage() {
 
   return (
     <section className="match-section" aria-labelledby={`${formId}-heading`}>
-      <h1 id={`${formId}-heading`}>Match a profile to trials</h1>
+      <header className="match-head">
+        <p className="mono-label match-head__kicker">Match</p>
+        <h1 id={`${formId}-heading`}>Match a profile to trials</h1>
+        <p className="match-head__lede">
+          Describe a profile and see which trials may be eligible based on the
+          information provided. Every verdict keeps its criteria, including the
+          ones the profile does not answer.
+        </p>
+      </header>
+
       <ContentWarning />
 
-      <form className="match-form" onSubmit={handleSubmit} noValidate>
-        <fieldset className="match-fieldset">
-          <legend>About the profile</legend>
+      <div className="match-layout">
+        <div className="match-profile">
+          <form className="match-form" onSubmit={handleSubmit} noValidate>
+            <fieldset className="match-fieldset">
+              <legend>
+                <span className="match-fieldset__index" aria-hidden="true">
+                  01
+                </span>{' '}
+                About the profile
+              </legend>
 
-          <div className="match-grid">
-            <div className="field">
-              <label htmlFor={`${formId}-age`}>Age (years)</label>
-              <input
-                id={`${formId}-age`}
-                type="number"
-                min={0}
-                max={120}
-                step={1}
-                inputMode="numeric"
-                value={form.age}
-                onChange={(event) => update('age', event.target.value)}
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor={`${formId}-sex`}>Sex</label>
-              <select
-                id={`${formId}-sex`}
-                value={form.sex}
-                onChange={(event) =>
-                  update('sex', event.target.value as FormValues['sex'])
-                }
-              >
-                <option value="">Not provided</option>
-                <option value="female">Female</option>
-                <option value="male">Male</option>
-                <option value="other">Other</option>
-              </select>
-            </div>
-
-            <div className="field">
-              <label htmlFor={`${formId}-performance`}>
-                Performance status (ECOG)
-              </label>
-              <select
-                id={`${formId}-performance`}
-                value={form.performanceStatus}
-                onChange={(event) =>
-                  update('performanceStatus', event.target.value)
-                }
-              >
-                <option value="">Not provided</option>
-                <option value="0">0 - Fully active</option>
-                <option value="1">1 - Strenuous activity limited</option>
-                <option value="2">2 - Up and about, cannot work</option>
-                <option value="3">3 - Limited self-care</option>
-                <option value="4">4 - Fully disabled</option>
-              </select>
-            </div>
-
-            <div className="field">
-              <label htmlFor={`${formId}-pregnant`}>Pregnant</label>
-              <select
-                id={`${formId}-pregnant`}
-                value={form.pregnant}
-                onChange={(event) =>
-                  update('pregnant', event.target.value as FormValues['pregnant'])
-                }
-              >
-                <option value="">Not provided</option>
-                <option value="yes">Yes</option>
-                <option value="no">No</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="field">
-            <label htmlFor={`${formId}-conditions`}>Conditions</label>
-            <SuggestInput
-              id={`${formId}-conditions`}
-              value={form.conditions}
-              onChange={(next) => update('conditions', next)}
-              inputProps={{
-                type: 'text',
-                maxLength: 500,
-                placeholder: 'e.g. type 2 diabetes, hypertension',
-              }}
-            />
-            <p className="hint">Separate entries with commas.</p>
-          </div>
-
-          <div className="field">
-            <label htmlFor={`${formId}-medications`}>Medications</label>
-            <SuggestInput
-              id={`${formId}-medications`}
-              value={form.medications}
-              onChange={(next) => update('medications', next)}
-              inputProps={{
-                type: 'text',
-                maxLength: 500,
-                placeholder: 'e.g. metformin, lisinopril',
-              }}
-            />
-            <p className="hint">Current and past medications, comma separated.</p>
-          </div>
-        </fieldset>
-
-        <fieldset className="match-fieldset">
-          <legend>Laboratory values</legend>
-          <p className="hint">
-            Optional. A row needs a name, a numeric value and a unit.
-          </p>
-
-          {form.labs.length === 0 && (
-            <p className="hint">No lab values added.</p>
-          )}
-
-          <ul className="lab-rows">
-            {form.labs.map((row, index) => (
-              <li key={row.key} className="lab-row">
-                <div className="field">
-                  <label htmlFor={`${formId}-lab-name-${row.key}`}>
-                    Lab name {index + 1}
-                  </label>
+              <div className="match-rows">
+                <div className="match-row">
+                  <label htmlFor={`${formId}-age`}>Age (years)</label>
                   <input
-                    id={`${formId}-lab-name-${row.key}`}
-                    type="text"
-                    maxLength={80}
-                    placeholder="creatinine"
-                    value={row.name}
-                    onChange={(event) =>
-                      updateLab(row.key, 'name', event.target.value)
-                    }
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor={`${formId}-lab-value-${row.key}`}>
-                    Value {index + 1}
-                  </label>
-                  <input
-                    id={`${formId}-lab-value-${row.key}`}
+                    id={`${formId}-age`}
                     type="number"
-                    step="any"
-                    placeholder="1.0"
-                    value={row.value}
-                    onChange={(event) =>
-                      updateLab(row.key, 'value', event.target.value)
-                    }
+                    min={0}
+                    max={120}
+                    step={1}
+                    inputMode="numeric"
+                    value={form.age}
+                    onChange={(event) => update('age', event.target.value)}
                   />
                 </div>
-                <div className="field">
-                  <label htmlFor={`${formId}-lab-unit-${row.key}`}>
-                    Unit {index + 1}
+
+                <div className="match-row">
+                  <label htmlFor={`${formId}-sex`}>Sex</label>
+                  <select
+                    id={`${formId}-sex`}
+                    value={form.sex}
+                    onChange={(event) =>
+                      update('sex', event.target.value as FormValues['sex'])
+                    }
+                  >
+                    <option value="">Not provided</option>
+                    <option value="female">Female</option>
+                    <option value="male">Male</option>
+                    <option value="other">Other</option>
+                  </select>
+                </div>
+
+                <div className="match-row">
+                  <label htmlFor={`${formId}-performance`}>
+                    Performance status (ECOG)
                   </label>
-                  <input
-                    id={`${formId}-lab-unit-${row.key}`}
-                    type="text"
-                    maxLength={20}
-                    placeholder="mg/dL"
-                    value={row.unit}
+                  <select
+                    id={`${formId}-performance`}
+                    value={form.performanceStatus}
                     onChange={(event) =>
-                      updateLab(row.key, 'unit', event.target.value)
+                      update('performanceStatus', event.target.value)
                     }
+                  >
+                    <option value="">Not provided</option>
+                    <option value="0">0 - Fully active</option>
+                    <option value="1">1 - Strenuous activity limited</option>
+                    <option value="2">2 - Up and about, cannot work</option>
+                    <option value="3">3 - Limited self-care</option>
+                    <option value="4">4 - Fully disabled</option>
+                  </select>
+                </div>
+
+                <div className="match-row">
+                  <label htmlFor={`${formId}-pregnant`}>Pregnant</label>
+                  <select
+                    id={`${formId}-pregnant`}
+                    value={form.pregnant}
+                    onChange={(event) =>
+                      update(
+                        'pregnant',
+                        event.target.value as FormValues['pregnant'],
+                      )
+                    }
+                  >
+                    <option value="">Not provided</option>
+                    <option value="yes">Yes</option>
+                    <option value="no">No</option>
+                  </select>
+                </div>
+              </div>
+            </fieldset>
+
+            <fieldset className="match-fieldset">
+              <legend>
+                <span className="match-fieldset__index" aria-hidden="true">
+                  02
+                </span>{' '}
+                Conditions and medications
+              </legend>
+
+              <div className="match-field">
+                <label htmlFor={`${formId}-conditions`}>Conditions</label>
+                <SuggestInput
+                  id={`${formId}-conditions`}
+                  value={form.conditions}
+                  onChange={(next) => update('conditions', next)}
+                  inputProps={{
+                    type: 'text',
+                    maxLength: 500,
+                    placeholder: 'e.g. type 2 diabetes, hypertension',
+                  }}
+                />
+                <EntryChips
+                  label="Condition"
+                  value={form.conditions}
+                  onRemove={(index) => removeEntry('conditions', index)}
+                />
+                <p className="hint">Separate entries with commas.</p>
+              </div>
+
+              <div className="match-field">
+                <label htmlFor={`${formId}-medications`}>Medications</label>
+                <SuggestInput
+                  id={`${formId}-medications`}
+                  value={form.medications}
+                  onChange={(next) => update('medications', next)}
+                  inputProps={{
+                    type: 'text',
+                    maxLength: 500,
+                    placeholder: 'e.g. metformin, lisinopril',
+                  }}
+                />
+                <EntryChips
+                  label="Medication"
+                  value={form.medications}
+                  onRemove={(index) => removeEntry('medications', index)}
+                />
+                <p className="hint">
+                  Current and past medications, comma separated.
+                </p>
+              </div>
+            </fieldset>
+
+            <fieldset className="match-fieldset">
+              <legend>
+                <span className="match-fieldset__index" aria-hidden="true">
+                  03
+                </span>{' '}
+                Laboratory values
+              </legend>
+              <p className="hint">
+                Optional. A row needs a name, a numeric value and a unit.
+              </p>
+
+              {form.labs.length === 0 && (
+                <p className="hint">No lab values added.</p>
+              )}
+
+              <ul className="lab-rows">
+                {form.labs.map((row, index) => (
+                  <li key={row.key} className="lab-row">
+                    <div className="lab-cell">
+                      <label htmlFor={`${formId}-lab-name-${row.key}`}>
+                        Lab name {index + 1}
+                      </label>
+                      <input
+                        id={`${formId}-lab-name-${row.key}`}
+                        type="text"
+                        maxLength={80}
+                        placeholder="creatinine"
+                        value={row.name}
+                        onChange={(event) =>
+                          updateLab(row.key, 'name', event.target.value)
+                        }
+                      />
+                    </div>
+                    <div className="lab-cell">
+                      <label htmlFor={`${formId}-lab-value-${row.key}`}>
+                        Value {index + 1}
+                      </label>
+                      <input
+                        id={`${formId}-lab-value-${row.key}`}
+                        type="number"
+                        step="any"
+                        placeholder="1.0"
+                        value={row.value}
+                        onChange={(event) =>
+                          updateLab(row.key, 'value', event.target.value)
+                        }
+                      />
+                    </div>
+                    <div className="lab-cell">
+                      <label htmlFor={`${formId}-lab-unit-${row.key}`}>
+                        Unit {index + 1}
+                      </label>
+                      <input
+                        id={`${formId}-lab-unit-${row.key}`}
+                        type="text"
+                        maxLength={20}
+                        placeholder="mg/dL"
+                        value={row.unit}
+                        onChange={(event) =>
+                          updateLab(row.key, 'unit', event.target.value)
+                        }
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className="row-remove"
+                      aria-label={`Remove lab row ${index + 1}`}
+                      onClick={() => removeLab(row.key)}
+                    >
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+
+              <button type="button" className="secondary-button" onClick={addLab}>
+                Add lab value
+              </button>
+            </fieldset>
+
+            <fieldset className="match-fieldset">
+              <legend>
+                <span className="match-fieldset__index" aria-hidden="true">
+                  04
+                </span>{' '}
+                Notes
+              </legend>
+              <div className="match-field">
+                <label htmlFor={`${formId}-notes`}>Free-text notes</label>
+                <textarea
+                  id={`${formId}-notes`}
+                  rows={4}
+                  maxLength={2000}
+                  placeholder="Anything else that may matter. Do not include names or identifying information."
+                  value={form.notes}
+                  onChange={(event) => updateNotes(event.target.value)}
+                  onBlur={() => void runExtraction(form.notes)}
+                />
+                <p className="hint match-hint--privacy">
+                  <span className="mono-label">Never stored</span> - notes are
+                  read in memory and scanned for the fields below when you
+                  leave the box.
+                </p>
+              </div>
+            </fieldset>
+
+            {(extracted.length > 0 || extracting || extractError !== null) && (
+              <section
+                className="extracted-panel"
+                aria-labelledby={`${formId}-extracted`}
+              >
+                <div className="extracted-panel__head">
+                  <p className="mono-label">Extracted</p>
+                  <h2 id={`${formId}-extracted`}>Fields found in your notes</h2>
+                </div>
+                <p className="hint">
+                  Check what was understood. Edit or remove anything that is
+                  wrong; values you typed in the form above take precedence.
+                </p>
+
+                {extracting && <p className="hint">Reading the notes…</p>}
+                {extractError !== null && <p className="hint">{extractError}</p>}
+
+                {extracted.length > 0 && (
+                  <table className="extracted-table">
+                    <caption className="visually-hidden">
+                      Fields recognised in the notes, with their source text
+                      and confidence.
+                    </caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Field</th>
+                        <th scope="col">Value (editable)</th>
+                        <th scope="col">Confidence</th>
+                        <th scope="col">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {extracted.map((row) => (
+                        <tr key={row.key}>
+                          <th scope="row">
+                            <span>{FIELD_LABELS[row.field]}</span>
+                            <code className="extracted-source">
+                              {sliceByteSpan(form.notes, row.span) || '—'}
+                            </code>
+                          </th>
+                          <td>
+                            <ExtractedEditor
+                              row={row}
+                              onChange={updateExtracted}
+                            />
+                          </td>
+                          <td>
+                            <span className="confidence-chip">
+                              {row.confidence.toFixed(2)}
+                            </span>
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              className="secondary-button"
+                              aria-label={`Remove extracted ${FIELD_LABELS[row.field]}`}
+                              onClick={() => removeExtracted(row.key)}
+                            >
+                              Remove
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </section>
+            )}
+
+            {errors.length > 0 && (
+              <div className="error" role="alert">
+                <p className="mono-label error__label">Check the profile</p>
+                <ul>
+                  {errors.map((message) => (
+                    <li key={message}>{message}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <button type="submit" className="match-submit" disabled={loading}>
+              {loading ? 'Matching…' : 'Match trials'}
+            </button>
+          </form>
+
+          <section className="share-profile" aria-labelledby={`${formId}-share`}>
+            <p className="mono-label">Share</p>
+            <h2 id={`${formId}-share`}>Share this profile</h2>
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={includeNotes}
+                onChange={(event) => setIncludeNotes(event.target.checked)}
+              />
+              Include notes in link
+            </label>
+            <CopyLinkButton
+              getLink={copyLink}
+              warning="The link contains the profile you entered - share it only if that is okay."
+            />
+          </section>
+        </div>
+
+        <div className="match-output">
+          <section className="match-results" aria-label="Match results">
+            {response && (
+              <p className="result-count" role="status" aria-live="polite">
+                {loading
+                  ? 'Matching…'
+                  : `Showing ${total} matched trial${total === 1 ? '' : 's'} in ${response.took_ms} ms, at most ${MATCH_K} per group: ${response.likely_eligible.length} likely eligible, ${response.possibly_eligible.length} possibly eligible, ${response.likely_ineligible.length} likely ineligible.`}
+              </p>
+            )}
+
+            <VerdictLegend />
+
+            {error !== null && (
+              <div className="match-state match-state--error" role="alert">
+                <p className="mono-label match-state__kicker">Match failed</p>
+                <p className="match-state__title">{error}</p>
+                <p className="hint">
+                  The profile stays in memory only. Adjust it and try again.
+                </p>
+              </div>
+            )}
+
+            {!response && !loading && error === null && (
+              <div className="match-state match-state--empty">
+                <p className="mono-label match-state__kicker">
+                  Awaiting profile
+                </p>
+                <p className="match-state__title">No results yet.</p>
+                <p className="hint">
+                  Enter at least one detail on the left and run the match.
+                  Every field is optional; unknowns stay visible instead of
+                  excluding a trial.
+                </p>
+              </div>
+            )}
+
+            {loading && response === null && (
+              <div className="match-state match-state--loading">
+                <p className="mono-label match-state__kicker" role="status">
+                  Matching the profile against the rule set…
+                </p>
+                <MatchSkeleton />
+              </div>
+            )}
+
+            {response && (
+              <>
+                {total === 0 && !loading && (
+                  <div className="results-empty">
+                    <p className="mono-label results-empty__label">No matches</p>
+                    <p className="results-empty__title">
+                      No trials matched this profile.
+                    </p>
+                    <p className="hint">
+                      Add a condition, a medication or a lab value, or treat the
+                      empty groups as a signal to check the notes.
+                    </p>
+                  </div>
+                )}
+
+                <div className="verdict-panels">
+                  <MatchGroup
+                    title="Likely eligible"
+                    tone="positive"
+                    kicker="Verdict 01 / few unknowns"
+                    flag="No criterion counts against this group"
+                    glyph="✓"
+                    entries={response.likely_eligible}
+                    wording={response.wording}
+                    safety={response.safety}
+                  />
+                  <MatchGroup
+                    title="Possibly eligible"
+                    tone="caution"
+                    kicker="Verdict 02 / unknowns remain"
+                    flag="No criterion counts against this group"
+                    glyph="?"
+                    entries={response.possibly_eligible}
+                    wording={response.wording}
+                    safety={response.safety}
+                  />
+                  <MatchGroup
+                    title="Likely ineligible"
+                    tone="negative"
+                    kicker="Verdict 03 / criteria count against"
+                    flag="At least one criterion counts against this group"
+                    glyph="×"
+                    entries={response.likely_ineligible}
+                    wording={response.wording}
+                    safety={response.safety}
                   />
                 </div>
-                <button
-                  type="button"
-                  className="lab-remove"
-                  aria-label={`Remove lab row ${index + 1}`}
-                  onClick={() => removeLab(row.key)}
-                >
-                  Remove
-                </button>
-              </li>
-            ))}
-          </ul>
-
-          <button type="button" className="secondary-button" onClick={addLab}>
-            Add lab value
-          </button>
-        </fieldset>
-
-        <fieldset className="match-fieldset">
-          <legend>Notes</legend>
-          <div className="field">
-            <label htmlFor={`${formId}-notes`}>Free-text notes</label>
-            <textarea
-              id={`${formId}-notes`}
-              rows={4}
-              maxLength={2000}
-              placeholder="Anything else that may matter. Do not include names or identifying information."
-              value={form.notes}
-              onChange={(event) => updateNotes(event.target.value)}
-              onBlur={() => void runExtraction(form.notes)}
-            />
-            <p className="hint">
-              Notes help find candidate trials and are scanned for the fields
-              below when you leave the box; they are not stored.
-            </p>
-          </div>
-        </fieldset>
-
-        {(extracted.length > 0 || extracting || extractError !== null) && (
-          <fieldset className="match-fieldset extracted-panel">
-            <legend>Extracted from your notes</legend>
-            <p className="hint">
-              Check what was understood. Edit or remove anything that is wrong;
-              values you typed in the form above take precedence.
-            </p>
-
-            {extracting && <p className="hint">Reading the notes…</p>}
-            {extractError !== null && <p className="hint">{extractError}</p>}
-
-            {extracted.length > 0 && (
-              <table className="extracted-table">
-                <caption className="hint">
-                  Fields recognised in the notes, with their source text and
-                  confidence.
-                </caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Field</th>
-                    <th scope="col">Value (editable)</th>
-                    <th scope="col">Source</th>
-                    <th scope="col">Confidence</th>
-                    <th scope="col">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {extracted.map((row) => (
-                    <tr key={row.key}>
-                      <th scope="row">{FIELD_LABELS[row.field]}</th>
-                      <td>
-                        <ExtractedEditor row={row} onChange={updateExtracted} />
-                      </td>
-                      <td>
-                        <code>{sliceByteSpan(form.notes, row.span) || '—'}</code>
-                      </td>
-                      <td>{row.confidence.toFixed(2)}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="secondary-button"
-                          aria-label={`Remove extracted ${FIELD_LABELS[row.field]}`}
-                          onClick={() => removeExtracted(row.key)}
-                        >
-                          Remove
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              </>
             )}
-          </fieldset>
-        )}
-
-        {errors.length > 0 && (
-          <div className="error" role="alert">
-            <p>The profile could not be submitted:</p>
-            <ul>
-              {errors.map((message) => (
-                <li key={message}>{message}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        {error && (
-          <p className="error" role="alert">
-            {error}
-          </p>
-        )}
-
-        <button type="submit" className="match-submit" disabled={loading}>
-          {loading ? 'Matching…' : 'Match trials'}
-        </button>
-      </form>
-
-      <section className="share-profile" aria-labelledby={`${formId}-share`}>
-        <h2 id={`${formId}-share`}>Share this profile</h2>
-        <label className="checkbox">
-          <input
-            type="checkbox"
-            checked={includeNotes}
-            onChange={(event) => setIncludeNotes(event.target.checked)}
-          />
-          Include notes in link
-        </label>
-        <CopyLinkButton
-          getLink={copyLink}
-          warning="The link contains the profile you entered - share it only if that is okay."
-        />
-      </section>
-
-      {response && (
-        <div className="match-results">
-          <p className="result-count" role="status" aria-live="polite">
-            {loading
-              ? 'Matching…'
-              : `Showing ${total} matched trial${total === 1 ? '' : 's'} in ${response.took_ms} ms, at most ${MATCH_K} per group: ${response.likely_eligible.length} likely eligible, ${response.possibly_eligible.length} possibly eligible, ${response.likely_ineligible.length} likely ineligible.`}
-          </p>
-
-          <MatchGroup
-            title="Likely eligible"
-            tone="positive"
-            entries={response.likely_eligible}
-            wording={response.wording}
-            safety={response.safety}
-          />
-          <MatchGroup
-            title="Possibly eligible"
-            tone="caution"
-            entries={response.possibly_eligible}
-            wording={response.wording}
-            safety={response.safety}
-          />
-          <MatchGroup
-            title="Likely ineligible"
-            tone="negative"
-            entries={response.likely_ineligible}
-            wording={response.wording}
-            safety={response.safety}
-          />
+          </section>
         </div>
-      )}
+      </div>
     </section>
   )
 }

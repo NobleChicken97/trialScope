@@ -386,3 +386,150 @@ Mobile-first, reusing the T2/T3 breakpoints:
 - `npm test` -> 27 files, 193 tests passed (was 176; +17: 11 detail-sheet
   tests, 6 stylesheet contracts).
 - `npm run build` -> green (`tsc -b` + Vite).
+
+# Design track T5: match page - profile spec sheet, extracted fields and grouped verdicts
+
+- Date: 2026-12-09
+- Repo: /root/projects/trialscope (WSL2 Ubuntu)
+- Scope: `web/src/components/MatchPage.tsx`,
+  `web/src/components/MatchResultCard.tsx`, `web/src/App.css` and two new test
+  files (`components/MatchPageRedesign.test.tsx`,
+  `styles/matchLayout.test.ts`). `SuggestInput.tsx` is unchanged. No server,
+  Python or Rust changes.
+- Depends on T1 (tokens, base layer, fonts), T2 (display/mono pairing), T3
+  (ruled entries, states) and T4 (specification sheet, criterion chips).
+
+## What changed
+
+- Layout: one ruled sheet split into a profile column and a results column at
+  1024px (`minmax(0, 27rem) minmax(0, 1fr)`); below that the columns stack in
+  reading order, form first. The page header is a mono `Match` kicker, a
+  display h1 and one lede that repeats the allowed uncertainty wording.
+- Profile form as a spec sheet: four numbered fieldsets (`01 About the
+  profile`, `02 Conditions and medications`, `03 Laboratory values`,
+  `04 Notes`) with mono uppercase legends, a hairline under every row and
+  4px controls. Age, sex, ECOG and pregnancy are single-line rows (mono label
+  left, control right). Conditions and medications keep the existing
+  `SuggestInput` autocomplete and gain a chip strip that mirrors the
+  comma-separated value; each chip removes its entry on click. Labs are ruled
+  add/remove rows with the same labels and behaviour. Notes keep the on-blur
+  extraction and gain a `Never stored` privacy line.
+- Extracted-fields editor: a ruled table with Field, Value, Confidence and
+  Actions. Each field cell carries the source text as a mono `code` line, the
+  value keeps its typed editor (`ExtractedEditor`), the confidence is a 999px
+  chip and Remove drops the row. Extraction still runs on notes blur and
+  explicit form values still win on submit.
+- Verdict panels: three stacked `section`s, one per group. Each has a mono
+  kicker (`Verdict 01 / few unknowns`), a display-type count (`01`, `02`, ...)
+  and a display h2 whose accessible name keeps the old `Likely eligible (1)`
+  form through a visually hidden suffix. A status flag pairs a glyph with
+  words (`✓ No criterion counts against this group`, `?` for unknowns, `×` for
+  violated criteria), so the group status is unambiguous without colour. The
+  server wording appears once per panel. Results are hairline rows, not cards:
+  registry id, violated and unknown as mono figures, display title, and the
+  existing Show/Hide criteria disclosure. Expanded criteria show id, kind,
+  result glyph and word, `confidence 0.90`, the profile field, the criterion
+  text and the reason. Unknown criteria remain in their own named region.
+- Legend: a visible `How to read this` block explains Satisfied, Violated and
+  Unknown, then the false-exclusion bias: an unknown criterion never excludes a
+  trial, and a trial with unknowns is shown in possibly eligible instead of
+  being hidden on missing information.
+- States: empty before submit (`No results yet.`), a three-panel loading
+  skeleton with a `role="status"` line, the no-results block plus the three
+  empty groups, and the API error block in the results column. Client-side
+  validation errors stay in the form beside the submit button.
+- Safety: the content warning is visible before the first profile field and
+  now reads as a danger-ruled notice built from theme tokens. The page never
+  says "you are eligible"; the only affirmative sentence is the server's
+  `may be eligible based on the information provided`, repeated verbatim in
+  every panel, and every panel carries the server safety statement. The
+  profile is described as processed in memory and never stored.
+
+## Data contract decision: polarity
+
+The brief asks each criterion to show polarity, but `POST /api/v1/match` sends
+`explanation: [{line, text, kind}]` only: the server does not put the rule's
+inclusion/exclusion polarity on the wire. The page therefore does not invent
+it. It shows the fields the response does carry (kind, result, confidence,
+profile field, criterion text, reason). Polarity is shown where the API
+actually provides it: the trial detail sheet from `GET /api/v1/trial/{nct_id}`
+(T4) renders `eligible_criteria[].polarity`. Adding polarity to match would
+need a server DTO change in `crates/server/src/matching.rs`, outside this
+track and outside web/**.
+
+## Tokens used
+
+Colour roles only: `--color-bg`, `--color-surface`, `--color-surface-2`,
+`--color-text`, `--color-text-muted`, `--color-text-subtle`,
+`--color-border`, `--color-border-strong`, `--color-accent`,
+`--color-accent-text`, `--color-accent-soft`, `--color-danger`, and the
+success/warn/danger surface and border triples (glyph and chip tints only).
+Type and layout: `--font-display`, `--font-mono`, `--font-features-mono`,
+`--text-display-3/4`, `--text-heading`, `--text-small`,
+`--text-mono-label`, `--leading-display/heading/body/mono`,
+`--tracking-display/heading/label`, `--weight-regular/medium/semibold/bold`,
+the `--space-*` scale, `--radius-card` (0), `--radius-control` (4px),
+`--radius-pill` (999px), `--border-hairline`, `--border-hairline-strong`,
+`--layout-max`, `--measure`. No new tokens were added.
+
+## Behaviour adjustments
+
+1. The API error moved from the form into the results column, where the other
+   result states live. There is still a single `role="alert"`; client
+   validation errors remain in the form, so `findByRole('alert')` stays
+   unambiguous.
+2. The per-entry safety line was removed from the expanded criteria panel: the
+   same statement is already shown once at the bottom of every verdict panel,
+   and repeating it inside each row only added noise.
+3. The verdict panel count is a decorative display figure (`aria-hidden`); the
+   accessible name of the heading still carries `(n)`, which keeps the existing
+   heading queries and screen-reader count intact.
+
+## Responsive rules
+
+Mobile-first:
+- 360/base: one column, spec rows stack (`match-row` single column), lab rows
+  use two columns with the name full width, chips wrap, legend rows stack,
+  panel count drops to display-4.
+- 768: legend becomes a two-column definition list (mono term column,
+  explanation column).
+- 1024: two-column sheet with the 27rem profile column; the results column
+  takes the rest.
+- 560 and below: the extracted table scrolls horizontally rather than
+  overflowing the page.
+
+## Accessibility
+
+- axe: zero violations in dark and light with the profile sheet, legend and an
+  expanded verdict row (`MatchPageRedesign.test.tsx`), plus the existing
+  initial-form, error, empty-results and extracted-panel axe tests.
+- Landmarks/headings: one h1, verdict panels as h2, result titles as h3 and
+  criteria sub-headings as h4. Form groups are fieldsets with legends; the
+  visible legend index is aria-hidden and followed by a space so the group
+  name reads naturally.
+- Result count is a polite live `role="status"`; the loading line is also a
+  status. Both loading and empty states are text, not colour.
+- Verdict status is text plus glyph; the glyph is aria-hidden and the words
+  carry the meaning. The criterion result badge keeps its word and adds an
+  aria-hidden glyph. Confidence is text in a chip, never colour alone.
+- Chips are buttons with per-entry names (`Remove condition breast cancer`);
+  the input keeps its own label and value.
+- The extracted table keeps a visually hidden caption and column headers; the
+  source is a `code` line inside the field cell.
+
+## Manual browser check
+
+Checked the built app at 1526x646 in dark and light and at 390x844 (mobile)
+against a throwaway Windows stub on port 8090 (port 8080 was already occupied
+by another process): two-column geometry at 1526 (432px profile / 592px
+results), single column at 390, chips and their remove controls, the extracted
+table with confidence chips after a notes blur, the legend, the three panel
+counts/flags, a criterion expansion and the unknown sub-group. The stub and
+the browser tab were closed afterwards.
+
+## Verification
+
+- `npm run lint` -> clean.
+- `npm test` -> 29 files, 207 tests passed (was 193; +14: 9 match-page
+  redesign tests, 5 stylesheet contracts).
+- `npm run build` -> green (`tsc -b` + Vite).
