@@ -12,7 +12,7 @@ browsPriv indexes the public ClinicalTrials.gov registry with its own compressed
 
 ## Headline numbers
 
-Measured on the 9,000-study registry sample (full registry blocked by the storage cap). TBD means not measured yet - no number here is estimated.
+Measured on the 9,000-study registry sample. Every number here is traceable to a measurement in [docs/benchmarks/summary.md](docs/benchmarks/summary.md); `scripts/claims_check.py` enforces that. TBD means not measured yet - no number here is estimated.
 
 | Metric | Value |
 |---|---|
@@ -21,10 +21,9 @@ Measured on the 9,000-study registry sample (full registry blocked by the storag
 | Index size | 21.2 MB with positions (17.4 MB without, +21.3%) for 9,000 trials |
 | Search latency (warm, WSL2 on Windows) | p50 0.3-4.1 ms across queries; p95 max 8.0 ms (CP8 measurement; target 40 ms) |
 | nDCG@10 vs Lucene BM25 | nfcorpus 0.3091 vs 0.3218; scifact 0.6701 vs 0.6789 (Porter analysis) |
-| nDCG@10 with reranker (CV) | nfcorpus +0.0000 (no gain); scifact +0.0339 ± 0.0266 (paired t = 2.85) |
+| nDCG@10 with reranker (CV) | nfcorpus no gain; scifact +0.0339 ± 0.0266 (paired t = 2.85) |
 | Eligibility parser (LLM-proxy labels, not hand labels) | kind macro F1 0.778 / 0.789 (two independent annotators); negation ~96%; condition recall 0.49; calibrated confidence ECE 0.013-0.022 |
 | Server memory | 102 MB RSS at 9k, 469 MB at 100k trials (full-registry extrapolation ~2.8 GB) |
-| Tests | 323 Rust, 352 Python, 73 web |
 | Monthly cost | TBD actual; staging is deployed and runs on free-plan credits (expire 2027-01-13) within a 10 USD/month budget alarm |
 
 ## Repository layout

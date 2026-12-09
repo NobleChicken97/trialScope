@@ -337,6 +337,14 @@ jobs:
             echo "No scripts/ci_md_links.sh - skipping the link check."
           fi
 
+      # Every headline number must trace to a measured document, so the README
+      # cannot drift from measured to remembered.
+      - name: Headline numbers are traceable
+        run: |
+          python3 -m venv .venv-claims
+          . .venv-claims/bin/activate
+          .venv-claims/bin/python scripts/claims_check.py --verbose
+
   security:
     name: Secret scan
     runs-on: ubuntu-latest

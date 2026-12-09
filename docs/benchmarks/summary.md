@@ -1,0 +1,71 @@
+# Measured numbers (authoritative summary)
+
+Every headline number the README quotes appears here with its source. When a
+measurement is redone, update this file and the README together; the
+`scripts/claims_check.py` check fails if the README quotes a number that appears
+in no document under `docs/logs/` or `docs/benchmarks/`.
+
+All measurements on the development machine: WSL2 Ubuntu on Windows, Intel
+i5-10300H (4C/8T), 16GB host RAM, unless stated otherwise.
+
+## Retrieval quality
+
+| Metric | Value | Source |
+|---|---|---|
+| nDCG@10, nfcorpus, ours (BM25F, Porter) | 0.3091 | docs/benchmarks/ours-vs-lucene.md |
+| nDCG@10, nfcorpus, Lucene BM25 | 0.3218 | docs/benchmarks/lucene-baseline.md |
+| nDCG@10, scifact, ours (BM25F, Porter) | 0.6701 | docs/benchmarks/ours-vs-lucene.md |
+| nDCG@10, scifact, Lucene BM25 | 0.6789 | docs/benchmarks/lucene-baseline.md |
+| Reranker CV, scifact | +0.0339 ± 0.0266 (t = 2.85) | docs/logs/CP19-v2.md |
+| Reranker CV, nfcorpus | no gain | docs/logs/CP19-v2.md |
+| Reranker transfer, nfcorpus to scifact | -0.0979 (negative) | docs/logs/CP19-v2.md |
+
+## Index and corpus
+
+| Metric | Value | Source |
+|---|---|---|
+| Trials in the working index | 9,000 (API sample, snapshot 2026-12-06) | docs/logs/CP3.md |
+| Index size with positions | 21.2 MB | docs/logs/CP7.md |
+| Index size without positions | 17.4 MB | docs/logs/CP7.md |
+| Positions cost | +21.3% | docs/logs/CP7.md |
+| Posting compression, VByte | 2.218 bytes/posting | docs/logs/CP6-compression.md |
+| Posting compression, BitPacked | 1.731 bytes/posting | docs/logs/CP6-compression.md |
+
+## Latency
+
+| Metric | Value | Source |
+|---|---|---|
+| Single query p50 across queries | 0.3-4.1 ms | docs/logs/CP8.md |
+| Single query p95, worst query | 8.0 ms (measured 7.98) | docs/logs/CP8.md |
+| Open-loop cached p95 at 100 rps | 0.58 ms | docs/benchmarks/loadtest.md |
+| Cache-cold p95 at 10 rps, after optimisation | 25.50 ms (was 118.75) | docs/benchmarks/loadtest.md |
+
+## Memory
+
+| Metric | Value | Source |
+|---|---|---|
+| Server RSS at 9,000 trials | 102 MB | docs/logs/CP23-registry-scale.md |
+| Server RSS at 100,000 trials | 469 MB (was 1,381) | docs/logs/CP23-registry-scale.md |
+| Full-registry extrapolation | ~2.8 GB linear, ~1.45 GB power fit | docs/logs/CP23-registry-scale.md |
+
+## Eligibility parser (LLM-proxy labels unless stated)
+
+| Metric | Value | Source |
+|---|---|---|
+| Criterion-type macro F1, annotator A | 0.778 | docs/logs/CP14-16-parser-v2.md |
+| Criterion-type macro F1, annotator B | 0.789 | docs/logs/CP14-16-parser-v2.md |
+| Negation accuracy | 96.0-96.4% | docs/logs/CP14-16-parser-v2.md |
+| Condition slot recall | 0.49 | docs/logs/CP14-16-parser-v2.md |
+| Calibration ECE | 0.013-0.022 | docs/logs/CP14-16-parser-v2.md |
+
+## Test suites (snapshot; these change every commit)
+
+Use `cargo test --workspace`, `pytest python/tests` and `npm test` for the
+current counts. They are deliberately not in the README headline table because
+they move too often to be a claims-checked number.
+
+| Suite | Count at v1.1 | Source |
+|---|---|---|
+| Rust | 323 (plus the ignored 100k differential) | docs/logs/CP-TEST.md |
+| Python | 352 | docs/logs/CP-TEST-PY-WEB.md |
+| Web | 139 | docs/logs/CP18.md |
