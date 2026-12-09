@@ -31,7 +31,7 @@ Wants=network-online.target
 
 [Service]
 ExecStartPre=/bin/sh -c 'test -x /srv/browspriv/bin/browspriv-server'
-ExecStart=/srv/browspriv/bin/browspriv-server --index /srv/browspriv/data/indexes/v2 --store /srv/browspriv/data/parsed/v1 --rules /srv/browspriv/data/eligibility/v1 --addr 0.0.0.0:8080
+ExecStart=/srv/browspriv/bin/browspriv-server --index /srv/browspriv/data/indexes/v2 --store /srv/browspriv/data/parsed/v1 --rules /srv/browspriv/data/eligibility/v2 --addr 0.0.0.0:8080
 Restart=always
 RestartSec=10
 

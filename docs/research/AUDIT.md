@@ -1,6 +1,6 @@
 # browsPriv — independent evidence audit
 
-- Audit date: **2026-12-09** (final snapshot 10:12 UTC; the repo was being edited concurrently — see "Snapshot" below).
+- Audit date: **2026-12-09** (review window 10:05–10:22 UTC; the repo was being edited concurrently — see "Snapshot" below).
 - Auditor: independent read-only review commissioned to ground an expansion plan.
 - Scope: every component in the repo — `crates/` (engine, indexer, server, eligibility, tools), `python/`, `web/`, `infra/`, `docker/`, `scripts/`, `.github/workflows/`, `docs/`.
 - Method: read the PRD, plan, checkpoints, ADRs, benchmark pages and checkpoint logs; then spot-check the claims against the code, the committed artifacts and live processes. Where possible, numbers were reproduced independently (see Appendix A). No file was modified except this one; no AWS call, no `git` command and no network request was made.
@@ -8,13 +8,13 @@
 
 ## Snapshot
 
-The repository was being actively edited while this audit ran (`README.md` 09:53 → 10:08 UTC, `docs/limitations.md` 10:05, `docs/about.md` 10:09, `docs/ROADMAP.md` 10:06, `scripts/claims_check.py` and `docs/benchmarks/summary.md` 10:07, `docs/research/EXPANSION-CATALOG.md` 10:03). **Two README findings were fixed mid-audit**: the never-measured test-count row was removed, and the headline section now points at a claims table (`docs/benchmarks/summary.md`) with a `scripts/claims_check.py` check (wired into CI at `ci.yml:346`). Those changes are credit to the author; the table below reflects the 10:08+ state and notes the earlier state where it matters. Line numbers are valid for the file hashes below; a later edit can shift them.
+The repository was being actively edited while this audit ran (`README.md` 09:53 → 10:08 UTC, `docs/limitations.md` 10:05 → 10:17, `docs/about.md` 10:09 → 10:17, `docs/ROADMAP.md` 10:06, `scripts/claims_check.py` and `docs/benchmarks/summary.md` 10:07, `docs/research/EXPANSION-CATALOG.md` 10:03). **Two README findings were fixed mid-audit**: the test-count row (which matched no recorded run) was removed, and the headline section now points at a claims table (`docs/benchmarks/summary.md`) with a `scripts/claims_check.py` check (wired into CI at `ci.yml:346`). Those changes are credit to the author; the table below reflects the 10:08+ state and notes the earlier state where it matters. The tree kept moving during the audit; the hashes below are the versions this report cites, re-read at 10:22.
 
 | File | SHA-256 (prefix) |
 |---|---|
 | `README.md` (revised 10:08) | `5a8ddfb3042ef809…` |
 | `Cargo.toml` | `26410051fe258b35…` |
-| `.github/workflows/ci.yml` | `33bc1c6ca421bda3…` |
+| `.github/workflows/ci.yml` | `8c65c9058df518e1…` |
 | `crates/server/src/search.rs` | `58550d5c9a1a2b5e…` |
 | `crates/server/src/routes.rs` | `246400b1d3f8c648…` |
 | `crates/server/src/matching.rs` | `a4e37e6c8c1d1b52…` |
@@ -26,8 +26,8 @@ The repository was being actively edited while this audit ran (`README.md` 09:53
 | `infra/envs/staging/main.tf` | `37240cf56ed896eb…` |
 | `infra/modules/storage/main.tf` | `81771932d6e4da73…` |
 | `docker/prometheus.yml` | `98c87f0f01093574…` |
-| `docs/limitations.md` (revised 10:05) | `ee23280480ccc8a9…` |
-| `docs/about.md` (revised 10:09) | `8653572b098e92b7…` |
+| `docs/limitations.md` (revised 10:17) | `a1edf46f6f6ed3bf…` |
+| `docs/about.md` (revised 10:17) | `8989f031bcb12fc3…` |
 | `docs/benchmarks/summary.md` | `7e75538d6fc4031d…` |
 | `scripts/claims_check.py` | `de0e1dc0503f61ed…` |
 | `docs/checkpoints.md` | `2107c61399ed5da1…` |
@@ -47,7 +47,7 @@ The brief asked for VERIFIED / UNVERIFIED / OVERSTATED. Three buckets are not en
 
 ## Bottom line
 
-This is a **credible, unusually honest engineering prototype**, not a production product. The storage engine and the measurement culture are genuinely strong: a from-scratch mmap'd segment format with CRC and version gating, a 4-way exactness differential over 100,000 queries, deterministic byte-identical builds, a privacy design that is actually tested, and benchmark write-ups that publish where the system loses. The weakest points are also clear: **the eligibility half of the product is neither measured on human labels nor deployed in its improved form**; the **serving path is a second, less sophisticated implementation of the ranking the project evaluates**; the **"release gates" mostly skip in CI**; and the **deployed topology is demo-grade** (plaintext HTTP API open to the world, unauthenticated metrics, no log shipping, no alarms, no backups). The documentation is rich but has drifted enough that several headline statements are now wrong or misleading — the storage-cap blocker, the limitations page, and the observability story. The author is actively fixing this: the README was revised during the audit, the never-measured test-count row was removed, and a claims table plus `scripts/claims_check.py` were added. That is the right direction; the audit records where the tree still falls short of it.
+This is a **credible, unusually honest engineering prototype**, not a production product. The storage engine and the measurement culture are genuinely strong: a from-scratch mmap'd segment format with CRC and version gating, a 4-way exactness differential over 100,000 queries, deterministic byte-identical builds, a privacy design that is actually tested, and benchmark write-ups that publish where the system loses. The weakest points are also clear: **the eligibility half of the product is neither measured on human labels nor deployed in its improved form**; the **serving path is a second, less sophisticated implementation of the ranking the project evaluates**; the **"release gates" mostly skip in CI**; and the **deployed topology is demo-grade** (plaintext HTTP API open to the world, unauthenticated metrics, no log shipping, no alarms, no backups). The documentation is rich but has drifted enough that several headline statements are now wrong or misleading — the storage-cap blocker, the limitations page, and the observability story. The author is actively fixing this: the README was revised during the audit, the test-count row that matched no recorded run was removed, and a claims table plus `scripts/claims_check.py` were added. That is the right direction; the audit records where the tree still falls short of it.
 
 Maturity by area (A = production-grade, F = demo):
 
@@ -125,7 +125,7 @@ The **measurement claims are mostly real** and often reproducible — that is th
 2. **Two BM25 implementations** (`bm25.rs`, `bm25f.rs`) duplicate IDF/length-normalization logic. Both are tested, but a change to one can silently diverge from the other. *Risk: low-medium.*
 3. **Block-Max WAND's value is not demonstrated over plain WAND.** `CP8b.md:139-157`: BMW scores 3,494 docs vs WAND 4,201 over four trial queries (17% fewer) but wall time is "roughly level with WAND"; on random corpora BMW scores only 3.2% fewer than WAND. Versus exhaustive it is ~1.8–1.9× faster. PRD F11 asked for a speedup over both; half is shown. *Risk: low (honest log), but the README headline implies more.*
 4. **Hand-rolled Porter stemmer** (`analysis.rs:139-398`) with paper examples as tests. It is empirically validated by the nDCG ablation (Porter closes 57%/76% of the Lucene gap), which is the right way to validate it. *Risk: low.*
-5. **`Bm25f` is only used by offline evaluation** (`beir_eval --bm25f`), and the CP8 tuning found the BEIR gain is within noise; the server's 8-field weights are hand-set, not derived from that CV (`CP8.md:108-112` explicitly says the trial weights "need tuning on trial judgments, not transfer from BEIR"). *Risk: medium for product quality; the claim "tuned by CV" applies to a 2-field BEIR experiment, not the served config.*
+5. **`Bm25f` is used only offline and as a test reference** (`beir_eval --bm25f`, and the equality test at `search.rs:2500`); the BEIR gain is within noise; the server's 8-field weights are hand-set, not derived from that CV (`CP8.md:108-112` explicitly says the trial weights "need tuning on trial judgments, not transfer from BEIR"). *Risk: medium for product quality; the claim "tuned by CV" applies to a 2-field BEIR experiment, not the served config.*
 
 ### 2.2 `crates/indexer` — segment format and builder (~5,500 lines)
 
@@ -265,16 +265,16 @@ The **measurement claims are mostly real** and often reproducible — that is th
 **Strengths.** 18 ADRs, a PRD with acceptance criteria, per-checkpoint logs with commands and raw output, benchmark pages with methodology and artifacts, runbooks, an OpenAPI spec checked against the router, and a safety/privacy policy that maps to tests. The *logs* are unusually candid ("where the reranker loses", "the labels are LLM", "the workflow has not run on GitHub").
 
 **Findings.**
- 1. **HIGH — `docs/limitations.md` is materially stale and contradicts the README.** It says reranker scifact +0.0166 and "cross-collection transfer is not measured" (lines 39-42) — both superseded by CP19-v2 (+0.0339, transfer measured negative). It says memory is "~122-188 MB at 9k" and full-registry behaviour "TBD" (lines 64-65) — CP23 measured 102 MB and 469 MB. It says p50/p95 under load are TBD (line 63) — `loadtest.md` has full tables. It says the accessibility audit is TBD (line 79) — CP25 exists. It also still says the full registry is blocked by the storage ledger (lines 9-12) when the ledger passes and CP23 says memory is the blocker. One item was corrected during the audit: TREC Clinical Trials is now correctly described as obtainable via ir_datasets (lines 22-31).
- 2. **MEDIUM — ADR 015 contradicts itself.** The Decision says the pointer is a symlink and the swap is "repoint, restart" (lines 19-24); the Consequences say the swap is hot via `POST /admin/reload` and `RwLock<Arc<AppState>>` (lines 41-44). The hot swap is what the code does; the decision section was not updated.
- 3. **MEDIUM — ADR 017 is stale about CI.** It says the workflow has never run on GitHub (line 72), while the README links a run. One of them is wrong; the ADR predates the remote.
- 4. **MEDIUM — `Cargo.toml:23` claims the engine keeps SIMD "behind a small isolated module with SAFETY comments".** There is no SIMD module and no `std::arch` anywhere. The only `unsafe` is the indexer's mmap/madvise and a test-only allocator. The comment is simply false.
- 5. **MEDIUM — `docs/about.md` is partly stale.** It was updated during the audit to the v2 reranker numbers, but its "What I would do next" still says "unblock the full-registry snapshot (compact the virtual disks)" (wrong blocker), "measure cross-collection transfer" (done, negative) and "publish the accessibility audit" (done). It is linked from the README as the project summary.
- 6. **MEDIUM — the new `docs/benchmarks/summary.md` mislabels the headline retrieval run.** It says "nDCG@10, nfcorpus, ours (BM25F, Porter) | 0.3091"; the run is plain BM25 over `title + text` (`beir_eval` without `--bm25f`). The number is right, the label is not, and this file is now the claimed source of truth.
- 7. **MEDIUM — `docs/checkpoints.md` says the full registry is blocked by the storage cap** and records a 14.48 GB ledger exception; the current ledger is 14.16 GB and CP23 says memory is the blocker. The checkpoint map's "decisions log" is out of date.
- 8. **LOW — `docs/PLAN.md` checkboxes are all unticked**, although most items are done. Progress tracking lives in the logs and checkpoints instead, so the plan reads as unstarted.
- 9. **LOW — `docker/compose.yaml` and `docker/server.Dockerfile` default to `data/indexes/v1`**, while the current index is v2. A fresh `docker compose up` mounts a directory that may not exist.
- 10. **LOW — the new claims check is circular by construction.** `scripts/claims_check.py` accepts a number if it appears anywhere under `docs/logs/` or `docs/benchmarks/`, and the new `docs/benchmarks/summary.md` lives under the latter. README and summary agreement passes without touching a measurement. It is a useful anti-amnesia device; it is not a verification.
+1. **HIGH — `docs/limitations.md` is materially stale and contradicts the README.** It says reranker scifact +0.0166 and "cross-collection transfer is not measured" (lines 39-42) — both superseded by CP19-v2 (+0.0339, transfer measured negative). It says memory is "~122-188 MB at 9k" and full-registry behaviour "TBD" (lines 64-65) — CP23 measured 102 MB and 469 MB. It says p50/p95 under load are TBD (line 63) — `loadtest.md` has full tables. It says the accessibility audit is TBD (line 79) — CP25 exists. It also still says the full registry is blocked by the storage ledger (lines 9-12) when the ledger passes and CP23 says memory is the blocker. One item was corrected during the audit: TREC Clinical Trials is now correctly described as obtainable via ir_datasets (lines 22-31).
+2. **MEDIUM — ADR 015 contradicts itself.** The Decision says the pointer is a symlink and the swap is "repoint, restart" (lines 19-24); the Consequences say the swap is hot via `POST /admin/reload` and `RwLock<Arc<AppState>>` (lines 41-44). The hot swap is what the code does; the decision section was not updated.
+3. **MEDIUM — ADR 017 is stale about CI.** It says the workflow has never run on GitHub (line 72), while the README links a run. One of them is wrong; the ADR predates the remote.
+4. **MEDIUM — `Cargo.toml:23` claims the engine keeps SIMD "behind a small isolated module with SAFETY comments".** There is no SIMD module and no `std::arch` anywhere. The only `unsafe` is the indexer's mmap/madvise and a test-only allocator. The comment is simply false.
+5. **MEDIUM — `docs/about.md` is partly stale.** It was updated during the audit to the v2 reranker numbers, but its "What I would do next" still says "unblock the full-registry snapshot (compact the virtual disks)" (wrong blocker), "measure cross-collection transfer" (done, negative) and "publish the accessibility audit" (done). It is linked from the README as the project summary.
+6. **MEDIUM — the new `docs/benchmarks/summary.md` mislabels the headline retrieval run.** It says "nDCG@10, nfcorpus, ours (BM25F, Porter) | 0.3091"; the run is plain BM25 over `title + text` (`beir_eval` without `--bm25f`). The number is right, the label is not, and this file is now the claimed source of truth.
+7. **MEDIUM — `docs/checkpoints.md` says the full registry is blocked by the storage cap** and records a 14.48 GB ledger exception; the current ledger is 14.16 GB and CP23 says memory is the blocker. The checkpoint map's "decisions log" is out of date.
+8. **LOW — `docs/PLAN.md` checkboxes are all unticked**, although most items are done. Progress tracking lives in the logs and checkpoints instead, so the plan reads as unstarted.
+9. **LOW — `docker/compose.yaml` and `docker/server.Dockerfile` default to `data/indexes/v1`**, while the current index is v2. A fresh `docker compose up` mounts a directory that may not exist.
+10. **LOW — the new claims check is circular by construction.** `scripts/claims_check.py` accepts a number if it appears anywhere under `docs/logs/` or `docs/benchmarks/`, and the new `docs/benchmarks/summary.md` lives under the latter. README and summary agreement passes without touching a measurement. It is a useful anti-amnesia device; it is not a verification.
 
 ---
 
@@ -298,7 +298,7 @@ The **measurement claims are mostly real** and often reproducible — that is th
 | **Accessibility** | axe scans, keyboard tests, focus management, colour-independent status, manual contrast check; one real violation found and fixed. | No screen-reader (NVDA/VoiceOver) pass, no browser zoom/reflow test, no automated contrast in a real browser, no reduced-motion audit. | Low-Medium |
 | **Testing / QA** | 383 Rust test fns + 16 doctests, 362 Python tests, 139 web tests; property tests, fuzz loops, corruption tests, OpenAPI contract test, privacy test, 100k differential. | No coverage measurement; no mutation testing; no E2E/browser tests; no served-path relevance test; no load test in CI; fuzz is fixed-seed; no chaos/failure injection on the deployed topology. | Medium |
 | **Deployment** | Terraform modules, staging/prod envs, remote state with locking, runbooks, manual SSM artifact sync, systemd unit. | No CI deploy (by design: "no secrets, no deploy" in `ci.yml`), no OIDC role, no blue/green, no canary, no automated smoke test after deploy, no rollback automation beyond pointer flip, no environment parity test. | Medium-High |
-| **Documentation** | PRD, plan, 18 ADRs, checkpoints, logs, benchmarks, runbooks, OpenAPI, safety/privacy. | Drift (limitations, about, ADR 015/017, Cargo comment, prometheus config, compose paths); test counts not measured; claims not machine-checked. | Medium |
+| **Documentation** | PRD, plan, 18 ADRs, checkpoints, logs, benchmarks, runbooks, OpenAPI, safety/privacy; a new claims table and token-presence check. | Drift (limitations, about, ADR 015/017, Cargo comment, prometheus config, compose paths); the claims check verifies token presence, not measurement; test counts were removed rather than derived. | Medium |
 
 ---
 
@@ -313,7 +313,7 @@ Each item states why it matters, the evidence, a concrete fix, and a rough effor
 **Effort.** 2–4 weeks; (a)+(b) is 2–3 days and changes the credibility of the whole project.
 
 ### 2. The deployment exposes a plaintext API and unauthenticated metrics to the internet
-**Why it matters.** This is the difference between a demo and something safe to link publicly. A single open port undoes the careful privacy work in the app.
+**Why it matters.** This is the difference between a demo and something safe to link publicly. One open port exposes the operational surface (metrics, stats, admin) and makes the deployment's security posture much weaker than the app's design suggests.
 **Evidence.** `infra/envs/staging/main.tf:19` and `infra/modules/compute/variables.tf:30` default `0.0.0.0/0`; `compute/main.tf` ingress 8080; `metrics.rs:20-28` assumes private; CP12 documents the open SG as a tradeoff.
 **Fix.** Restrict 8080 to the CloudFront origin-facing managed prefix list (or put the origin in a private subnet with CloudFront VPC origins / an internal ALB); require TLS at the origin; put `/metrics` behind the admin token or a separate listener; add a CloudFront response-headers policy (CSP, HSTS, `X-Content-Type-Options`, `Referrer-Policy`); read the admin token from SSM; enable MFA on the human CLI user and stop using AdministratorAccess for deploys.
 **Effort.** 2–5 days, mostly Terraform.
@@ -474,7 +474,7 @@ decompressed lines: 8984
 
 ## Appendix B — evidence read
 
-**Docs:** `README.md` (10:08 revision); `docs/ROADMAP.md`; `docs/benchmarks/summary.md`; `scripts/claims_check.py`; `docs/PRD.md` (sections 6–18, 22); `docs/PLAN.md`; `docs/checkpoints.md`; `docs/limitations.md` (10:05 revision); `docs/about.md` (10:09 revision); `docs/safety.md`; `docs/privacy.md`; `docs/budget.md`; `docs/formats.md`; `docs/CI.md`; all 18 ADRs (esp. 003, 007, 008, 012, 013, 015, 016, 017, 018); benchmark pages `ours-vs-lucene.md`, `lucene-baseline.md`, `loadtest.md`, `ci-fixture.md`; OpenAPI `docs/api/openapi.yaml`; runbooks `deploy.md`, `rebuild-index.md`, `rollback.md`, `rotate-secrets.md`, `refresh-snapshot.md`; logs `FINAL-VERIFICATION.md`, `CP-TEST.md`, `CP-TEST-PY-WEB.md`, `CP7.md`, `CP8.md`, `CP8b.md`, `CP12.md`, `CP13.md`, `CP14-16*.md`, `CP17.md`, `CP18.md`, `CP19-v2.md`, `CP20.md`, `CP21.md`, `CP23-registry-scale.md`, `CP25-a11y.md`, `CP3-refresh.md`.
+**Docs:** `README.md` (10:08 revision); `docs/ROADMAP.md`; `docs/benchmarks/summary.md`; `scripts/claims_check.py`; `docs/PRD.md` (sections 6–18, 22); `docs/PLAN.md`; `docs/checkpoints.md`; `docs/limitations.md` (10:17 revision); `docs/about.md` (10:17 revision); `docs/safety.md`; `docs/privacy.md`; `docs/budget.md`; `docs/formats.md`; `docs/CI.md`; all 18 ADRs (esp. 003, 007, 008, 012, 013, 015, 016, 017, 018); benchmark pages `ours-vs-lucene.md`, `lucene-baseline.md`, `loadtest.md`, `ci-fixture.md`; OpenAPI `docs/api/openapi.yaml`; runbooks `deploy.md`, `rebuild-index.md`, `rollback.md`, `rotate-secrets.md`, `refresh-snapshot.md`; logs `FINAL-VERIFICATION.md`, `CP-TEST.md`, `CP-TEST-PY-WEB.md`, `CP7.md`, `CP8.md`, `CP8b.md`, `CP12.md`, `CP13.md`, `CP14-16*.md`, `CP17.md`, `CP18.md`, `CP19-v2.md`, `CP20.md`, `CP21.md`, `CP23-registry-scale.md`, `CP25-a11y.md`, `CP3-refresh.md`.
 
 **Code:** every Rust crate's `lib.rs` and manifests; `engine/{tokenizer,analysis,query,index,bm25,bm25f,pruning,concepts,rerank}.rs`; `indexer/{builder,segment,segment_reader,postings,codec,attributes}.rs`; `server/{routes,search,state,matching,rules,records,swap,rate_limit,metrics,logging,ranking,profile}.rs` and the integration tests; `eligibility/{criterion,matcher,explanation,profile}.rs`; `tools` binaries; `python/{ingest,eligibility_parser,labeling,ranker,eval,nlp}`; `web/src` (API client, router, snippet, tests); `infra/**/*.tf`; `docker/*`; `scripts/*`; `.github/workflows/ci.yml`; `.git/config` (read as a file, no git command).
 
@@ -486,6 +486,6 @@ decompressed lines: 8984
 - **No network.** The GitHub Actions run, the Maven/Anserini download and the live CloudFront URL were not checked.
 - **No full test run.** The audit was read-only; building or running `cargo test` writes to `target/`. Test-count claims are static counts plus the project's own logs (which disagree with each other in timestamp order, as noted).
 - **No rebuild of `beir_eval`.** The "ours" nDCG numbers are corroborated from committed runs/logs, not independently reproduced; the Lucene side *was* reproduced.
-- **Concurrent edits.** Another worker changed the README at 09:53 UTC and added `test_refresh.py`/`EXPANSION-CATALOG.md` during the audit. Hashes pin the reviewed state.
+- **Concurrent edits.** Another worker revised `README.md` (09:53 and 10:08), `docs/limitations.md` (10:05 and 10:17), `docs/about.md` (10:09 and 10:17), added `docs/ROADMAP.md`/`docs/benchmarks/summary.md`/`scripts/claims_check.py` (10:06-10:07) and `docs/research/EXPANSION-CATALOG.md` (10:03) during the audit. Hashes pin the reviewed state; two README findings were fixed mid-audit and the report says so.
 - **Line numbers** refer to the snapshot above and will drift with edits; function names are given where it matters.
 - **External facts** (Node 18 EOL, Anserini version) are general knowledge and labelled where used; no claim in the table depends on them.

@@ -61,7 +61,7 @@ USER browspriv
 # compose or the deployment environment overrides them.
 ENV BROWS_PRIV_INDEX_DIR=/data/indexes/v1 \
     BROWS_PRIV_STORE_DIR=/data/parsed/v1 \
-    BROWS_PRIV_RULES_DIR=/data/eligibility/v1 \
+    BROWS_PRIV_RULES_DIR=/data/eligibility/v2 \
     BROWS_PRIV_ADDR=0.0.0.0:8080
 
 EXPOSE 8080

@@ -35,7 +35,7 @@ from eligibility_parser.segment import Segment, segment
 from eligibility_parser.slots import extract_slots, is_negation_heading
 
 #: Version of this parser; recorded in the CLI manifest.
-PARSER_VERSION = "1.0.0"
+PARSER_VERSION = "2.0.0"
 
 #: Definition of "unstructured" used by the CLI manifest.
 UNSTRUCTURED_DEFINITION = "criterion kind is other and no slots were extracted"

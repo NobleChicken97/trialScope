@@ -6,7 +6,7 @@
 # Prometheus and Grafana. Host ports bind to 127.0.0.1 only. No secrets: Grafana
 # runs with anonymous viewer access and no admin password is configured.
 # Requires the data directories to exist (data/indexes/v1, data/parsed/v1,
-# data/eligibility/v1) and to be readable by container uid 10001.
+# data/eligibility/v2) and to be readable by container uid 10001.
 
 name: browspriv
 
@@ -21,7 +21,7 @@ services:
     environment:
       BROWS_PRIV_INDEX_DIR: /data/indexes/v1
       BROWS_PRIV_STORE_DIR: /data/parsed/v1
-      BROWS_PRIV_RULES_DIR: /data/eligibility/v1
+      BROWS_PRIV_RULES_DIR: /data/eligibility/v2
       BROWS_PRIV_ADDR: 0.0.0.0:8080
     volumes:
       - ../data:/data:ro
