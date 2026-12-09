@@ -25,8 +25,16 @@ const INDEX_MANIFEST_FORMAT: &str = "browspriv-index-manifest";
 const DEFAULT_STORE: &str = "data/parsed/v1";
 /// Default index output directory.
 const DEFAULT_OUT: &str = "data/indexes/v1";
-/// Default posting budget.
-const DEFAULT_MEMORY_POSTINGS: usize = 2_000_000;
+/// Default posting budget per segment.
+///
+/// Raised from 2,000,000 to 8,000,000 after the full-registry measurement
+/// (docs/logs/CP-SCALE.md): with 195M postings the old budget produced 98
+/// segments, and every query opened and scanned all of them. Building at 8M
+/// postings gave 25 segments, which cut cold p50 latency from 746 ms to 139 ms
+/// and shrank the index from 1.5 GiB to 1.15 GiB, because fewer segments means
+/// less duplicated dictionary and block metadata. Build peak RSS stayed well
+/// inside budget (261 MiB at 615k studies).
+const DEFAULT_MEMORY_POSTINGS: usize = 8_000_000;
 
 /// Command-line arguments of `build_index`.
 struct Args {

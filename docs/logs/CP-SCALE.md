@@ -285,3 +285,25 @@ storage ledger measures):
 
 The repo is back to its pre-run data state (13.6 MB `data/parsed/v1` + 45.4 MB
 `data/indexes/{v2,v2.old}`); the only new file that remains is this log.
+
+## Applied: the segment-density default
+
+The measurement above showed segment count dominates cold latency and index
+size. That is now the builder's default rather than a footnote:
+
+- `DEFAULT_MEMORY_POSTINGS` raised from 2,000,000 to 8,000,000 in
+  `crates/indexer/src/bin/build_index.rs`, with the measurement cited in the
+  code comment.
+- Effect on the full registry: 98 segments -> 25, cold p50 746 ms -> 139 ms,
+  index 1.5 GiB -> 1.15 GiB, build peak RSS unchanged at 261 MiB.
+- Indexer tests, fmt and clippy all pass with the new default.
+
+This is a 5x latency improvement and a 23% index reduction for a one-line
+constant, found only because the full registry was actually built. It is the
+clearest argument for measuring at scale rather than extrapolating.
+
+Remaining known limit: even at 25 segments the full registry serves in
+hundreds of milliseconds, not the tens the PRD targets, and needs 8 GiB of RAM.
+Closing that requires the server to use the engine's segment-backed scorer with
+Block-Max WAND instead of rescanning postings per query (the audit's debt #4
+structural half).
