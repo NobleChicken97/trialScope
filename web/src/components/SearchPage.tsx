@@ -16,6 +16,7 @@ import { AdvancedOptions } from './AdvancedOptions'
 import type { AdvancedOptionsValues } from './AdvancedOptions'
 import { CopyLinkButton } from './CopyLinkButton'
 import { Filters } from './Filters'
+import { Hero } from './Hero'
 import { ResultCard } from './ResultCard'
 import { SearchBar } from './SearchBar'
 import { StatsPanel } from './StatsPanel'
@@ -196,86 +197,101 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
     }
   }
 
+  /** Focuses the search field; the hero's primary call to action. */
+  function focusSearchField() {
+    const input = document.getElementById('trial-search')
+    if (!(input instanceof HTMLElement)) return
+    input.focus()
+    // jsdom has no layout, so scrollIntoView is absent there; a browser
+    // centres the field under the sticky header when it is supported.
+    input.scrollIntoView?.({ block: 'center' })
+  }
+
   return (
     <>
-      <section className="search-section" aria-labelledby="search-heading">
-        <h1 id="search-heading">Find a clinical trial</h1>
-        <SearchBar
-          key={restoreKey}
-          initialValue={query}
-          onSearch={(next) => void runSearch(next, filters, options)}
-          busy={loading}
-        />
-        <Filters
-          values={filters}
-          effectiveQuery={effectiveQuery}
-          onChange={(next) => void runSearch(query, next, options)}
-          onClear={() => void runSearch(query, EMPTY_FILTERS, options)}
-        />
-        <AdvancedOptions
-          values={options}
-          onChange={(next) =>
-            void runSearch(query, filters, { ...options, ...next })
-          }
-        />
-        {rerankUnavailable && (
-          <p className="hint rerank-unavailable" role="status">
-            The reranker is not available on this server.
+      <Hero onSearch={focusSearchField} />
+
+      <div className="container page-content">
+        <section className="search-section" aria-labelledby="search-heading">
+          <p className="mono-label search-section__kicker">Search</p>
+          <h2 id="search-heading">Find a clinical trial</h2>
+          <SearchBar
+            key={restoreKey}
+            initialValue={query}
+            onSearch={(next) => void runSearch(next, filters, options)}
+            busy={loading}
+          />
+          <Filters
+            values={filters}
+            effectiveQuery={effectiveQuery}
+            onChange={(next) => void runSearch(query, next, options)}
+            onClear={() => void runSearch(query, EMPTY_FILTERS, options)}
+          />
+          <AdvancedOptions
+            values={options}
+            onChange={(next) =>
+              void runSearch(query, filters, { ...options, ...next })
+            }
+          />
+          {rerankUnavailable && (
+            <p className="hint rerank-unavailable" role="status">
+              The reranker is not available on this server.
+            </p>
+          )}
+          <CopyLinkButton getLink={copyLink} />
+        </section>
+
+        <p className="result-count" role="status" aria-live="polite">
+          {resultCountText}
+        </p>
+
+        <div className="export-actions" role="group" aria-label="Export results">
+          <span className="export-label">Export:</span>
+          {EXPORT_FORMATS.map((format) => (
+            <button
+              key={format}
+              type="button"
+              disabled={effectiveQuery === '' || exporting !== null}
+              onClick={() => void exportResults(format)}
+            >
+              {exporting === format
+                ? `Exporting ${format.toUpperCase()}…`
+                : `Export ${format.toUpperCase()}`}
+            </button>
+          ))}
+        </div>
+
+        {exportError && (
+          <p role="alert" className="error">
+            {exportError}
           </p>
         )}
-        <CopyLinkButton getLink={copyLink} />
-      </section>
 
-      <p className="result-count" role="status" aria-live="polite">
-        {resultCountText}
-      </p>
+        {error && (
+          <p role="alert" className="error">
+            {error}
+          </p>
+        )}
 
-      <div className="export-actions" role="group" aria-label="Export results">
-        <span className="export-label">Export:</span>
-        {EXPORT_FORMATS.map((format) => (
-          <button
-            key={format}
-            type="button"
-            disabled={effectiveQuery === '' || exporting !== null}
-            onClick={() => void exportResults(format)}
-          >
-            {exporting === format
-              ? `Exporting ${format.toUpperCase()}…`
-              : `Export ${format.toUpperCase()}`}
-          </button>
-        ))}
+        {response && results.length === 0 && !loading && (
+          <p className="empty-state">
+            No trials matched “{effectiveQuery}”. Try a broader term or a
+            condition name.
+          </p>
+        )}
+
+        <section className="results" aria-label="Search results">
+          {results.map((result) => (
+            <ResultCard
+              key={result.nct_id}
+              result={result}
+              onOpenTrial={onOpenTrial}
+            />
+          ))}
+        </section>
+
+        <StatsPanel />
       </div>
-
-      {exportError && (
-        <p role="alert" className="error">
-          {exportError}
-        </p>
-      )}
-
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-
-      {response && results.length === 0 && !loading && (
-        <p className="empty-state">
-          No trials matched “{effectiveQuery}”. Try a broader term or a
-          condition name.
-        </p>
-      )}
-
-      <section className="results" aria-label="Search results">
-        {results.map((result) => (
-          <ResultCard
-            key={result.nct_id}
-            result={result}
-            onOpenTrial={onOpenTrial}
-          />
-        ))}
-      </section>
-
-      <StatsPanel />
     </>
   )
 }

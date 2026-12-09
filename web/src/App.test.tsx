@@ -1,7 +1,8 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import App from './App'
+import { THEME_STORAGE_KEY } from './lib/theme'
 import { expectNoA11yViolations } from './test/a11y'
 import { mockApi } from './test/helpers'
 
@@ -9,7 +10,55 @@ beforeEach(() => {
   window.location.hash = ''
 })
 
+afterEach(() => {
+  window.localStorage.clear()
+  delete document.documentElement.dataset.theme
+})
+
 describe('App', () => {
+  it('renders the editorial header with nav, toggle and one honest CTA', async () => {
+    mockApi()
+    render(<App />)
+
+    const header = screen.getByRole('banner')
+
+    // The wordmark is a link home, not a second heading: the page keeps one h1.
+    expect(
+      within(header).getByRole('link', { name: 'TrialScope' }),
+    ).toHaveClass('wordmark')
+    expect(header.querySelector('h1')).toBeNull()
+
+    const nav = within(header).getByRole('navigation', { name: 'Main' })
+    const labels = within(nav)
+      .getAllByRole('link')
+      .map((link) => link.textContent)
+    expect(labels).toEqual(['Search', 'Match', 'About'])
+
+    // The one filled pill is a real action, labelled for what it does.
+    expect(
+      within(header).getByRole('link', { name: 'Search trials' }),
+    ).toHaveClass('cta-pill')
+    expect(
+      within(header).getByRole('button', { name: /switch to (light|dark) theme/i }),
+    ).toBeInTheDocument()
+
+    // Let the stats request settle so the test ends without an act() warning.
+    expect(await screen.findByText('1,000')).toBeInTheDocument()
+  })
+
+  it('reaches the search field from the header CTA', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(screen.getByRole('link', { name: 'Search trials' }))
+
+    expect(
+      screen.getByRole('heading', { name: /find a clinical trial/i }),
+    ).toBeInTheDocument()
+    expect(await screen.findByText('1,000')).toBeInTheDocument()
+  })
+
   it('shows the safety banner', async () => {
     mockApi()
     render(<App />)
@@ -182,4 +231,20 @@ describe('App', () => {
       await screen.findByRole('heading', { name: /about trialscope/i }),
     ).toBeInTheDocument()
   })
+
+  it.each(['dark', 'light'] as const)(
+    'passes axe on the redesigned search page in the %s theme',
+    async (theme) => {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme)
+      mockApi()
+      const { container } = render(<App />)
+
+      // ThemeToggle applies the saved choice on mount, the same attribute
+      // tokens.css keys off in the browser.
+      expect(document.documentElement.dataset.theme).toBe(theme)
+      expect(await screen.findByText('1,000')).toBeInTheDocument()
+
+      await expectNoA11yViolations(container)
+    },
+  )
 })

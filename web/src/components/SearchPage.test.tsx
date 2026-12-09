@@ -50,7 +50,14 @@ describe('SearchPage', () => {
     )
     await screen.findByText('1,000')
 
-    // First tab stop: the search input (the filters come after the form).
+    // Tab order follows the page: hero CTA, its secondary link, then the
+    // search form (the filters come after it).
+    await user.tab()
+    expect(
+      screen.getByRole('button', { name: 'Search trials' }),
+    ).toHaveFocus()
+    await user.tab()
+    expect(screen.getByRole('link', { name: 'How it works' })).toHaveFocus()
     await user.tab()
     const input = screen.getByLabelText('Search clinical trials')
     expect(input).toHaveFocus()
@@ -357,5 +364,20 @@ describe('SearchPage', () => {
     await waitFor(() =>
       expect(downloads).toEqual(['trialscope-diabetes-csv.csv']),
     )
+  })
+
+  it('moves focus to the search field from the hero CTA', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByText('1,000')
+
+    await user.click(screen.getByRole('button', { name: 'Search trials' }))
+
+    expect(screen.getByLabelText('Search clinical trials')).toHaveFocus()
   })
 })

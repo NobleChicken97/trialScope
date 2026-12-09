@@ -1,13 +1,35 @@
 
 /* TrialScope page and component styles.
    Element-level globals live in styles/base.css and the design tokens in
-   styles/tokens.css. This file keeps the existing page structure until the
-   graphical redesign replaces it page by page. */
+   styles/tokens.css.
+
+   Breakpoints are mobile-first; 360px is the base canvas:
+   - base: phones from 360px. Header wraps to two rows, stats are 2x2 and the
+     compact schematic is shown.
+   - 768px: tablet. Hero rhythm opens up; the compact schematic is still used.
+   - 1024px: desktop. Single-row header, wide schematic, stats in one row.
+   - 1280px: wide. Schematic fine print appears; display type at full size. */
 
 .app-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+}
+
+/* The footer sits at the bottom of short pages (match results, 404s). */
+.app-shell > main {
+  flex: 1 0 auto;
+}
+
+.container {
+  width: 100%;
   max-width: var(--layout-max);
-  margin: 0 auto;
-  padding: var(--space-5) var(--layout-gutter) var(--space-9);
+  margin-inline: auto;
+  padding-inline: var(--layout-gutter);
+}
+
+.page-content {
+  padding-block: var(--space-7) var(--space-10);
 }
 
 .skip-link {
@@ -27,47 +49,115 @@
   border: 2px solid var(--color-accent-text);
 }
 
-.app-header {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  flex-wrap: wrap;
-  padding: var(--space-2) 0 var(--space-4);
+/* Header ----------------------------------------------------------------- */
+
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-nav);
+  background: var(--color-bg);
   border-bottom: var(--border-hairline);
 }
 
-.brand {
-  font-family: var(--font-display);
-  font-size: clamp(1.5rem, 2.2vw, 1.9rem);
-  font-weight: var(--weight-bold);
-  line-height: 1;
-  letter-spacing: var(--tracking-display);
-  color: var(--color-text);
-  margin: 0;
+.site-header__inner {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas:
+    'brand actions'
+    'nav nav';
+  align-items: center;
+  column-gap: var(--space-4);
+  row-gap: var(--space-2);
+  padding-block: var(--space-2);
 }
 
-/* Decorative brand mark; not read as content. */
-.brand::after {
+.wordmark {
+  grid-area: brand;
+  justify-self: start;
+  font-family: var(--font-display);
+  font-size: clamp(1.15rem, 1.6vw, 1.4rem);
+  font-weight: var(--weight-bold);
+  line-height: 1;
+  letter-spacing: -0.03em;
+  color: var(--color-text);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+/* Baseline square after the wordmark; decorative, not read as content. */
+.wordmark::after {
   content: '';
   display: inline-block;
-  width: 0.26em;
-  height: 0.26em;
-  margin-left: 0.14em;
+  width: 0.22em;
+  height: 0.22em;
+  margin-left: 0.12em;
   background: var(--color-accent);
 }
 
-.tagline {
-  color: var(--color-text-muted);
-  font-size: var(--text-small);
-  margin: 0;
+.wordmark:hover {
+  color: var(--color-text);
 }
 
-.header-actions {
+.site-nav {
+  grid-area: nav;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.nav-link {
+  color: var(--color-text-muted);
+  text-decoration: none;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: 1.2;
+  padding-block: var(--space-1);
+  border-bottom: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.nav-link:hover {
+  color: var(--color-text);
+  border-bottom-color: var(--color-border-strong);
+}
+
+.nav-link[aria-current='page'] {
+  color: var(--color-text);
+  border-bottom-color: var(--color-accent);
+}
+
+.site-header__actions {
+  grid-area: actions;
+  justify-self: end;
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  margin-left: auto;
-  flex-wrap: wrap;
+}
+
+/* The single filled pill in the header. */
+.cta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.5rem 0.95rem;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.cta-pill:hover {
+  background: var(--color-accent-hover);
+  color: var(--color-on-accent-hover);
 }
 
 /* Quiet mono pill; the only global control in the header. */
@@ -103,7 +193,7 @@
   color: var(--color-text);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-card);
-  margin: var(--space-3) 0 var(--space-5);
+  margin: var(--space-4) 0 0;
 }
 
 .safety-banner p {
@@ -122,8 +212,240 @@
   font-weight: var(--weight-black);
 }
 
-.search-section h1 {
-  font-size: clamp(1.5rem, 2.6vw, 2rem);
+/* Hero ------------------------------------------------------------------- */
+
+/* Fill the first screen below the sticky header and the safety banner
+   (about 8.5rem together) so the headline, lede and CTAs are visible on load
+   without scrolling. min-height + dvh, never a fixed height. */
+.hero {
+  display: grid;
+  align-content: center;
+  min-height: calc(100dvh - 8.5rem);
+  padding-block: var(--space-9);
+}
+
+.hero__inner {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-4);
+}
+
+.hero__eyebrow {
+  margin: 0;
+}
+
+.hero__eyebrow-date {
+  white-space: nowrap;
+}
+
+/* Two display lines: each .hero__line is a block, so the break is structural
+   rather than a soft wrap. 2.25rem keeps line one inside 360px. */
+.hero__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(2.25rem, 7.4vw, 6rem);
+  font-weight: var(--weight-black);
+  line-height: 0.92;
+  letter-spacing: -0.045em;
+  color: var(--color-text);
+}
+
+.hero__line {
+  display: block;
+}
+
+.hero__lede {
+  margin: 0;
+  max-width: 46ch;
+  color: var(--color-text-muted);
+  font-size: clamp(1rem, 1.3vw, 1.125rem);
+}
+
+.hero__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-5);
+  margin-top: var(--space-2);
+}
+
+/* Primary hero button; the header CTA stays the only pill. */
+.cta {
+  padding: 0.7rem 1.2rem;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font-size: var(--text-body);
+  font-weight: var(--weight-semibold);
+}
+
+.cta:hover:not(:disabled) {
+  background: var(--color-accent-hover);
+  color: var(--color-on-accent-hover);
+}
+
+.cta-secondary {
+  color: var(--color-text);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: var(--color-border-strong);
+  text-underline-offset: 0.35em;
+}
+
+.cta-secondary:hover {
+  color: var(--color-accent-text);
+  text-decoration-color: var(--color-accent-text);
+}
+
+/* Schematic ------------------------------------------------------------- */
+
+.pipeline-section {
+  padding-block: var(--space-6) var(--space-8);
+  border-top: var(--border-hairline);
+}
+
+.pipeline-section__label {
+  margin: 0 0 var(--space-4);
+}
+
+.pipeline-diagram {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* Phones use the stacked section drawing; desktop swaps in the elevation. */
+.pipeline--wide {
+  display: none;
+}
+
+.pipeline--narrow {
+  width: min(100%, 26rem);
+  margin-inline: auto;
+}
+
+.pipeline-diagram text {
+  font-family: var(--font-mono);
+  font-feature-settings: var(--font-features-mono);
+}
+
+.pipeline-diagram .pipeline-kicker {
+  fill: var(--color-text-subtle);
+  font-size: 9.5px;
+  font-weight: var(--weight-medium);
+  letter-spacing: 1.4px;
+}
+
+.pipeline-diagram .pipeline-name {
+  fill: var(--color-text);
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.01em;
+}
+
+.pipeline-diagram .pipeline-note {
+  fill: var(--color-text-muted);
+  font-size: 9px;
+  letter-spacing: 0.9px;
+}
+
+.pipeline-diagram .pipeline-rank {
+  fill: var(--color-text-subtle);
+  font-size: 9px;
+}
+
+.pipeline-line,
+.pipeline-tick,
+.pipeline-bar,
+.pipeline-check {
+  vector-effect: non-scaling-stroke;
+}
+
+.pipeline-line {
+  fill: none;
+  stroke: var(--color-border-strong);
+  stroke-width: 1;
+}
+
+.pipeline-line--faint {
+  stroke: var(--color-border);
+}
+
+.pipeline-tick {
+  fill: none;
+  stroke: var(--color-border-strong);
+  stroke-width: 1;
+}
+
+.pipeline-bar {
+  fill: none;
+  stroke: var(--color-border-strong);
+  stroke-width: 1;
+}
+
+.pipeline-bar--accent {
+  fill: var(--color-accent);
+  stroke: var(--color-accent);
+}
+
+.pipeline-check {
+  stroke: var(--color-accent);
+  stroke-width: 2;
+}
+
+.pipeline-fill {
+  fill: var(--color-accent);
+}
+
+/* Fine print is for wide screens only; the compact drawing omits it. */
+.pipeline-fine {
+  display: none;
+}
+
+/* Stat band ------------------------------------------------------------- */
+
+.stat-band {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  padding-block: var(--space-5) var(--space-6);
+}
+
+.stat-band .stat-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-5) var(--space-6);
+  align-items: start;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+}
+
+.stat-band .stat-strip__item {
+  min-width: 0;
+}
+
+.stat-band .stat-strip__value {
+  font-size: var(--text-display-3);
+}
+
+.stat-band .stat-strip__label {
+  color: inherit;
+}
+
+/* Search section -------------------------------------------------------- */
+
+.search-section__kicker {
+  margin: 0 0 var(--space-2);
+}
+
+.search-section h2 {
+  font-size: var(--text-display-4);
+  letter-spacing: var(--tracking-heading);
+  margin-bottom: var(--space-4);
 }
 
 .field-label {
@@ -407,6 +729,82 @@
   .suggest-field {
     flex: none;
     width: 100%;
+  }
+}
+
+/* Footer ----------------------------------------------------------------- */
+
+.site-footer {
+  border-top: var(--border-hairline);
+  padding-block: var(--space-7);
+  color: var(--color-text-muted);
+  font-size: var(--text-small);
+}
+
+.site-footer__inner p {
+  margin: 0 0 var(--space-2);
+  max-width: var(--measure);
+}
+
+.site-footer .site-footer__colophon {
+  margin-bottom: var(--space-4);
+  color: var(--color-text-subtle);
+}
+
+/* Responsive -------------------------------------------------------------
+   360px is the base canvas above. 768px opens the hero rhythm, 1024px moves
+   the header to one row and the schematic to its wide elevation, and 1280px
+   reveals the schematic fine print. */
+
+@media (min-width: 768px) {
+  .hero {
+    min-height: calc(100dvh - 9rem);
+  }
+
+  .hero__inner {
+    gap: var(--space-5);
+  }
+
+  .stat-band {
+    padding-block: var(--space-6) var(--space-7);
+  }
+}
+
+@media (min-width: 1024px) {
+  .site-header__inner {
+    grid-template-columns: auto 1fr auto;
+    grid-template-areas: 'brand nav actions';
+    padding-block: var(--space-3);
+  }
+
+  .site-nav {
+    justify-self: center;
+  }
+
+  .pipeline--wide {
+    display: block;
+  }
+
+  .pipeline--narrow {
+    display: none;
+  }
+
+  .stat-band .stat-strip {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .stat-band .stat-strip__value {
+    font-size: var(--text-display-2);
+  }
+}
+
+@media (min-width: 1280px) {
+  .hero__inner {
+    gap: var(--space-6);
+  }
+
+  .pipeline-fine {
+    display: block;
   }
 }
 

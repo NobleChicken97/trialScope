@@ -21,13 +21,12 @@ export default function App() {
         Skip to main content
       </a>
 
-      <header className="app-header">
-        <div className="brand-block">
-          <p className="brand">TrialScope</p>
-          <p className="tagline">Search clinical trials from the public registry</p>
-        </div>
-        <div className="header-actions">
-          <nav className="app-nav" aria-label="Main">
+      <header className="site-header">
+        <div className="container site-header__inner">
+          <a className="wordmark" href={routeHref('search')}>
+            TrialScope
+          </a>
+          <nav className="site-nav" aria-label="Main">
             {ROUTES.map((item) => (
               <a
                 key={item}
@@ -39,27 +38,47 @@ export default function App() {
               </a>
             ))}
           </nav>
-          <ThemeToggle />
+          <div className="site-header__actions">
+            <ThemeToggle />
+            <a className="cta-pill" href={routeHref('search')}>
+              Search trials
+            </a>
+          </div>
         </div>
       </header>
 
-      <SafetyBanner />
+      <div className="container">
+        <SafetyBanner />
+      </div>
 
       <main id="main" tabIndex={-1}>
         {route === 'search' && <SearchPage onOpenTrial={openTrial} />}
-        {route === 'match' && <MatchPage />}
-        {route === 'about' && <AboutPage />}
+        {route === 'match' && (
+          <div className="container page-content">
+            <MatchPage />
+          </div>
+        )}
+        {route === 'about' && (
+          <div className="container page-content">
+            <AboutPage />
+          </div>
+        )}
       </main>
 
-      <footer className="app-footer">
-        <p>
-          Data from ClinicalTrials.gov. TrialScope is an independent project,
-          not affiliated with any company or sponsor.
-        </p>
-        <p>
-          Informational and educational project. Not a medical device and not
-          medical advice.
-        </p>
+      <footer className="site-footer">
+        <div className="container site-footer__inner">
+          <p className="mono-label site-footer__colophon">
+            TrialScope / ClinicalTrials.gov
+          </p>
+          <p>
+            Data from ClinicalTrials.gov. TrialScope is an independent project,
+            not affiliated with any company or sponsor.
+          </p>
+          <p>
+            Informational and educational project. Not a medical device and not
+            medical advice.
+          </p>
+        </div>
       </footer>
 
       {selectedTrial && (
