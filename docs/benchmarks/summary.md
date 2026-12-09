@@ -12,9 +12,9 @@ i5-10300H (4C/8T), 16GB host RAM, unless stated otherwise.
 
 | Metric | Value | Source |
 |---|---|---|
-| nDCG@10, nfcorpus, ours (BM25F, Porter) | 0.3091 | docs/benchmarks/ours-vs-lucene.md |
+| nDCG@10, nfcorpus, ours (plain BM25, Porter) | 0.3091 | docs/benchmarks/ours-vs-lucene.md |
 | nDCG@10, nfcorpus, Lucene BM25 | 0.3218 | docs/benchmarks/lucene-baseline.md |
-| nDCG@10, scifact, ours (BM25F, Porter) | 0.6701 | docs/benchmarks/ours-vs-lucene.md |
+| nDCG@10, scifact, ours (plain BM25, Porter) | 0.6701 | docs/benchmarks/ours-vs-lucene.md |
 | nDCG@10, scifact, Lucene BM25 | 0.6789 | docs/benchmarks/lucene-baseline.md |
 | Reranker CV, scifact | +0.0339 ± 0.0266 (t = 2.85) | docs/logs/CP19-v2.md |
 | Reranker CV, nfcorpus | no gain | docs/logs/CP19-v2.md |
