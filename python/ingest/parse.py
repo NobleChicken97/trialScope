@@ -13,7 +13,7 @@ import calendar
 import hashlib
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 
 from ingest.schema import MAX_FIELD_CHARS, TrialRecord
@@ -416,3 +416,32 @@ def parse_file(
             seen.add(record["nct_id"])
             stats.records_parsed += 1
             yield record
+
+
+def parse_studies(
+    studies: Iterable[object],
+    snapshot_date: str,
+    stats: ParseStats | None = None,
+    max_field_chars: int = MAX_FIELD_CHARS,
+) -> Iterator[TrialRecord]:
+    """Stream already-decoded API v2 study objects, yielding normalized records.
+
+    The same normalizer and the same dedupe/counting rules as :func:`parse_file`,
+    for callers that page the API in memory and never write raw JSONL to disk.
+    ``stats.input_lines`` counts objects seen, so the manifest line count stays
+    comparable with a JSONL ingest.
+    """
+    if stats is None:
+        stats = ParseStats()
+    seen: set[str] = set()
+    for obj in studies:
+        stats.input_lines += 1
+        record = parse_study(obj, snapshot_date, stats, max_field_chars)
+        if record is None:
+            continue
+        if record["nct_id"] in seen:
+            stats.duplicate_nct_id += 1
+            continue
+        seen.add(record["nct_id"])
+        stats.records_parsed += 1
+        yield record
