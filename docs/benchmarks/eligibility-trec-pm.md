@@ -1,0 +1,340 @@
+# Eligibility matching on the official TREC-PM judgments
+
+Recorded: 2026-12-09. WSL2 Ubuntu, Rust 1.100.1, Python 3.12.3.
+Measured artifact: parser 2.0.0 rules (`data/judged/trec/trec-pm-2019/eval/rules`),
+an 8,567-trial index built from the collection, and the real
+`POST /api/v1/match` endpoint of `browspriv-server`.
+Harness: `scripts/eval_trec_pm.py`.
+
+This is the first measurement of the eligibility engine on official
+patient-to-trial judgments. Audit debt #1 said the differentiator was measured
+only on LLM proxy labels and not deployed in its improved form; TREC-PM
+supplies the track's own patient profiles and NIST relevance judgments, so the
+quality half of that debt now has a number. (The deployment half - v2 rules
+are still not the server default - remains.)
+
+## Headline
+
+On TREC-PM 2019, with the verdict mapped to a binary decision
+(`likely_ineligible` = not eligible, `possibly_eligible`/`likely_eligible` =
+eligible):
+
+| Metric (eligible = grade 2) | Value |
+| --- | --- |
+| Pairs evaluated | 12,994 (485 eligible, 1,700 excluded, 10,809 not relevant) |
+| Precision | **0.039** |
+| Recall | **0.781** |
+| F1 | **0.074** |
+| False-exclusion rate (eligible judged, predicted ineligible) | **21.9%** (106 / 485) |
+
+The trivial baseline that calls every trial eligible scores F1 0.072, so the
+binary decision is **barely better than answering "eligible" to everything**.
+The engine's value is not zero - it recovers 78% of eligible trials - but the
+way it buys that recall is to call 75% of all pairs eligible, and the 25% it
+rejects include one in five trials the assessors judged eligible.
+
+The exclusion call itself is precise against the judged pool (96.7% of the
+3,244 predicted-ineligible pairs are grade 0 or 1) but has low recall against
+explicit exclusion judgments (345 of 1,700 grade-1 pairs, 20.3%). The problem
+is not that exclusions are random; it is that the signal is weak and the
+false-exclusion cost is borne by exactly the trials a patient would want.
+
+## Grade semantics
+
+TREC-PM qrels use three grades:
+
+- **2 = eligible** - the patient meets the trial's criteria.
+- **1 = excluded** - the patient is excluded by a criterion.
+- **0 = not relevant** - the trial was judged not a fit for the patient (often
+  a different disease or a different biomarker), but it is not an explicit
+  "excluded" judgment.
+
+So grade 2 is a clean positive. Grade 1 is a clean negative for an eligibility
+decision ("the assessor found an exclusion"). Grade 0 is a *retrieval-style*
+negative: a patient-to-trial system should not offer the trial, but the grade
+does not say which criterion failed. This report therefore gives two binary
+views: **2 vs 0+1** (does the engine find the trials the patient is eligible
+for, without also offering everything else) and **2 vs 1** (does it separate
+eligible from explicitly excluded).
+
+Distribution per collection:
+
+| Collection | Judgments | Unique trials | Queries with qrels | Grade 0 | Grade 1 | Grade 2 |
+| --- | --- | --- | --- | --- | --- | --- |
+| trec-pm-2017 | 13,019 | 7,643 | 29 | 11,848 (91.0%) | 735 (5.6%) | 436 (3.3%) |
+| trec-pm-2018 | 14,188 | 7,508 | 50 | 12,141 (85.6%) | 1,174 (8.3%) | 873 (6.2%) |
+| trec-pm-2019 | 12,996 | 8,567 | 38 | 10,811 (83.2%) | 1,700 (13.1%) | 485 (3.7%) |
+
+Only 2019 was measured. The other two grade distributions are reported so the
+semantics and the class balance are on record; their corpora were not
+downloaded.
+
+## Setup
+
+### Profiles
+
+Each pm query is a terse structured profile, for example
+
+```json
+{"query_id": "7", "demographic": "50-year-old male",
+ "disease": "non-small cell lung cancer", "gene": "EGFR (T790M)"}
+```
+
+The harness builds the request directly from the structured fields:
+
+| Query field | Request field |
+| --- | --- |
+| `demographic` | `age_years` (regex on `<n>-year-old`) and `sex` |
+| `disease` | `conditions` (one entry) |
+| `gene` | `notes` |
+
+`notes` are never used for matching (`crates/eligibility/src/profile.rs`), so
+the gene/biomarker is deliberately inert. That matters: **every 2019 query
+carries a gene/variant** (BRAF V600E, EGFR T790M, KIT exon 9, ...), and the
+profile schema has no dedicated biomarker field - the request built here has
+nowhere to put it that the matcher reads. A criterion that says "EGFR T790M
+positive" can only ever be `Unknown`.
+
+### Corpus and rules
+
+`python scripts/fetch_trec.py --docs --only trec-pm-2019` was run after the
+four corpus tarballs were downloaded (1.0 GB compressed; the generated
+`docs.jsonl` is 1.20 GB, under the 4 GB guard). The fetched ir_datasets
+snapshot has 306,238 trials.
+
+On this host the download inside `fetch_trec.py` failed: `ir_datasets` uses a
+15 s read timeout and `trec-cds.org` stalls on long transfers. The four
+tarballs were fetched with `curl` (resumable range requests) into
+`~/.ir_datasets/downloads/<md5>`, which is the content-addressed path
+`ir_datasets` checks first, and their MD5s matched the registry before the
+script was re-run.
+
+The rules store shipped with the repo (`data/eligibility/v2`) covers the 9,000
+study registry sample; only 125 of the 8,567 judged NCT ids are in it. The
+harness therefore builds a rules store for the judged trials itself:
+
+1. stream `docs.jsonl`, keep the 8,567 judged NCT ids, write a normalized
+   `docs.jsonl.zst` store (8,567 records, 8,566 with eligibility text);
+2. run `python -m eligibility_parser.cli` (parser 2.0.0) over that store;
+3. build an index over the same store with `build_index` (the server refuses a
+   store whose document count does not match its index).
+
+Parser result on the judged pm trials:
+
+| Stat | Value |
+| --- | --- |
+| Trials with criteria | 8,566 / 8,567 |
+| Criteria | 234,588 (27.4 per trial) |
+| Unstructured (`other`, no slots) | 9.65% |
+| Polarity | 131,340 inclusion / 103,248 exclusion |
+| Condition | 67,966 (29.0%) |
+| Prior treatment | 33,209 (14.2%) |
+| Lab value | 27,611 (11.8%) |
+| Other | 26,761 (11.4%) |
+| Pregnancy | 15,046 |
+| Procedure | 13,975 |
+| Medication | 13,175 |
+| Age | 7,185 |
+| Sex | 160 |
+
+(Selected kinds; the remainder are consent, comorbidity, performance status,
+stage and lifestyle.)
+
+With this profile only age, sex and condition criteria can ever be decided:
+75,311 criteria, **32.1% of the corpus**. Medication, lab, pregnancy and
+performance-status criteria are `Unknown` by construction because the profile
+carries none of those fields.
+
+### Candidate set and endpoint
+
+For each query the harness sends the judged trials as explicit `nct_ids`
+(chunks of 150, below the server's `MAX_MATCH_K` of 200, pacing below the
+20 req/s limiter), so there is no retrieval step and no candidate truncation.
+This is an **oracle candidate set**: the numbers measure the matcher, not
+retrieval. All but 2 of the 12,996 pairs produced a verdict; both misses are
+grade 0.
+
+## Results (TREC-PM 2019)
+
+### Binary metrics
+
+Eligible (grade 2) as positive:
+
+| View | TP | FP | FN | TN | Precision | Recall | F1 | Accuracy | False-exclusion |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2 vs 0+1 | 379 | 9,371 | 106 | 3,138 | 0.039 | 0.781 | 0.074 | 0.271 | 21.9% |
+| 2 vs 1 | 379 | 1,355 | 106 | 345 | 0.219 | 0.781 | 0.342 | 0.331 | 21.9% |
+
+The 2-vs-1 view is the fairest separation test: among pairs where the
+assessors made an explicit eligibility call (eligible or excluded), the engine
+gets 22% precision and 33% accuracy. The 2-vs-0+1 accuracy (27%) is far below
+the 96.3% of the majority class ("never eligible"), which is exactly why
+accuracy is not used as a headline here: the always-eligible and
+always-ineligible answers bracket the problem, and the engine sits near the
+always-eligible end.
+
+For reference:
+
+| System | Precision | Recall | F1 |
+| --- | --- | --- | --- |
+| Always eligible | 0.037 | 1.000 | 0.072 |
+| Always not eligible | n/a | 0.000 | 0.000 |
+| This engine, binary | 0.039 | 0.781 | 0.074 |
+
+### Verdict calibration
+
+| Verdict | Pairs | Share | Grade 2 | Grade 1 | Grade 0 | Eligible share |
+| --- | --- | --- | --- | --- | --- | --- |
+| `likely_eligible` | 514 | 4.0% | 22 | 45 | 447 | 4.3% |
+| `possibly_eligible` | 9,236 | 71.1% | 357 | 1,310 | 7,569 | 3.9% |
+| `likely_ineligible` | 3,244 | 25.0% | 106 | 345 | 2,793 | 3.3% |
+| All judged | 12,994 | 100% | 485 | 1,700 | 10,809 | 3.7% |
+
+The three verdicts are **not calibrated on these profiles**: the eligible
+share is 4.3% in the most confident positive bucket and 3.3% in the negative
+bucket, against a 3.7% base rate. The engine's "likely eligible" is barely
+more likely to be eligible than a random judged trial (4.3% vs 3.7%, about one
+extra eligible trial in 170). This is the pm-profile version of the audit's
+CP17 observation that the match page shows "mostly possibly eligible and
+little signal".
+
+The unknown count is high across the board: median 26 (grade 2), 26 (grade 1),
+22 (grade 0); means 28.9 / 31.3 / 27.7. A terse age+sex+disease profile leaves
+most criteria undecidable, and the verdict inherits that.
+
+### Unknown-count tradeoff
+
+The shipped verdict excludes whenever any criterion fires
+(`unknown_max = inf`). Tightening the rule - exclude only when the violation
+comes with at most `T` unknown criteria - makes the false-exclusion cost
+explicit:
+
+| unknown max | Predicted ineligible | Share of pairs | Exclusion precision (vs 0+1) | False exclusions (of 485 eligible) | False-exclusion rate | Grade-1 recall | Eligible recall |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| inf (shipped) | 3,244 | 24.97% | 0.967 | 106 | 21.9% | 20.3% | 78.1% |
+| 0 | 10 | 0.08% | 1.000 | 0 | 0.0% | 0.1% | 100% |
+| 1 | 44 | 0.34% | 1.000 | 0 | 0.0% | 0.2% | 100% |
+| 2 | 89 | 0.68% | 0.978 | 2 | 0.4% | 0.4% | 99.6% |
+| 3 | 140 | 1.08% | 0.986 | 2 | 0.4% | 0.6% | 99.6% |
+| 4 | 201 | 1.55% | 0.985 | 3 | 0.6% | 0.8% | 99.4% |
+| 5 | 276 | 2.12% | 0.978 | 6 | 1.2% | 1.3% | 98.8% |
+| 6 | 356 | 2.74% | 0.983 | 6 | 1.2% | 1.6% | 98.8% |
+| 8 | 511 | 3.93% | 0.982 | 9 | 1.9% | 2.5% | 98.1% |
+| 10 | 650 | 5.00% | 0.975 | 16 | 3.3% | 3.2% | 96.7% |
+| 15 | 978 | 7.53% | 0.979 | 21 | 4.3% | 4.4% | 95.7% |
+| 20 | 1,211 | 9.32% | 0.977 | 28 | 5.8% | 5.9% | 94.2% |
+
+Read the two ends together. At `unknown_max = 2` the engine loses 2 of 485
+eligible trials (0.4%) but excludes only 89 pairs and finds 0.4% of the
+explicitly excluded ones. At the shipped setting it finds 20.3% of the
+excluded trials but loses 106 eligible ones. There is no threshold where
+exclusion is both safe and useful **on this profile**: the true exclusions are
+buried under the same unknowns as the false ones. That is a profile-data
+problem first and a threshold problem second.
+
+### Where the false exclusions come from
+
+The 106 false exclusions are concentrated: four queries account for 78 of
+them (q7 24/125 eligible, q9 18/60, q21 18/68, q28 18/57) - the queries with
+the most eligible trials. Replaying every false exclusion through the endpoint
+and joining each explanation line back to the rule set gives the excluding
+criterion (counts are events; a trial can have more than one):
+
+| Excluding criterion | Events | Example |
+| --- | --- | --- |
+| Condition, exclusion polarity, Satisfied | 43 | "Patients diagnosed with another lung cancer subtype" carries slot `lung cancer`, which every NSCLC profile satisfies; "Histologically confirmed small cell lung cancer" is satisfied by a non-small-cell profile because `non-small` tokenizes to `non` + `small` |
+| Age, inclusion, Violated | 35 | "age 50 years is above the maximum of 40 years" - but the max was read from a QTc-risk criterion, not an age limit |
+| Condition, inclusion, Violated | 31 | negated inclusion "No tumor that can be completely resected" has slot `tumor`, which the GIST profile satisfies, so the negation is treated as violated |
+| Age, exclusion, Satisfied | 19 | "... is within at least 40 years" from "Any possible factors increasing the risk of QTc extending or leading to arrhythmia" |
+
+The age rows are not primarily about literal age limits. Of the 41 distinct
+`age`-kind criteria that fired in a false exclusion, roughly a third are real
+age limits ("Age >= 18 years", "18-70 years old") by inspection; the rest are
+criteria that merely contain a number of years - "No prior malignancy ... for
+at least 5 years", "creatinine clearance >= 50 mL/min", "For Japan only:
+written consent ...", "Risks leading to prolonged QT interval", ">5.0 years of
+treatment with imatinib". The parser labels those `age`; the matcher's
+`evaluate_age` re-parses the criterion text for bounds (`parse_age_bounds`)
+instead of using the parsed slots, finds the number, and turns it into an age
+limit. That is a parser-kind plus bound-extraction error, outside the matcher's
+own logic, and it is the single most damaging false-exclusion path measured
+here.
+
+So the dominant mechanism is not a matcher logic error: it is **coarse
+condition slots plus token-subset matching on the wrong side of an exclusion**,
+and **`age` kinds and bounds extracted from text that is not an age limit**.
+The matcher then applies them literally, and the official assessors did not.
+
+This also explains the precision problem. The matcher never looks at the
+trial's `conditions` field - only at the parsed criteria - so a trial for an
+unrelated disease with generic criteria ("age >= 18") is `likely eligible`.
+A naive disease gate is not a free fix: token overlap between the query
+disease and the trial condition exists for 68.5% of eligible pairs but only
+24.8% of not-relevant pairs; using it as a hard filter **on its own** raises F1
+from 0.074 to 0.153 but costs 31.6% of eligible trials (153/485) because
+synonyms and subtypes do not share tokens. Combining it with the matcher is
+worse on recall: 46.6% of eligible trials lost, F1 0.156. A synonym-aware
+disease match is the right direction; exact-token gating is not.
+
+## Caveats
+
+- **Terse profiles.** Age, sex and one disease are the whole profile. 68% of
+  criteria are of kinds the profile cannot decide, and the 32% that are
+  age/sex/condition are only decidable when the criterion names the disease
+  with the same tokens. The measured numbers say as much about the profile
+  schema as about the matcher.
+- **No biomarker field.** Every 2019 query carries a gene/variant and the
+  value is put in `notes`, which matching ignores. 13,313 criteria mention a
+  query biomarker; 5,849 of them are of a kind the matcher can decide in
+  principle, but no profile field carries the value. This is the single
+  largest missing input for this track.
+- **Oracle candidates.** Only judged pairs are evaluated. No retrieval is
+  involved, and no precision claim is made about the 306k-trial corpus.
+- **Grade 0 is not an exclusion judgment.** The 2-vs-0+1 view treats "not
+  relevant" as "not eligible", which is right for a product decision but
+  harsher than the assessors' own semantics. The 2-vs-1 view is the clean
+  eligibility separation and is reported separately.
+- **Parser provenance.** Parser 2.0.0's own quality numbers are against LLM
+  labels with a blank-is-correct protocol (audit claims #8/#10); nothing here
+  re-validates the parser itself. The rule store used here is v2, while the
+  server's default `--rules` is still `data/eligibility/v1`; the deployed
+  default would not be expected to do better.
+- **One collection.** 2017 and 2018 were not measured (corpora not
+  downloaded). Their grade distributions are in the table above; the same
+  harness runs on them unchanged.
+- **ir_datasets 0.6.3 quirk.** `ClinicalTrialsDoc.condition` is always empty
+  for this collection because `ElementTree` elements with only text are falsy
+  and `ir_datasets` guards with `if condition`. The fetched `docs.jsonl`
+  therefore has no `condition` field, and the store built here has empty
+  `conditions`; the rules and matching are unaffected (the parser reads
+  `eligibility_text` only), but a conditions-based feature must read the XML
+  or a fixed extractor. The primary condition per trial was re-extracted from
+  the raw XML for the disease-gate analysis above
+  (`data/judged/trec/trec-pm-2019/eval/conditions.json`).
+- **Server caps.** Requests were chunked to 150 ids to stay under
+  `MAX_MATCH_K = 200`; a real "match against all trials" call would truncate
+  each verdict group at 200.
+
+## Reproduce
+
+```sh
+# 1. queries + qrels (small)
+.venv/bin/python scripts/fetch_trec.py --only trec-pm-2019
+# 2. the corpus (1.0 GB compressed, 1.20 GB docs.jsonl)
+.venv/bin/python scripts/fetch_trec.py --docs --only trec-pm-2019
+# 3. store -> rules -> index (writes data/judged/trec/trec-pm-2019/eval/)
+.venv/bin/python scripts/eval_trec_pm.py prepare --collection trec-pm-2019
+# 4. start the real server and score every judged pair
+.venv/bin/python scripts/eval_trec_pm.py run --collection trec-pm-2019
+```
+
+Artifacts (gitignored, regenerated by the commands above):
+
+| Path | What |
+| --- | --- |
+| `data/judged/trec/trec-pm-2019/eval/store/docs.jsonl.zst` | 8,567 judged trials, normalized |
+| `data/judged/trec/trec-pm-2019/eval/rules/` | parser 2.0.0 rules + manifest |
+| `data/judged/trec/trec-pm-2019/eval/index/` | index over the same trials |
+| `data/judged/trec/trec-pm-2019/eval/results.json` | metrics and tradeoff table |
+| `data/judged/trec/trec-pm-2019/eval/pairs.jsonl` | per-(query, trial) grade, verdict, unknown, violated |
+| `data/judged/trec/trec-pm-2019/eval/conditions.json` | primary condition per trial, from the raw XML |
