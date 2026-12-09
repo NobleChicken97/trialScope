@@ -901,6 +901,7 @@ def test_time_window_is_not_an_age_bound() -> None:
 
 
 # ------------------------------------------------ TREC-PM false-exclusion modes
+@requires_ontology
 def test_another_lung_cancer_subtype_drops_the_qualifier() -> None:
     """`another` is a qualifier, not part of the condition slot."""
     conditions = find_conditions("Patients diagnosed with another lung cancer subtype")
