@@ -17,14 +17,27 @@ const API_BASE = (import.meta.env.VITE_API_BASE ?? 'http://localhost:8080').repl
   '',
 )
 
-/** One query term's contribution to a result's ranking score. */
+/**
+ * One term's contribution to one document's score in one field.
+ *
+ * A free-text term produces one entry per field it occurs in, so the entries
+ * for a document sum to its score (crates/server/src/search.rs). `field`,
+ * `tf` and `weight` are optional here because the export path and older
+ * fixtures omit them; the search response always sends all six keys.
+ */
 export interface TermExplanation {
-  /** The normalized query term. */
+  /** The normalized query term; a phrase joined with spaces. */
   term: string
+  /** Indexed field the contribution was scored in (`title`, `summary`, ...). */
+  field?: string
   /** Inverse document frequency of the term over the whole index. */
   idf: number
-  /** BM25 contribution of the term to this document's score. */
+  /** Term frequency in `field` (phrase occurrences for a phrase entry). */
+  tf?: number
+  /** Weighted BM25F contribution of the term in this field. */
   contribution: number
+  /** Query weight: `1.0` for query terms, `0.5` for concept-expanded terms. */
+  weight?: number
 }
 
 /** One reranker feature's contribution to a result's final score. */

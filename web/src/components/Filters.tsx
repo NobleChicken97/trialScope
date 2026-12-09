@@ -7,7 +7,6 @@ import {
   SEX_OPTIONS,
   activeFilters,
 } from '../lib/filters'
-
 interface FiltersProps {
   /** Selected filter values. */
   values: FilterValues
@@ -17,24 +16,38 @@ interface FiltersProps {
   onChange: (next: FilterValues) => void
   /** Resets every filter. */
   onClear: () => void
+  /**
+   * Whether the control group lists the active filters itself.
+   *
+   * The search page owns that summary in its results header (removable
+   * chips), so it renders the clear action alone here; standalone uses keep
+   * the inline list.
+   */
+  showActiveSummary?: boolean
 }
-
 /**
  * Search filters: status, phase and country are sent as query clauses; age
  * and sex are sent as the `age_years` and `sex` request parameters.
+ *
+ * The fieldset is the filter rail's control group on the search page: a
+ * hairline-ruled panel on desktop and a scroll-snap row on phones.
  */
-export function Filters({ values, effectiveQuery, onChange, onClear }: FiltersProps) {
+export function Filters({
+  values,
+  effectiveQuery,
+  onChange,
+  onClear,
+  showActiveSummary = true,
+}: FiltersProps) {
   const active = activeFilters(values)
-
   function handleChange(key: keyof FilterValues) {
     return (event: ChangeEvent<HTMLSelectElement | HTMLInputElement>) => {
       onChange({ ...values, [key]: event.target.value })
     }
   }
-
   return (
     <fieldset className="filters">
-      <legend>Filters</legend>
+      <legend className="mono-label filters__legend">Filters</legend>
       <div className="filter-grid">
         {FILTER_FIELDS.map((field) => (
           <div className="filter" key={field.id}>
@@ -82,29 +95,30 @@ export function Filters({ values, effectiveQuery, onChange, onClear }: FiltersPr
           </select>
         </div>
       </div>
-
-      <p className="hint">
+      <p className="hint filters__hint">
         Status, phase and country narrow the search text; age and sex are sent
         as request parameters and matched against each trial&apos;s age window
         and sex eligibility.
       </p>
-
       {active.length > 0 && (
         <div className="active-filters">
-          <span className="active-filters-label">Active filters:</span>
-          <ul className="active-filter-list">
-            {active.map((filter) => (
-              <li className="active-filter" key={filter.key}>
-                {filter.label}: {filter.optionLabel}
-              </li>
-            ))}
-          </ul>
+          {showActiveSummary && (
+            <>
+              <span className="active-filters-label">Active filters:</span>
+              <ul className="active-filter-list">
+                {active.map((filter) => (
+                  <li className="active-filter" key={filter.key}>
+                    {filter.label}: {filter.optionLabel}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           <button type="button" className="clear-filters" onClick={onClear}>
             Clear filters
           </button>
         </div>
       )}
-
       <details className="query-debug">
         <summary>Search query (API q parameter)</summary>
         <code>{effectiveQuery === '' ? '(nothing yet)' : effectiveQuery}</code>

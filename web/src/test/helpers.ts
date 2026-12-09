@@ -37,8 +37,22 @@ export const searchResponse: SearchResponse = {
       score: 3.5,
       explanation: {
         terms: [
-          { term: 'breast', idf: 2.1, contribution: 1.2 },
-          { term: 'cancer', idf: 1.7, contribution: 0.9 },
+          {
+            term: 'breast',
+            field: 'title',
+            idf: 2.1,
+            tf: 2,
+            contribution: 1.2,
+            weight: 1,
+          },
+          {
+            term: 'cancer',
+            field: 'summary',
+            idf: 1.7,
+            tf: 3,
+            contribution: 0.9,
+            weight: 1,
+          },
         ],
       },
     },

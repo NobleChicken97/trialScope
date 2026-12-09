@@ -104,7 +104,7 @@ export function StatsPanel() {
             </div>
             <div>
               <dt>Registry snapshot</dt>
-              <dd>{stats.snapshot_date}</dd>
+              <dd className="stats-grid__date">{stats.snapshot_date}</dd>
             </div>
             <div>
               <dt>Dictionary terms</dt>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, fetchSearchExport, isAbortError, searchTrials } from '../api'
-import type { SearchFormat, SearchResponse } from '../api'
+import type { SearchFormat, SearchResponse, SearchSort } from '../api'
 import type { FilterValues } from '../lib/filters'
 import { EMPTY_FILTERS, composeQuery, searchParams } from '../lib/filters'
 import { downloadBlob, exportFilename } from '../lib/export'
@@ -13,22 +13,23 @@ import {
 } from '../lib/urlstate'
 import type { SearchUrlState } from '../lib/urlstate'
 import { AdvancedOptions } from './AdvancedOptions'
-import type { AdvancedOptionsValues } from './AdvancedOptions'
 import { CopyLinkButton } from './CopyLinkButton'
 import { Filters } from './Filters'
 import { Hero } from './Hero'
 import { ResultCard } from './ResultCard'
+import { ResultsHeader } from './ResultsHeader'
+import { ResultsSkeleton } from './ResultsSkeleton'
 import { SearchBar } from './SearchBar'
 import { StatsPanel } from './StatsPanel'
-
 /** Search options carried in the URL beside the query and filters. */
-interface SearchOptions extends AdvancedOptionsValues {
+interface SearchOptions {
   k: number
+  rerank: boolean
+  expand: boolean
+  sort: SearchSort
 }
-
 /** Formats the export buttons offer, in display order. */
 const EXPORT_FORMATS: SearchFormat[] = ['json', 'csv', 'trec']
-
 /** Splits URL state into the fields the page keeps in separate state. */
 function optionsOf(state: SearchUrlState): SearchOptions {
   return {
@@ -38,18 +39,22 @@ function optionsOf(state: SearchUrlState): SearchOptions {
     sort: state.sort,
   }
 }
-
 /** Reads the search state described by the current hash. */
 function readSearchState(): SearchUrlState {
   return searchStateFromParams(hashParams(window.location.hash))
 }
-
 interface SearchPageProps {
   /** Opens the trial detail view for an NCT id. */
   onOpenTrial: (nctId: string) => void
 }
-
-/** Search mode: query bar, filters, ranked results and index statistics. */
+/**
+ * Search mode: query bar, sticky filter rail, ranked results and index
+ * statistics.
+ *
+ * Desktop splits the page into a hairline-ruled rail and a results column;
+ * below 1024px the rail stacks above the results and its control group
+ * becomes a horizontal scroll-snap row.
+ */
 export function SearchPage({ onOpenTrial }: SearchPageProps) {
   const [initial] = useState(readSearchState)
   const [response, setResponse] = useState<SearchResponse | null>(null)
@@ -66,9 +71,7 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
   const [exporting, setExporting] = useState<SearchFormat | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
   const inFlight = useRef<AbortController | null>(null)
-
   const effectiveQuery = composeQuery(query, filters)
-
   const runSearch = useCallback(
     async (
       nextQuery: string,
@@ -122,7 +125,6 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
     },
     [],
   )
-
   // Re-run the search that a reloaded or shared link describes.
   const mounted = useRef(false)
   useEffect(() => {
@@ -130,7 +132,6 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
     mounted.current = true
     void runSearch(initial.query, initial.filters, optionsOf(initial))
   }, [initial, runSearch])
-
   // Back/forward and hand-edited hashes restore the state they describe.
   // Events that parse to the state already shown (e.g. a stale hash change
   // queued before mount) are ignored.
@@ -145,7 +146,6 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
     window.addEventListener('hashchange', handleHashChange)
     return () => window.removeEventListener('hashchange', handleHashChange)
   }, [query, filters, options, runSearch])
-
   // Keep the URL in step with the state, without flooding the history.
   useEffect(() => {
     const params = searchStateToParams({ query, filters, ...options })
@@ -155,14 +155,12 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
     )
     return () => window.clearTimeout(timer)
   }, [query, filters, options])
-
   const results = response?.results ?? []
-  const resultCountText = loading
+  const resultSummary = loading
     ? 'Searching…'
     : response
       ? `${results.length} result${results.length === 1 ? '' : 's'} for “${effectiveQuery}” in ${response.took_ms} ms`
       : 'Enter a search term to see trials.'
-
   /** Flushes the pending URL write and returns the absolute link. */
   function copyLink(): string {
     writeHashParams(
@@ -171,7 +169,6 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
     )
     return window.location.href
   }
-
   /** Fetches one export format and saves it under a TrialScope file name. */
   async function exportResults(format: SearchFormat) {
     if (effectiveQuery === '' || exporting !== null) return
@@ -196,7 +193,6 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
       setExporting(null)
     }
   }
-
   /** Focuses the search field; the hero's primary call to action. */
   function focusSearchField() {
     const input = document.getElementById('trial-search')
@@ -206,11 +202,9 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
     // centres the field under the sticky header when it is supported.
     input.scrollIntoView?.({ block: 'center' })
   }
-
   return (
     <>
       <Hero onSearch={focusSearchField} />
-
       <div className="container page-content">
         <section className="search-section" aria-labelledby="search-heading">
           <p className="mono-label search-section__kicker">Search</p>
@@ -221,76 +215,99 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
             onSearch={(next) => void runSearch(next, filters, options)}
             busy={loading}
           />
-          <Filters
-            values={filters}
-            effectiveQuery={effectiveQuery}
-            onChange={(next) => void runSearch(query, next, options)}
-            onClear={() => void runSearch(query, EMPTY_FILTERS, options)}
-          />
-          <AdvancedOptions
-            values={options}
-            onChange={(next) =>
-              void runSearch(query, filters, { ...options, ...next })
-            }
-          />
-          {rerankUnavailable && (
-            <p className="hint rerank-unavailable" role="status">
-              The reranker is not available on this server.
-            </p>
-          )}
-          <CopyLinkButton getLink={copyLink} />
         </section>
-
-        <p className="result-count" role="status" aria-live="polite">
-          {resultCountText}
-        </p>
-
-        <div className="export-actions" role="group" aria-label="Export results">
-          <span className="export-label">Export:</span>
-          {EXPORT_FORMATS.map((format) => (
-            <button
-              key={format}
-              type="button"
-              disabled={effectiveQuery === '' || exporting !== null}
-              onClick={() => void exportResults(format)}
-            >
-              {exporting === format
-                ? `Exporting ${format.toUpperCase()}…`
-                : `Export ${format.toUpperCase()}`}
-            </button>
-          ))}
-        </div>
-
-        {exportError && (
-          <p role="alert" className="error">
-            {exportError}
-          </p>
-        )}
-
-        {error && (
-          <p role="alert" className="error">
-            {error}
-          </p>
-        )}
-
-        {response && results.length === 0 && !loading && (
-          <p className="empty-state">
-            No trials matched “{effectiveQuery}”. Try a broader term or a
-            condition name.
-          </p>
-        )}
-
-        <section className="results" aria-label="Search results">
-          {results.map((result) => (
-            <ResultCard
-              key={result.nct_id}
-              result={result}
-              onOpenTrial={onOpenTrial}
+        <div className="search-layout">
+          <aside className="filter-rail" aria-label="Search filters">
+            <Filters
+              values={filters}
+              effectiveQuery={effectiveQuery}
+              onChange={(next) => void runSearch(query, next, options)}
+              onClear={() => void runSearch(query, EMPTY_FILTERS, options)}
+              showActiveSummary={false}
             />
-          ))}
-        </section>
-
-        <StatsPanel />
+            <AdvancedOptions
+              values={options}
+              onChange={(next) =>
+                void runSearch(query, filters, { ...options, ...next })
+              }
+            />
+            {rerankUnavailable && (
+              <p className="hint rerank-unavailable" role="status">
+                The reranker is not available on this server.
+              </p>
+            )}
+            <CopyLinkButton getLink={copyLink} />
+          </aside>
+          <div className="results-column">
+            <ResultsHeader
+              count={response ? results.length : null}
+              tookMs={response ? response.took_ms : null}
+              loading={loading}
+              summary={resultSummary}
+              filters={filters}
+              onRemoveFilter={(key) =>
+                void runSearch(query, { ...filters, [key]: '' }, options)
+              }
+              sort={options.sort}
+              onSortChange={(sort) =>
+                void runSearch(query, filters, { ...options, sort })
+              }
+            />
+            <div className="export-actions" role="group" aria-label="Export results">
+              <span className="mono-label export-label">Export</span>
+              {EXPORT_FORMATS.map((format) => (
+                <button
+                  key={format}
+                  type="button"
+                  className="export-button"
+                  disabled={effectiveQuery === '' || exporting !== null}
+                  onClick={() => void exportResults(format)}
+                >
+                  {exporting === format
+                    ? `Exporting ${format.toUpperCase()}…`
+                    : `Export ${format.toUpperCase()}`}
+                </button>
+              ))}
+            </div>
+            {exportError && (
+              <div role="alert" className="error">
+                <p className="mono-label error__label">Export failed</p>
+                <p>{exportError}</p>
+              </div>
+            )}
+            {error && (
+              <div role="alert" className="error">
+                <p className="mono-label error__label">Search failed</p>
+                <p>{error}</p>
+              </div>
+            )}
+            {response && results.length === 0 && !loading && (
+              <div className="results-empty">
+                <p className="mono-label results-empty__label">No matches</p>
+                <p className="results-empty__title">
+                  No trials matched “{effectiveQuery}”.
+                </p>
+                <p className="hint">
+                  Try a broader term or a condition name.
+                </p>
+              </div>
+            )}
+            {loading && <ResultsSkeleton />}
+            {!loading && results.length > 0 && (
+              <section className="results" aria-label="Search results">
+                {results.map((result, index) => (
+                  <ResultCard
+                    key={result.nct_id}
+                    result={result}
+                    rank={index + 1}
+                    onOpenTrial={onOpenTrial}
+                  />
+                ))}
+              </section>
+            )}
+            <StatsPanel />
+          </div>
+        </div>
       </div>
     </>
   )

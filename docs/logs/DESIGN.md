@@ -143,3 +143,128 @@ visible without scrolling.
 - `npm run build` -> green (`tsc -b` + Vite).
 - Manual browser check of dark and light, desktop and 360px, including the
   stat band's rendered colours; dev/preview servers were stopped afterwards.
+
+# Design track T3: search page - result entries, filter rail and stat strip
+- Date: 2026-12-09
+- Repo: /root/projects/trialscope (WSL2 Ubuntu)
+- Scope: `web/src/index.css`, `web/src/App.css`, `web/src/api.ts`,
+  `web/src/test/helpers.ts`, the search page and its components
+  (`SearchPage`, `ResultCard`, `Filters`, `AdvancedOptions`, `StatsPanel`),
+  two new components (`ResultsHeader.tsx`, `ResultsSkeleton.tsx`) and two new
+  test files. No server, Python or Rust changes.
+- Depends on T1 (tokens, base layer, fonts, ThemeToggle, rebrand) and T2
+  (header, hero, schematic, stat band).
+## What changed
+- Result entry (`ResultCard`): a grid row with a mono gutter (rank and NCT
+  id), a display title clamped to two lines, a mono metadata line
+  (status chip, phase, conditions, score), the snippet with `<mark>` as an
+  accent-soft fill under an accent rule, and the actions as underlined mono
+  micro-labels. Entries are separated by 1px rules - each row has
+  `border-top`, the list closes with a `border-bottom`; no background,
+  radius or shadow. Without a `rank` prop the gutter shows the id alone, so
+  the component still renders standalone.
+- Why-panel: the quiet disclosure keeps its `aria-expanded`/`aria-controls`
+  toggle and opens a small mono table, `term | field | contribution`, on
+  hairlines. The reranker subsection and its wording are unchanged.
+  `api.ts` now types the fields the server already sends
+  (`field`, `tf`, `weight`) as optional, because the export path and older
+  fixtures omit them; the field cell falls back to an em dash.
+- Filter rail: the filters are an `aside` before the results column, ruled
+  and sticky at 1024px+. Below 1024px the rail stacks above the results and
+  the control group is one horizontal scroll-snap row (`scroll-snap-type: x
+  mandatory`, 11rem items). Every existing control and behaviour is kept:
+  five fields, clear, advanced toggles, copy link, query debug.
+  `Filters` gained `showActiveSummary` (default `true`): the search page owns
+  the active-filter summary in the results header, standalone uses keep the
+  inline list and the clear action.
+- Results stat strip (`ResultsHeader`): a mono `Results` label, the count in
+  Archivo black display type in the accent, a mono trial/trials unit,
+  `took_ms` as a mono readout, the sort select inline (moved out of Advanced
+  options; same `search-sort` id and "Sort by" label), and the active filters
+  as removable mono pill chips with `Remove filter: <label>: <value>`
+  accessible names. The full sentence `N result(s) for "q" in T ms` remains
+  the polite live region's text (visually hidden once settled), so a screen
+  reader hears count, query and latency exactly once.
+- States: zero results is a ruled block with a `No matches` mono label and
+  the existing sentence; loading is three card-shaped skeleton rows (mono
+  gutter, title, meta and snippet lines) in an `aria-hidden` block while the
+  live region says "Searching…"; errors are a hairline-left rule with a mono
+  label instead of a filled box.
+- Index statistics: a ruled stat strip - mono labels, display numbers with
+  tabular figures, the corpus size as the one accent figure, the snapshot
+  date in mono so it never wraps mid-value, and the latency percentiles and
+  histogram in mono (bars in `--color-text-subtle`, square corners).
+## Tokens used
+Colour roles only: `--color-bg`, `--color-surface`, `--color-surface-2`,
+`--color-text`, `--color-text-muted`, `--color-text-subtle`,
+`--color-border`, `--color-border-strong`, `--color-accent`,
+`--color-accent-soft`, `--color-accent-soft-border`, `--color-accent-text`,
+`--color-on-accent`, the success/warn/danger triples for the status tones,
+`--color-danger`. Type and layout: `--font-display` (Archivo Variable),
+`--font-mono` (JetBrains Mono Variable), `--text-display-3/4`,
+`--text-heading`, `--text-small`, `--text-mono-label`,
+`--tracking-display/heading/label`, `--weight-medium/semibold/bold/black`,
+the `--space-*` scale, `--radius-card` (0), `--radius-control` (4px),
+`--radius-pill` (999px), `--border-hairline`, `--layout-max`,
+`--layout-gutter`, `--measure`, `--z-dropdown`, `--duration-fast`,
+`--ease-standard`. No new tokens were added.
+## Behaviour adjustments
+1. Sort moved from the Advanced options disclosure to the results header.
+   The control keeps its `search-sort` id and "Sort by" label, and changing
+   it still re-runs the search with the same `sort` parameter.
+2. The active-filter list moved from the filter fieldset to the results
+   header as removable chips. The rail keeps "Clear filters"; selecting a
+   control still re-searches, and removing a chip re-searches with that one
+   field reset. No filter behaviour changed.
+3. The card no longer prints `Phase: Phase 2`: `formatPhase` already returns
+   "Phase 2", so the metadata line reads `Phase 2` once. The existing
+   `/Phase 2/` assertions still cover it.
+4. While a search is in flight the list shows skeleton rows instead of the
+   previous response; the live region keeps announcing "Searching…".
+5. The results header is a `div`, not a `header`: a `header` inside `main`
+   is mapped to the banner landmark by the accessibility tree
+   implementation the tests use, which gave the page two banners.
+6. The rail is `position: sticky` with `max-height: calc(100dvh - 7rem)` and
+   `overflow-y: auto` at 1024px+, because a rail taller than the viewport
+   would pin its top and put its own lower controls out of reach.
+7. A failed rerank still turns the toggle off and keeps its status hint; the
+   hint now lives in the rail under the advanced disclosure.
+## Data contract
+The card renders only fields the API returns: `nct_id`, `title`, `status`,
+`phase`, `conditions[]`, `snippet` (only `<mark>` survives the existing
+`renderSnippet` parser), `score`, and
+`explanation { terms[] {term, field, idf, tf, contribution, weight},
+reranker? }`. The why table uses `term`, `field` and `contribution`; `idf`,
+`tf` and `weight` are typed but not shown, keeping the disclosure small.
+## Responsive rules
+Mobile-first, reusing the T2 breakpoints:
+- Base/360: one column; rail above results; filter controls in a scroll-snap
+  row; card gutter inline above the title; stat strip wraps 2-up.
+- 768: results header splits into count/sort columns with the chips below;
+  the card becomes an 8.5rem gutter plus body.
+- 1024: `.search-layout` is `minmax(0, 17rem) minmax(0, 1fr)`; the rail is
+  sticky and its controls stack in one column; snap is switched off.
+- 1280: unchanged from T2 (display type at full size).
+## Accessibility
+- axe: zero violations on the search page with results, chips and the sort
+  control in dark and light (`SearchPageRedesign.test.tsx`); the existing
+  whole-app axe tests in both themes still pass.
+- Status keeps its shape glyph and its text, so meaning never rests on colour
+  alone; the chip is a mono pill using the gated tone pairs.
+- The visible count and latency figures are decorative (`aria-hidden`); the
+  live region carries the complete sentence.
+- Each chip is a button named `Remove filter: Status: Recruiting`; the sort
+  label is associated with its select; the rail is one labelled
+  complementary landmark; the why table has a caption and scoped headers.
+- Contrast comes from token pairs gated at AA by `tokens.test.ts`; the
+  snippet mark is `--color-text` on `--color-accent-soft`.
+- Manual browser check in Brave at 1536x702 and emulated 360x800, dark and
+  light, against a throwaway fixture API on :8080. Verified: two-column rail
+  and sticky behaviour, chips removing a filter, the why table, skeleton
+  geometry, stat-strip wrapping, and no horizontal overflow at 360px. The
+  fixture and preview servers were stopped and the tab closed afterwards.
+## Verification
+- `npm run lint` -> clean.
+- `npm test` -> 25 files, 176 tests passed (was 163; +13: 9 search-page and
+  card tests, 4 stylesheet contracts).
+- `npm run build` -> green (`tsc -b` + Vite).
