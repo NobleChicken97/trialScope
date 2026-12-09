@@ -42,7 +42,7 @@ The reranker rows (CP19-v2) were measured on `beir_eval` runs produced before
 the 2026-12-09 duplicate-term change, so their candidate pools differ from
 what the current evaluator produces. They are not re-measured here; re-run the
 CP19 pipeline before quoting them against the new BM25 baseline
-([CP-PARITY](logs/CP-PARITY.md) lists this as a follow-up).
+([CP-PARITY](../logs/CP-PARITY.md) lists this as a follow-up).
 
 ## Index and corpus
 
