@@ -433,6 +433,31 @@ export function AboutPage() {
                 significant.
               </p>
             </article>
+
+            <article className="loss-card">
+              <p className="mono-label loss-card__kicker">
+                Eligibility / TREC-PM 2019
+              </p>
+              <h3>Matching</h3>
+              <p className="loss-card__figure loss-card__figure--down">
+                0.0755
+              </p>
+              <p className="loss-card__compare">
+                F1 vs a 0.072 always-eligible baseline
+              </p>
+              <p className="mono-label loss-card__detail">
+                12,994 judged pairs / precision 0.039
+              </p>
+              <p className="loss-card__note">
+                The verdict does not rank: a trial in the likely-eligible group
+                is about as likely to be eligible as one in the
+                likely-ineligible group. What it does do is exclude safely -
+                0.41% false exclusions, 99.7% exclusion precision - after
+                over-broad condition slots, <code>non-</code> splitting, age
+                bounds read from non-age text and generic negated slots were
+                fixed. Treat it as a filter, not a recommendation.
+              </p>
+            </article>
           </div>
 
           <p className="about-loss__note">
