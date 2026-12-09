@@ -110,6 +110,28 @@ safe exclusion filter, not a ranker. Grade-1 recall fell from 20.3% to 5.5%:
 that is the measured price of the safety gate. The next F1 step is the
 disease/biomarker gate or the LLM adjudicator, not another threshold.
 
+## Full registry at scale (measured 2026-12-09)
+
+Streamed from the v2 API directly into the store (no raw JSONL on disk), then
+built and served. Full detail: docs/logs/CP-SCALE.md.
+
+| Measure | 9k | 100k | 615k (full) |
+|---|---|---|---|
+| Store | 12.9 MiB | 144.2 MiB | 888.3 MiB |
+| Index | 23.1 MiB | 243.9 MiB | 1501.9 MiB |
+| Build time | 9.06 s | 59.41 s | 396.92 s |
+| Build peak RSS | 196.4 MiB | 219.4 MiB | 260.8 MiB |
+| Server idle RSS | 123.5 MiB | 505.2 MiB | 2.06 GiB |
+| Server RSS after 10 queries | 277.7 MiB | 715.0 MiB | 2.28 GiB |
+| Cold p50 / p95 | 3.99 / 18.45 ms | 15.06 / 78.24 ms | 583 / 2876 ms |
+
+Segment density: 98 segments at the old 2 M posting budget, 25 at 8 M. The
+25-segment build cut cold p50 from 746 ms to 139 ms and the index from 1.5 GiB
+to 1.15 GiB, which is why 8 M is now the builder default.
+
+Verdict: indexing scales; serving does not yet. The full registry needs 8 GiB of
+RAM and serves in hundreds of milliseconds rather than the tens the PRD targets.
+
 ## Test suites (snapshot; these change every commit)
 
 Use `cargo test --workspace`, `pytest python/tests` and `npm test` for the
