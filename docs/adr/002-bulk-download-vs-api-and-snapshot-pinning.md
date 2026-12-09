@@ -1,6 +1,6 @@
 # ADR 002: Bulk download versus API and snapshot pinning
 
-- Status: Accepted (2026-12-06); the full bulk snapshot is still blocked by the storage ledger
+- Status: Accepted (2026-12-06); superseded in part 2026-12-09 - the storage cap was raised to 40GB, so the full snapshot is no longer blocked by disk
 - Related: PRD v1.1 sections 4.2, 4.5, 7.1 and 24, `docs/logs/CP1.md`,
   `docs/logs/CP3.md`, `docs/formats.md` section 2, `docs/runbooks/refresh-snapshot.md`,
   `scripts/fetch_registry.sh`, `scripts/fetch_registry_sample.py`, `ATTRIBUTION`

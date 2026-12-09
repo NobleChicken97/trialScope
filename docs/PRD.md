@@ -50,6 +50,8 @@ G8. Use public data and your own code only, with no connection to any employer's
 4.2 Storage budget (hard cap 16GB locally, including WSL and Docker files)
 The cap is 16GB total and it includes the WSL2 virtual disk and Docker Desktop image storage. It does not grow beyond 16GB: if a category needs more, evict from another category. Measure at checkpoint 1 and keep the ledger current.
 
+*Amendment 2026-12-09:* the cap is now 40GB (CI gate 38GB). The 16GB figure was set before the machine's free space was measured; the filesystem reports ~951GB free and the virtual disks are sparse, so the cap was blocking work without protecting anything. The decision and its rationale are recorded in docs/checkpoints.md and scripts/disk_report.sh is the single source of truth.
+
 | Category | Hard cap |
 |---|---|
 | Raw ClinicalTrials.gov bulk download | 3GB (delete or archive to S3 after parsing) |

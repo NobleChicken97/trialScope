@@ -71,7 +71,7 @@ touches is red.
 | Labeling scope | Start with 75-100 trials, parser pre-annotation, kappa on 10% | Expand to 150-200 only if error bars demand it. |
 | Quality gates | Pre-registered above | Set before any baseline run. |
 | Timeline format | Checkpoints (this document) | PRD v1.1 section 18 is checkpoint-based. |
-| Storage cap | 16GB total, including WSL2 and Docker virtual disks | CI check at 15GB. The cap does not grow beyond 16GB. |
+| Storage cap | 40GB total, including WSL2 and Docker virtual disks | Raised from 16GB on 2026-12-09 after measuring ~951GB free; CI check at 38GB. See the notes below. |
 | Defaults applied | Rust core, Python parser, PubMed off, sharding off, MeSH/RxNorm/ICD only, CloudFront domain, positions on title/summary/eligibility | Full register in docs/PRD.md section 22 and docs/PLAN.md section 7. |
 
 ## Notes on gate changes and exceptions

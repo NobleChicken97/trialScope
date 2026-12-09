@@ -1,6 +1,6 @@
 # Limitations
 
-An honest list of what browsPriv does not cover or has not measured. Every
+An honest list of what TrialScope does not cover or has not measured. Every
 number is measured in this repository (2026-12-06, WSL2 Ubuntu) or marked TBD.
 The safety and privacy policy is in docs/safety.md.
 

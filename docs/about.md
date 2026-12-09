@@ -1,6 +1,6 @@
-# About browsPriv
+# About TrialScope
 
-browsPriv (working name; formerly TrialScope) is a from-scratch search and
+TrialScope (formerly browsPriv) is a from-scratch search and
 eligibility-matching engine over the public ClinicalTrials.gov registry. It
 builds its own inverted index, ranks with BM25F-style scoring, parses each
 trial's free-text inclusion and exclusion criteria into structured rules, and

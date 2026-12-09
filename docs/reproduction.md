@@ -2,7 +2,9 @@
 
 How to rebuild the index and rerun the benchmarks. Commands are the ones
 recorded in docs/logs/ and docs/runbooks/; results are in docs/benchmarks/.
-Everything runs on the 9,000-study sample: the full registry snapshot is blocked by the storage ledger.
+Everything runs on the 9,000-study sample by default. The full registry (615,197
+studies) also fits locally now that the storage cap is 40GB; see
+docs/ROADMAP.md wave 0 for its status.
 
 ## Prerequisites
 
