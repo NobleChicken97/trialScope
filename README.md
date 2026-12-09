@@ -24,6 +24,7 @@ Measured on the 9,000-study registry sample. Every number here is traceable to a
 | **nDCG@10 on TREC Clinical Trials 2021** (375,580 trials, 75 patient queries, 35,832 judgments) | **0.4349 vs Lucene 0.3644 at matched k1/b** for the shipped system (+0.0706 [0.027, 0.115], p=0.0024), and 0.3652 vs 0.2928 at Lucene's default parameters. The gain is the served rule that scores a repeated query term once, not a better BM25: at Lucene's own query-term-frequency weighting our engine is 0.0302 behind (0.3342 vs 0.3644) |
 | nDCG@10 with reranker (CV) | nfcorpus no gain; scifact +0.0339 ± 0.0266 (paired t = 2.85) |
 | Eligibility parser (LLM-proxy labels, not hand labels) | kind macro F1 0.778 / 0.789 (two independent annotators); negation ~96%; condition recall 0.49; calibrated confidence ECE 0.013-0.022 |
+| **Eligibility matching on official judgments** (TREC-PM 2019, 12,996 patient-trial pairs) | **F1 0.074 for eligible-vs-not** (trivial always-eligible baseline 0.072) and a **21.9% false-exclusion rate**: the verdicts carry almost no signal on this data. No unknown-count threshold makes exclusion both safe and useful. Causes diagnosed: over-broad condition slots, age bounds read from non-age text, generic negated slots, and no biomarker field. This is the honest state of the differentiator |
 | Server memory | 102 MB RSS at 9k, 469 MB at 100k trials (full-registry extrapolation ~2.8 GB) |
 | Monthly cost | TBD actual; staging is deployed and runs on free-plan credits (expire 2027-01-13) within a 10 USD/month budget alarm |
 

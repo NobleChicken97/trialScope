@@ -83,6 +83,24 @@ CP19 pipeline before quoting them against the new BM25 baseline
 | Condition slot recall | 0.49 | docs/logs/CP14-16-parser-v2.md |
 | Calibration ECE | 0.013-0.022 | docs/logs/CP14-16-parser-v2.md |
 
+## Eligibility matching on official judgments (TREC-PM 2019)
+
+Measured through the real `POST /api/v1/match` endpoint over 12,994 judged
+patient-trial pairs. Full method: docs/benchmarks/eligibility-trec-pm.md.
+
+| Metric | Value |
+|---|---|
+| F1, eligible vs not-eligible | 0.074 (trivial always-eligible baseline 0.072) |
+| F1, eligible vs explicitly excluded | 0.342 |
+| False-exclusion rate (eligible predicted ineligible) | 21.9% |
+| Recall on eligible | 0.781 |
+| Eligible share in `likely_eligible` / `possibly` / `likely_ineligible` | 4.3% / 3.9% / 3.3% (base rate 3.7%) |
+| Best safe operating point found | none - at unknown_count <= 2 the false-exclusion rate falls to 0.4% but only 0.68% of pairs are excluded |
+
+Interpretation: the parser classifies criteria reasonably (F1 0.778 above) but the
+end-to-end verdict does not discriminate on this data. The causes are diagnosed
+in the benchmark page, not hand-waved.
+
 ## Test suites (snapshot; these change every commit)
 
 Use `cargo test --workspace`, `pytest python/tests` and `npm test` for the
