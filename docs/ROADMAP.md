@@ -9,6 +9,19 @@ Companion documents: [checkpoints.md](checkpoints.md) (gates),
 [research/AUDIT.md](research/AUDIT.md) (what is weak today),
 [PRD.md](PRD.md) (the original product spec).
 
+## Progress (updated as items land)
+
+| Item | Status | Evidence |
+|---|---|---|
+| T1 design foundation | **DONE** | 143 web tests, 44 contrast checks |
+| T2 header/nav/hero/schematic | **DONE** | 163 web tests, browser-verified at 3 widths |
+| 0.1 TREC acquisition | **DONE** | 5 collections; trec-ct-2021 corpus 375,580 docs; 35,832 + 40,203 qrels |
+| 0.3 TREC evaluation | in progress | first on-task run under way |
+| 0.5.1 parser v2 deployed | **DONE** | PARSER_VERSION 2.0.0, unstructured 39.8% -> 11.8%, live confidences 0.92/0.98 |
+| 0.5.6 docs truth pass | **DONE** | claims check 30/30, ADRs 015/017 fixed, Cargo comment corrected |
+| 1.1 significance tooling | **DONE** | 29 tests; nfcorpus delta -0.0126 [-0.024,-0.003], p=0.0026 |
+| 0.5.4 security hardening | in progress | Terraform plan pending approval |
+
 ## Principles
 
 1. **Measure before claiming.** A wave that adds a capability is not done until
