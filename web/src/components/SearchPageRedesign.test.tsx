@@ -80,7 +80,7 @@ describe('SearchPage editorial layout', () => {
       </main>,
     )
     await screen.findByText('1,000')
-    const rail = screen.getByRole('complementary', { name: 'Search filters' })
+    const rail = screen.getByRole('region', { name: 'Search filters' })
     expect(within(rail).getByLabelText('Status')).toBeInTheDocument()
     expect(within(rail).getByLabelText('Age (years)')).toBeInTheDocument()
     expect(within(rail).getByLabelText('Sex')).toBeInTheDocument()

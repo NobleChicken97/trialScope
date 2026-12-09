@@ -698,3 +698,236 @@ closed afterwards.
   redesign contracts, table traceability, stats summary/axe and stylesheet
   contracts).
 - `npm run build` -> green (`tsc -b` + Vite).
+
+# Design track T7: responsive, motion and delivery pass across every page
+
+- Date: 2026-12-09
+- Repo: /root/projects/trialscope (WSL2 Ubuntu)
+- Scope: `web/src/index.css`, `web/src/App.css`, `web/src/styles/base.css`,
+  `web/index.html`, `web/vite.config.ts`, four JSX files (App, SearchPage,
+  TrialDetail, plus the one SearchPageRedesign assertion the landmark change
+  moves) and a new stylesheet contract (`web/src/styles/responsive.test.ts`).
+  No server, Python, Rust or data changes. `crates/` and `data/` untouched.
+- Depends on T1-T6. No new dependency: the motion layer is CSS, and the audit
+  tooling was a throwaway script (Chrome DevTools Protocol over the installed
+  Chrome, no npm package).
+
+## Method: a real browser, not jsdom
+
+jsdom cannot compute layout, so the audit ran against the production build in
+headless Chrome (Windows Chrome, driven over CDP by Node 26), with the built
+app served from WSL (`python3 -m http.server`). A script installed with
+`Page.addScriptToEvaluateOnNewDocument` replaced `fetch` before the app bundle
+ran, so the pages rendered with realistic volume: 6 search hits with a
+250-character title, 3 match groups with 6-8 criteria each, a 14-criterion
+trial record with long eligibility text, and the 5-figure stats strip with a
+latency histogram. Nothing was stubbed inside the app itself.
+
+For every route x width (4 x 7 = 28 measurements) the audit recorded:
+`documentElement.scrollWidth` against `innerWidth`; every element whose box
+crossed the viewport edge (excluding descendants of intentional scroll
+containers); every `nowrap` box whose content was wider than its box; every
+interactive element under 24 x 24; and the computed grid template of each
+landmark layout. It then pressed Tab 33 times with real key events and
+recorded the focus ring and on-screen state of each stop.
+
+## Breakpoint matrix
+
+The ladder is mobile-first. "Holds" below means: no page-level horizontal
+scroll, no clipped text, no control under 24px, focus reachable at every stop.
+
+| Width | Header | Hero / stat band | Search page | Match page | Trial sheet | About / stats |
+| --- | --- | --- | --- | --- | --- | --- |
+| 360 | Two rows: brand + actions, nav row below; nav 328/328 | Hero fills `100dvh - 8.5rem` (504px at 360x640: h1 bottom 432, CTA 590); stat band 2x2, 159px cells | Search field stacks, button full width; filters 2x2 grid (153px cells) instead of a 928px scroll row; results header one column | Form one column; extracted editor is a card per field; verdicts stacked, 318px | Full-height sheet, 360px wide, spec table single column | Long-read single column; 35-row table scrolls in a named region (608px at 12px); loss ledger 1 column |
+| 390 | Same, 358/358 | 504-708px hero; stat band 2x2, 174px | Filters 2x2 (168px) | Same as 360 | 390px sheet | Same |
+| 768 | Two rows, 707/707 | Hero opens (`100dvh - 9rem`); stat band 2x2, 341px | Filters become the scroll-snap row (928px in 707, partial next control visible); results header splits count/sort | Form rows become label + field (160px + rest); extracted table is a real table again; verdicts stacked | 736px sheet, two columns from 1024 only | Label column stacks (<=840); loss ledger 2 columns 341px each |
+| 1024 | One row: brand, centred nav, actions; 57px tall | Hero 756px; stat band 4 across, 218px | Rail is a sticky 272px column; results 632px; filters stack | Profile 432 + verdicts 464 | Two columns: 19rem spec + record | Label column 176px + 736px body; table fits exactly |
+| 1280 | Same | 250px stat cells | Results column 760px | Verdicts 592px | Sheet 1152px | Body 864px |
+| 1536 | Same | Stat band 4 across | Sheet widens to 78rem (1248px); results 856px | Same, 592px | Sheet still 1152px (reading measure) | Body 864px; **stats strip returns to 5 columns** (171px cells) |
+| 1920 | Same | 4 across, 1152-1344px band | Sheet widens to 84rem (1344px); results 952px | Same | Same | Body 864px; 5-col stats, 190px cells |
+
+Rules that implement the ladder (all in the shipped CSS, all covered by
+`styles/responsive.test.ts`):
+
+- `.container` 72rem, widened to 78rem at 1536 and 84rem at 1920. The dialog
+  keeps `min(var(--layout-max), 100%)`, so the page grows while the spec
+  sheet stays at a reading measure.
+- `.filter-grid`: flex scroll-snap row by default, 2x2 grid at <=560.
+- `.extracted-table`: a real table from 561px, a per-field card grid at <=560
+  (label + source, confidence + Remove, full-width editor).
+- `.stats-strip`: 5 columns, 3 columns at <=1535, 2 columns at <=639, with the
+  hairline/border reset per row so the rules stay correct at every count.
+- `.measured-table`: 46rem at >=561, 38rem at 12px at <=560, with wrapping
+  source paths; the wrapper keeps `overflow-x: auto` and `tabindex="0"`.
+- `.about-section` 11rem label column, single column at <=840; `.loss-grid`
+  2 columns, single at <=720.
+
+## What the audit found and what changed
+
+Measured before -> after (all 28 route x width rows):
+
+1. **Match form 29px past the sheet at 360.** Once the extracted-fields panel
+   rendered, the form measured 357px inside a 318px column and the page
+   scrolled horizontally by 23px. Cause: the form is a grid item with
+   `min-width: auto`, so the extracted table's min-content width propagated
+   up. Fix: `min-width: 0` on `.match-form` and `.extracted-panel`; the table
+   then scrolls or reflows on its own. Now 318px, overflow 0.
+2. **Extracted editor unusable at 360.** Four columns left the value input
+   45px wide ("metastati", "vemurafe"). It is an editor, not a reference
+   table, so at <=560 each row is a card: field and source on line one,
+   confidence and Remove beside them, the editable value full width below.
+3. **Filter row hid two of four controls at 360.** The scroll-snap strip was
+   928px inside a 328px sheet. At <=560 it is a 2x2 grid; the strip returns
+   for tablets, where 707px shows two controls plus a partial third.
+4. **Index statistics clipped at 1024 and 1280.** `214,883` and
+   `v1.1-2026-12-06` were cut by 5-34px in a 124-152px fifth-of-a-strip cell.
+   The strip sits in the results column, so it cannot afford five columns
+   until 1536. It now uses 3 columns below that, and the version/date labels
+   are 13px mono instead of 14px.
+5. **The measured table asked for 128px too much scroll at 360.** 46rem ->
+   38rem plus 12px type and wrapping source paths; the scroll region stays
+   focusable and named.
+6. **Seven interactive families were under the 24px target size**: result
+   actions (13px), row-remove/criteria-toggle (13px), nav links (17px), the
+   wordmark (18px), "How it works" (22px), the chip remove button (20px) and
+   the registry link (20px). All are 24px now, with no added fill: the
+   underline stays the visible mark. The two exceptions left are the 13px
+   checkbox inside its own `<label>` (the label is the hit area) and inline
+   links inside prose, both WCAG 2.5.8 exemptions.
+7. **1920 was a 1152px column in a sea of canvas.** The sheet widens at 1536
+   and 1920; the About reading measure and the dialog do not.
+
+## Motion inventory
+
+Four animations, all one-shot, all transform/opacity only (CLS stays 0). No
+parallax, no loop, no scroll-triggered animation.
+
+| Name | Element | Trigger | Timing | Purpose |
+| --- | --- | --- | --- | --- |
+| `hero-rise` | eyebrow, h1, lede, actions | first paint | 320ms `--ease-out`, 0/40/80/120ms stagger, 8px rise | Carries the eye from the eyebrow fact to the headline, lede and primary action in reading order; the page opens on a numerical claim and the stagger says which number to read first |
+| `scrim-in` | `.modal-backdrop` | dialog open | 160ms `--ease-standard`, opacity | Separates the two layers before the sheet arrives; without it the page appears to blink into a new view |
+| `sheet-in` | `.modal` | dialog open | 200ms `--ease-out`, opacity + 8px rise | Reads as a sheet arriving over a live page rather than a document swap; no scale, because shrinking the page behind a dialog is theatre |
+| `skeleton-in` | `.skeleton-bar` | results loading | 320ms `--ease-out`, opacity 0.35 -> 1 | Acknowledges the placeholder once. It replaces the old `skeleton-pulse` infinite alternate, which was motion for its own sake and competed with the content that replaced it |
+
+Hover and focus: 120ms `--duration-fast` colour/background/border transitions
+on buttons, links, nav links, the wordmark, the secondary CTA, the theme
+toggle, chips, export buttons and table row controls. Inputs transition
+border-colour on focus. Nothing moves on hover; the design's feedback is
+colour and rules, not translation.
+
+Reduced motion: every entrance is authored inside
+`@media (prefers-reduced-motion: no-preference)`, and `base.css` keeps a
+belt-and-braces `@media (prefers-reduced-motion: reduce)` override
+(`animation: none !important`, `animation-delay: 0ms`, transitions 0.01ms,
+`scroll-behavior: auto`). Verified in Chrome with `Emulation.setEmulatedMedia`:
+with reduce, `.hero__title` computes `animation-name: none`, delay `0s`,
+opacity `1`; with no-preference it computes `hero-rise`, `0.32s`, `0.04s`.
+Content is never hidden waiting for an animation, because no rule sets
+`opacity: 0` outside the animation itself.
+
+## Performance
+
+Production build (`npm run build`, Vite 5.4.21, 69 modules):
+
+| Artifact | Raw | Gzip |
+| --- | --- | --- |
+| `index.html` | 2.00 kB | 0.94 kB |
+| `index-*.css` | 79.67 kB | 12.66 kB |
+| `index-*.js` | 242.03 kB | 73.91 kB |
+| `archivo-latin-wght-normal.woff2` | 34.93 kB | (woff2, already compressed) |
+| `jetbrains-mono-latin-wght-normal.woff2` | 40.40 kB | (woff2, already compressed) |
+| All 9 emitted font files | 167.02 kB | - |
+
+Initial load for an English reader: **6 requests** (HTML, CSS, JS, two
+preloaded fonts, favicon) and about **163 kB compressed** (12.66 + 73.91 +
+0.94 + 75.33 + 0.54). The other seven font subsets stay unicode-range-gated
+and were never requested; the browser's resource-timing log showed exactly
+the two latin woff2 files.
+
+What changed for delivery:
+
+- Both variable fonts are preloaded in `index.html` with
+  `rel="preload" as="font" type="font/woff2" crossorigin`. Vite rewrites the
+  two `href`s to the hashed asset URLs, and they match the `url()` in the
+  built CSS exactly, so the preload is not a duplicate download.
+- `build.assetsInlineLimit: 0`: Vite was inlining the two smallest woff2
+  subsets as base64 into the render-blocking stylesheet (79.38 kB raw /
+  14.77 kB gzip). Moved out, the stylesheet is 12.66 kB gzip (-2.11 kB
+  on the blocking request) and the unused subsets are separate files that
+  nothing fetches.
+- Render path: one render-blocking stylesheet (12.7 kB gzip), one deferred
+  module (73.9 kB gzip), one inline theme script that must stay synchronous to
+  avoid a flash of the wrong palette. No other blocking requests.
+- CSS audit: a selector-usage scan over every product `.tsx` found one
+  genuinely unreferenced utility (`.hairline-rule`, 262 B, kept as a
+  documented base utility). Every other "unused" class is built by template
+  (`status-badge--${tone}`, `verdict-panel--${tone}`, `arch-node--${muted}`),
+  so there is no dead selector block worth deleting.
+
+Local paint numbers (headless Chrome, unthrottled, `python3 -m http.server`
+therefore **no compression on the wire**): FCP 316ms at 360 and 1920, in both
+themes; CLS 0.00 at every size; DOMContentLoaded 158ms, load 161ms. These are
+loopback numbers with no CPU or network throttling: useful as a floor and as
+a CLS check, not as field data.
+
+Not measurable here, and why:
+
+- **No Lighthouse run.** Lighthouse is not installed in this WSL image and the
+  brief rules out new dependencies; `npx lighthouse` would also download a
+  package plus a second Chrome. So there is no Lighthouse performance score,
+  no simulated-throttling trace and no per-audit opportunity list.
+- **No LCP number.** The audit injects mock results after load, so the
+  largest-contentful candidate is repeatedly replaced by data that a real
+  server would have delivered with the first response; the 3.76s observed at
+  1920 is an artifact of that injection, not a paint problem. FCP is stable
+  and reported above.
+- **No INP/TBT.** No interactions were scripted beyond focus, so there is no
+  interaction-latency sample.
+- **No real-network numbers.** Everything ran on loopback against the
+  uncompressed build output; use the gzip column above for transfer estimates.
+
+## Accessibility
+
+- axe-core (the version pinned by `jest-axe`) run **in Chrome**, not jsdom, on
+  all four routes at 360 and 1920, in dark and light: **16 runs, 0
+  violations**. Because it ran in a browser, `color-contrast` was actually
+  evaluated rather than returned as "incomplete"; the only incomplete entries
+  are SVG `<text>` inside the two schematics, where axe cannot compute a
+  background under the glyph (unchanged from T6; the token contrast test
+  covers those colours).
+- Three structural findings the jsdom suite could not see, all fixed:
+  - the safety banner sat in a bare `<div class="container">` outside every
+    landmark (`region`). It now lives at the top of `<main>`, which also makes
+    it reachable with the skip link and hidden with the page when a trial
+    sheet prints.
+  - the filter rail was an `<aside>` inside `<main>`
+    (`landmark-complementary-is-top-level`). It is a named `role="region"`
+    now, and the one component test that queried `complementary` was updated.
+  - the registry eligibility `<pre>` scrolls 24rem of text but could not take
+    focus (`scrollable-region-focusable`). It is focusable and labelled.
+- Keyboard at 360, per page: the first four stops are Skip to main content,
+  the wordmark, Search, Match; on every page all 15-33 stops were on screen
+  and every one had a non-zero focus ring. The trial sheet traps Tab inside
+  the dialog, closes on Escape and restores focus to the trigger.
+- `App.test.tsx` still asserts the safety banner's `note` role; moving it
+  inside main does not change its role or text.
+
+## Verification
+
+- `npm run lint` -> clean.
+- `npm test` -> 32 files, 240 tests passed (was 222 at T6; +18: the
+  responsive/motion/delivery contract file, including the extracted-editor
+  card rule).
+- `npm run build` -> green (`tsc -b` + Vite), sizes above.
+- Browser audit: 28 route x width measurements (search, match, about, detail
+  at 360/390/768/1024/1280/1536/1920) -> 0 overflowing elements and 0 clipped
+  text boxes; 16 axe runs -> 0 violations; 4 tab-order traces at 360 -> 0
+  off-screen stops, 0 stops without a focus ring.
+- Print: `Page.printToPDF` on the open trial sheet at 1024px produced 5 A4
+  pages with the sheet's type and rules; the print block now pins
+  `animation: none; opacity: 1; transform: none` on the sheet and scrim so a
+  print taken during the 200ms entrance cannot capture them mid-flight.
+- Motion: computed styles read back under both `prefers-reduced-motion`
+  values; `hero-rise` is active only under `no-preference`.
+- Unchanged and re-checked: no `infinite` animation remains anywhere in
+  `index.css` or `App.css`; `styles/responsive.test.ts` fails if one is added.

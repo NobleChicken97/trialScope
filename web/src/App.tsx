@@ -47,11 +47,14 @@ export default function App() {
         </div>
       </header>
 
-      <div className="container">
-        <SafetyBanner />
-      </div>
-
       <main id="main" tabIndex={-1}>
+        {/* The safety statement is page content, not chrome: it lives inside
+            main so it sits in a landmark (axe `region`), stays reachable by
+            the skip link, and is hidden with the rest of main when a trial
+            sheet is printed. */}
+        <div className="container">
+          <SafetyBanner />
+        </div>
         {route === 'search' && <SearchPage onOpenTrial={openTrial} />}
         {route === 'match' && (
           <div className="container page-content">

@@ -116,7 +116,15 @@ function EligibilitySchematic({
           <figcaption className="mono-label">
             As registered · registry text
           </figcaption>
-          <pre className="eligibility-text">
+          {/* A scrollable region needs keyboard access: 24rem of registry text
+              is taller than a phone viewport, so the pre takes focus and
+              scrolls with the arrow keys (axe scrollable-region-focusable). */}
+          <pre
+            className="eligibility-text"
+            tabIndex={0}
+            role="region"
+            aria-label="Eligibility criteria text, scrollable"
+          >
             {segments.map((segment, index) =>
               segment.criterion === null ? (
                 <Fragment key={index}>{segment.text}</Fragment>

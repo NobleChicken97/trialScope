@@ -4,11 +4,18 @@
    styles/tokens.css.
 
    Breakpoints are mobile-first; 360px is the base canvas:
-   - base: phones from 360px. Header wraps to two rows, stats are 2x2 and the
-     compact schematic is shown.
-   - 768px: tablet. Hero rhythm opens up; the compact schematic is still used.
+   - base (360-560): phone. Header wraps to two rows, the search field stacks,
+     the filter controls are a 2x2 grid (no nested horizontal scroll), stats
+     are 2x2 and the compact schematic is shown.
+   - 561-767: the filter controls become a scroll-snap row.
+   - 768px: tablet. Hero rhythm opens up; the results header splits into count
+     and sort columns; the compact schematic is still used.
    - 1024px: desktop. Single-row header, wide schematic, stats in one row.
-   - 1280px: wide. Schematic fine print appears; display type at full size. */
+   - 1280px: wide. Schematic fine print appears; display type at full size.
+   - 1536px: the sheet widens to 78rem and the index stats strip returns to
+     five columns.
+   - 1920px: the sheet widens to 84rem.
+   The measured matrix is in docs/logs/DESIGN.md. */
 
 .app-shell {
   display: flex;
@@ -74,6 +81,11 @@
 .wordmark {
   grid-area: brand;
   justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  /* WCAG 2.2 target size (24px): the wordmark is a standalone link, so it
+     must not shrink to the 18px cap height of its type. */
+  min-height: 1.5rem;
   font-family: var(--font-display);
   font-size: clamp(1.15rem, 1.6vw, 1.4rem);
   font-weight: var(--weight-bold);
@@ -82,6 +94,7 @@
   color: var(--color-text);
   text-decoration: none;
   white-space: nowrap;
+  transition: color var(--duration-fast) var(--ease-standard);
 }
 
 /* Baseline square after the wordmark; decorative, not read as content. */
@@ -108,6 +121,10 @@
 }
 
 .nav-link {
+  display: inline-flex;
+  align-items: center;
+  /* 24px target: the link is 17px of text without it. */
+  min-height: 1.5rem;
   color: var(--color-text-muted);
   text-decoration: none;
   font-size: var(--text-small);
@@ -116,6 +133,9 @@
   padding-block: var(--space-1);
   border-bottom: 1px solid transparent;
   white-space: nowrap;
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
 }
 
 .nav-link:hover {
@@ -269,6 +289,44 @@
   margin-top: var(--space-2);
 }
 
+/* Hero entrance: one staggered fade-rise, 320ms, transform and opacity only.
+   Purpose: the page opens on a numerical claim; the stagger carries the eye
+   from the eyebrow fact to the headline, the lede and the primary action in
+   the order they should be read. No loop, no parallax, no layout change
+   (CLS 0). It is wrapped in no-preference so a reduced-motion reader gets the
+   final state immediately rather than a 0.01ms animation after a delay. */
+@media (prefers-reduced-motion: no-preference) {
+  .hero__eyebrow,
+  .hero__title,
+  .hero__lede,
+  .hero__actions {
+    animation: hero-rise var(--duration-slow) var(--ease-out) both;
+  }
+
+  .hero__title {
+    animation-delay: 40ms;
+  }
+
+  .hero__lede {
+    animation-delay: 80ms;
+  }
+
+  .hero__actions {
+    animation-delay: 120ms;
+  }
+
+  @keyframes hero-rise {
+    from {
+      opacity: 0;
+      transform: translateY(0.5rem);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}
+
 /* Primary hero button; the header CTA stays the only pill. */
 .cta {
   padding: 0.7rem 1.2rem;
@@ -286,6 +344,9 @@
 }
 
 .cta-secondary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.5rem;
   color: var(--color-text);
   font-size: var(--text-small);
   font-weight: var(--weight-medium);
@@ -293,6 +354,9 @@
   text-decoration-thickness: 1px;
   text-decoration-color: var(--color-border-strong);
   text-underline-offset: 0.35em;
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    text-decoration-color var(--duration-fast) var(--ease-standard);
 }
 
 .cta-secondary:hover {
@@ -699,6 +763,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  min-height: 1.5rem;
   font-size: var(--text-small);
 }
 .rerank-unavailable {
@@ -898,6 +963,19 @@
     flex: none;
     width: 100%;
   }
+  /* The scroll-snap filter row hid two of four controls behind a swipe at
+     phone width, and nested a horizontal scroll inside a vertical page. A
+     2x2 grid shows every control at once; the scroll row stays for tablets. */
+  .filter-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow: visible;
+    scroll-snap-type: none;
+    padding-bottom: 0;
+  }
+  .filter {
+    flex: none;
+  }
 }
 /* Footer ----------------------------------------------------------------- */
 
@@ -1017,6 +1095,22 @@
 
   .pipeline-fine {
     display: block;
+  }
+}
+
+/* Wide screens: the sheet keeps growing while the dialog keeps its reading
+   measure. 72rem is already generous at 1280; above it the extra space goes
+   to the sheet's margins until 1536, then to the sheet itself, so a 1920
+   display is not a 1152px column in a sea of canvas. */
+@media (min-width: 1536px) {
+  .container {
+    max-width: 78rem;
+  }
+}
+
+@media (min-width: 1920px) {
+  .container {
+    max-width: 84rem;
   }
 }
 

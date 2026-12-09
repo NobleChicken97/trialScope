@@ -5,6 +5,24 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
+    <!-- The two variable fonts the first paint needs: Archivo (display/body)
+         and JetBrains Mono (labels, IDs). Only the latin subset is preloaded;
+         the other subsets stay unicode-range-gated and are never fetched for
+         English text. Vite rewrites both hrefs to the hashed build URLs. -->
+    <link
+      rel="preload"
+      as="font"
+      type="font/woff2"
+      crossorigin
+      href="/node_modules/@fontsource-variable/archivo/files/archivo-latin-wght-normal.woff2"
+    />
+    <link
+      rel="preload"
+      as="font"
+      type="font/woff2"
+      crossorigin
+      href="/node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2"
+    />
     <meta
       name="description"
       content="TrialScope searches public ClinicalTrials.gov records. Informational and educational project; not a medical device and not medical advice."

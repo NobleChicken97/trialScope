@@ -217,7 +217,14 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
           />
         </section>
         <div className="search-layout">
-          <aside className="filter-rail" aria-label="Search filters">
+          {/* A labelled region, not <aside>: a complementary landmark must
+              not be nested inside main (axe landmark-complementary-is-top-
+              level). The inner fieldset legend still names the control group. */}
+          <div
+            className="filter-rail"
+            role="region"
+            aria-label="Search filters"
+          >
             <Filters
               values={filters}
               effectiveQuery={effectiveQuery}
@@ -237,7 +244,7 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
               </p>
             )}
             <CopyLinkButton getLink={copyLink} />
-          </aside>
+          </div>
           <div className="results-column">
             <ResultsHeader
               count={response ? results.length : null}

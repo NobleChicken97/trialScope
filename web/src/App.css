@@ -150,7 +150,11 @@
   gap: var(--space-2) var(--space-5);
 }
 .result-actions button {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  /* Text actions are real controls: 24px minimum target (WCAG 2.2 AA),
+     while the visible mark stays an underline with no fill. */
+  min-height: 1.5rem;
   background: transparent;
   border: 0;
   border-radius: 0;
@@ -250,7 +254,9 @@
   height: 0.7rem;
   background: var(--color-surface-2);
   border-radius: 0;
-  animation: skeleton-pulse 1.2s var(--ease-standard) infinite alternate;
+  /* One 320ms fade, not a pulse: a looping shimmer is motion for its own
+     sake and competes with the real content that replaces it. */
+  animation: skeleton-in var(--duration-slow) var(--ease-out) both;
 }
 .skeleton-bar--rank {
   width: 2rem;
@@ -272,12 +278,12 @@
 .skeleton-bar--short {
   width: min(100%, 24rem);
 }
-@keyframes skeleton-pulse {
+@keyframes skeleton-in {
   from {
     opacity: 0.35;
   }
   to {
-    opacity: 0.9;
+    opacity: 1;
   }
 }
 /* Index statistics: one ruled stat strip, not a card. -------------------- */
@@ -350,29 +356,49 @@
 .stats-strip__item:first-child dd {
   color: var(--color-accent-text);
 }
-/* Version and date are labels, not magnitudes: mono, never wrapped. */
+/* Version and date are labels, not magnitudes: mono, never wrapped. 13px, not
+   14px: at 5 columns the date cell is 93px wide and the string is 96px at
+   14px, so the last character was being clipped at 1024. */
 .stats-strip dd.stats-strip__code,
 .stats-strip dd.stats-strip__date {
   font-family: var(--font-mono);
-  font-size: var(--text-small);
+  font-size: 0.8125rem;
   font-weight: var(--weight-regular);
   line-height: var(--leading-mono);
   letter-spacing: 0.04em;
   color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
 }
 .stats-strip code {
   font-family: var(--font-mono);
   font-size: inherit;
 }
-@media (max-width: 760px) {
+/* Five figures hold one row only when the strip is wide enough to give each
+   a readable measure. The strip sits in the results column (622px at 1024,
+   760px at 1280), where a fifth of the width clipped "214,883" and the index
+   version; below 1536 the figures take a third each and wrap to two rows. */
+@media (max-width: 1535px) {
   .stats-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .stats-strip__item {
     padding-left: var(--space-4);
     border-left: var(--border-hairline);
   }
-  .stats-strip__item:nth-child(odd) {
+  .stats-strip__item:nth-child(3n + 1) {
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+@media (max-width: 639px) {
+  .stats-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stats-strip__item:nth-child(3n + 1) {
+    padding-left: var(--space-4);
+    border-left: var(--border-hairline);
+  }
+  .stats-strip__item:nth-child(2n + 1) {
     padding-left: 0;
     border-left: 0;
   }
@@ -418,6 +444,34 @@
   border: var(--border-hairline-strong);
   border-radius: var(--radius-card);
   box-shadow: none;
+}
+
+/* Dialog entrance: 200ms, opacity and 8px of travel. Purpose: the sheet is a
+   layer change over a live page; the scrim fades first so the two layers
+   read as separate surfaces instead of the page blinking into a new view.
+   No loop, no scale (a shrinking page behind a modal is theatre), and it is
+   authored only for readers who have not asked for less motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .modal-backdrop {
+    animation: scrim-in 160ms var(--ease-standard) both;
+  }
+
+  .modal {
+    animation: sheet-in var(--duration-base) var(--ease-out) both;
+  }
+
+  @keyframes scrim-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes sheet-in {
+    from {
+      opacity: 0;
+      transform: translateY(0.5rem);
+    }
+  }
 }
 
 .trial-sheet__header {
@@ -752,6 +806,9 @@
 }
 
 .trial-registry__link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.5rem;
   font-family: var(--font-display);
   font-size: 1.125rem;
   font-weight: var(--weight-semibold);
@@ -998,8 +1055,11 @@
   gap: var(--space-7);
 }
 
-/* The form is a ruled spec sheet, not a card. */
+/* The form is a grid item of .match-profile. Without min-width: 0 its
+   min-content width is set by the extracted-fields table (which scrolls on
+   its own), and the whole form grew 29px past the 360px sheet. */
 .match-form {
+  min-width: 0;
   margin: 0;
   padding: 0;
   background: transparent;
@@ -1149,8 +1209,9 @@
 .entry-chip__remove {
   display: inline-grid;
   place-items: center;
-  width: 1.25rem;
-  height: 1.25rem;
+  /* 24px target: this button is the only way to remove a chip. */
+  width: 1.5rem;
+  height: 1.5rem;
   padding: 0;
   border: 0;
   border-radius: var(--radius-pill);
@@ -1202,9 +1263,12 @@
 /* Text actions: remove a row, expand criteria. */
 .row-remove,
 .criteria-toggle {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
   align-self: start;
   justify-self: start;
+  /* 24px target height, same rule as the result-card actions. */
+  min-height: 1.5rem;
   padding: 0;
   border: 0;
   border-radius: 0;
@@ -1286,6 +1350,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  min-height: 1.5rem;
   margin: 0 0 var(--space-3);
   font-size: var(--text-small);
 }
@@ -1296,6 +1361,7 @@
 
 /* Extracted fields: field, value, source and a confidence chip per row. */
 .extracted-panel {
+  min-width: 0;
   margin: 0 0 var(--space-7);
   padding-top: var(--space-4);
   border-top: 1px solid var(--color-border-strong);
@@ -1866,13 +1932,6 @@
   }
 }
 
-@media (max-width: 560px) {
-  .extracted-table {
-    display: block;
-    overflow-x: auto;
-  }
-}
-
 /* About page: an editorial long-read on ruled sections ------------------- */
 /* The page is one sheet: a display masthead, then seven ruled sections. The
    mono label sits in a fixed left column on wide screens; the reading column
@@ -2358,10 +2417,77 @@
 
 /* Very small screens: wide tables scroll instead of overflowing the page. */
 @media (max-width: 560px) {
-  .why-panel table,
-  .extracted-table {
+  .why-table {
     display: block;
     overflow-x: auto;
+  }
+
+  /* The extracted-fields table is an editor, not a reference table: at 360px
+     four columns left the value input 45px wide, so the row becomes a card -
+     field and source on the first line, confidence and Remove beside them,
+     the editable value full width underneath. The caption and column headers
+     stay in the DOM for assistive tech. */
+  .extracted-table,
+  .extracted-table tbody,
+  .extracted-table tr,
+  .extracted-table th,
+  .extracted-table td {
+    display: block;
+    width: auto;
+  }
+  .extracted-table thead {
+    display: none;
+  }
+  .extracted-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: var(--space-1) var(--space-2);
+    padding: var(--space-3) 0;
+    border-bottom: var(--border-hairline);
+  }
+  .extracted-table th,
+  .extracted-table td {
+    padding: 0;
+    border: 0;
+  }
+  .extracted-table th[scope='row'] {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .extracted-table td:nth-of-type(1) {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .extracted-table td:nth-of-type(2) {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    align-self: start;
+  }
+  .extracted-table td:nth-of-type(3) {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+    align-self: start;
+  }
+
+  /* 46rem of table on a 328px sheet showed less than half the rows' width;
+     38rem at 12px keeps the figures legible and cuts 128px of dead scroll.
+     The source paths wrap instead of holding a nowrap column open. */
+  .measured-table-wrap {
+    overscroll-behavior-x: contain;
+  }
+  .measured-table {
+    min-width: 38rem;
+    font-size: 0.75rem;
+  }
+  .measured-table th,
+  .measured-table td {
+    padding-right: var(--space-2);
+  }
+  .measured-table__source code {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .modal-backdrop {
@@ -2649,6 +2775,15 @@
 
   .trial-content > * + * {
     margin-top: 6mm;
+  }
+
+  /* Printing must not catch the dialog mid-entrance: the sheet and scrim
+     animations would otherwise print at partial opacity. */
+  .modal,
+  .modal-backdrop {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
   }
 
   /* Expand external links so the printout keeps the destination. */

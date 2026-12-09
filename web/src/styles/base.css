@@ -130,6 +130,9 @@ a {
   color: var(--color-accent-text);
   text-decoration-thickness: 1px;
   text-underline-offset: 0.18em;
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    text-decoration-color var(--duration-fast) var(--ease-standard);
 }
 
 a:hover {
@@ -190,12 +193,20 @@ hr {
 
 /* Motion ----------------------------------------------------------------- */
 
+/* The single off switch. Everything the design animates (the hero entrance,
+   the dialog entrance, skeleton fades, hover and focus transitions) is
+   authored inside `prefers-reduced-motion: no-preference`, and this block is
+   the belt-and-braces override for third-party or future rules: no animation,
+   no delay, no transition, no smooth scrolling. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
+    animation: none !important;
+    animation-delay: 0ms !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+    transition-delay: 0ms !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
