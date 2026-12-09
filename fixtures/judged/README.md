@@ -21,7 +21,7 @@ forces Porter stemming off in `crates/tools/src/bin/beir_eval.rs` (the
 `--analysis porter` branch keeps the label but stops stemming). On the
 committed fixture this drops scifact nDCG@10 from 0.9324 to 0.9105 (-2.35%),
 past the pre-registered 2% limit, so `scripts/eval_gate.py` exits non-zero.
-nfcorpus drops only -1.04% and stays green, which is the point of checking
+nfcorpus drops only -1.01% and stays green, which is the point of checking
 each collection separately.
 
 Apply, run and revert (from the repo root):

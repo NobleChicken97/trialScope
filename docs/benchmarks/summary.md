@@ -12,20 +12,24 @@ i5-10300H (4C/8T), 16GB host RAM, unless stated otherwise.
 
 | Metric | Value | Source |
 |---|---|---|
-| nDCG@10, nfcorpus, ours (plain BM25, Porter) | 0.3091 | docs/benchmarks/ours-vs-lucene.md |
+| nDCG@10, nfcorpus, ours (plain BM25, Porter) | 0.3096 | docs/benchmarks/ours-vs-lucene.md |
 | nDCG@10, nfcorpus, Lucene BM25 | 0.3218 | docs/benchmarks/lucene-baseline.md |
-| nDCG@10, scifact, ours (plain BM25, Porter) | 0.6701 | docs/benchmarks/ours-vs-lucene.md |
+| nDCG@10, scifact, ours (plain BM25, Porter) | 0.6715 | docs/benchmarks/ours-vs-lucene.md |
 | nDCG@10, scifact, Lucene BM25 | 0.6789 | docs/benchmarks/lucene-baseline.md |
 | Reranker CV, scifact | +0.0339 ± 0.0266 (t = 2.85) | docs/logs/CP19-v2.md |
 | Reranker CV, nfcorpus | no gain | docs/logs/CP19-v2.md |
 | Reranker transfer, nfcorpus to scifact | -0.0979 (negative) | docs/logs/CP19-v2.md |
-| nDCG@10, nfcorpus, ours - Lucene (paired 95% CI) | -0.0126 [-0.024, -0.003], p=0.0026 | docs/benchmarks/ours-vs-lucene.md |
-| MRR@10, nfcorpus, ours - Lucene (paired 95% CI) | -0.0140 [-0.031, 0.002], p=0.09 (not significant) | docs/benchmarks/ours-vs-lucene.md |
-| nDCG@10, scifact, ours - Lucene (paired 95% CI) | -0.0088 [-0.023, 0.005], p=0.23 (not significant) | docs/benchmarks/ours-vs-lucene.md |
-| recall@100, scifact, ours - Lucene (paired 95% CI) | -0.0284 [-0.049, -0.009], p=0.0022 | docs/benchmarks/ours-vs-lucene.md |
+| nDCG@10, nfcorpus, ours - Lucene (paired 95% CI) | -0.0122 [-0.023, -0.003], p=0.0103 (Holm 0.0515: not significant after correction) | docs/benchmarks/ours-vs-lucene.md |
+| MRR@10, nfcorpus, ours - Lucene (paired 95% CI) | -0.0135 [-0.030, 0.003], p=0.117 (not significant) | docs/benchmarks/ours-vs-lucene.md |
+| nDCG@10, scifact, ours - Lucene (paired 95% CI) | -0.0074 [-0.023, 0.007], p=0.338 (not significant) | docs/benchmarks/ours-vs-lucene.md |
+| recall@100, scifact, ours - Lucene (paired 95% CI) | -0.0284 [-0.049, -0.009], p=0.0049 | docs/benchmarks/ours-vs-lucene.md |
 
 Every retrieval number in this file is a mean over judged queries, and a
-comparison must carry a query-level interval and a paired test. The tooling is
+comparison must carry a query-level interval and a paired test. The
+nfcorpus/scifact rows are the post-analyzer-unification baseline (one engine
+tokenizer for the index and the queries, repeated query terms scored once);
+the pre-fix values and the full ablation are kept under "Post-analyzer
+unification re-baseline" in [ours-vs-lucene.md](ours-vs-lucene.md). The tooling is
 `python/eval/significance.py`, driven by
 `python -m eval.cli --run A --baseline B --qrels Q --metrics ndcg@10 --significance`:
 paired bootstrap over queries, a sign-flip permutation test, and
@@ -34,16 +38,23 @@ first measured intervals are in "Confidence intervals and paired tests" in
 [ours-vs-lucene.md](ours-vs-lucene.md#confidence-intervals-and-paired-tests-wave-1-item-g2).
 A gap without an interval is not a result.
 
+The reranker rows (CP19-v2) were measured on `beir_eval` runs produced before
+the 2026-12-09 duplicate-term change, so their candidate pools differ from
+what the current evaluator produces. They are not re-measured here; re-run the
+CP19 pipeline before quoting them against the new BM25 baseline
+([CP-PARITY](logs/CP-PARITY.md) lists this as a follow-up).
+
 ## Index and corpus
 
 | Metric | Value | Source |
 |---|---|---|
 | Trials in the working index | 9,000 (API sample, snapshot 2026-12-06) | docs/logs/CP3.md |
-| Index size with positions | 21.2 MB | docs/logs/CP7.md |
-| Index size without positions | 17.4 MB | docs/logs/CP7.md |
-| Positions cost | +21.3% | docs/logs/CP7.md |
+| Index size with positions | 24.3 MB (analyzer-unified; 21.2 MB with the splitter) | docs/logs/CP-PARITY.md |
+| Index size without positions | 20.7 MB (17.4 MB with the splitter) | docs/logs/CP-PARITY.md |
+| Positions cost | +17.4% (was +21.3%) | docs/logs/CP-PARITY.md |
 | Posting compression, VByte | 2.218 bytes/posting | docs/logs/CP6-compression.md |
 | Posting compression, BitPacked | 1.731 bytes/posting | docs/logs/CP6-compression.md |
+| CI fixture index (2,059 docs, one segment) | 6,895,945 bytes | docs/logs/CP-PARITY.md |
 
 ## Latency
 
@@ -93,20 +104,30 @@ top-1000 runs. Setup, per-metric paired tables and caveats:
 
 | Metric | Value | Source |
 |---|---|---|
-| nDCG@10, CT 2021, ours (k1=1.2 b=0.75, Porter) | 0.3342 | docs/benchmarks/trec-collections.md |
-| nDCG@10, CT 2021, ours (k1=0.9 b=0.4, Porter) | 0.2765 | docs/benchmarks/trec-collections.md |
+| nDCG@10, CT 2021, ours shipped (1.2/0.75, deduped) | 0.4349 | docs/benchmarks/trec-collections.md |
+| nDCG@10, CT 2021, ours per-occurrence (1.2/0.75) | 0.3342 | docs/benchmarks/trec-collections.md |
+| nDCG@10, CT 2021, ours shipped (0.9/0.4, deduped) | 0.3652 | docs/benchmarks/trec-collections.md |
+| nDCG@10, CT 2021, ours per-occurrence (0.9/0.4) | 0.2765 | docs/benchmarks/trec-collections.md |
 | nDCG@10, CT 2021, Lucene BM25 (0.9/0.4, Anserini default) | 0.2928 | docs/benchmarks/trec-collections.md |
 | nDCG@10, CT 2021, Lucene BM25 (1.2/0.75) | 0.3644 | docs/benchmarks/trec-collections.md |
-| nDCG@10, CT 2021, ours - Lucene, matched 0.9/0.4 (paired 95% CI) | -0.0164 [-0.043, 0.010], p=0.222 (not significant) | docs/benchmarks/trec-collections.md |
-| nDCG@10, CT 2021, ours - Lucene, matched 1.2/0.75 (paired 95% CI) | -0.0302 [-0.058, -0.004], p=0.0236 | docs/benchmarks/trec-collections.md |
-| nDCG@10, CT 2021, ours - Lucene, mismatched tunings (1.2/0.75 vs 0.9/0.4) | +0.0413 [+0.012, 0.071], p=0.0093 (parameter effect, not an engine effect) | docs/benchmarks/trec-collections.md |
-| nDCG@100, CT 2021, ours - Lucene, matched 1.2/0.75 (paired 95% CI) | -0.0131 [-0.022, -0.004], p=0.005 | docs/benchmarks/trec-collections.md |
-| MRR@10, CT 2021, ours - Lucene, matched 1.2/0.75 (paired 95% CI) | -0.0065 [-0.067, 0.052], p=0.832 (not significant) | docs/benchmarks/trec-collections.md |
-| recall@100, CT 2021, ours - Lucene, matched 1.2/0.75 (paired 95% CI) | -0.0070 [-0.017, 0.002], p=0.137 (not significant) | docs/benchmarks/trec-collections.md |
+| nDCG@10, CT 2021, ours shipped - Lucene, matched 0.9/0.4 (paired 95% CI) | +0.0723 [+0.035, +0.110], p<0.001 | docs/benchmarks/trec-collections.md |
+| nDCG@10, CT 2021, ours shipped - Lucene, matched 1.2/0.75 (paired 95% CI) | +0.0706 [+0.027, +0.115], p=0.0024 | docs/benchmarks/trec-collections.md |
+| nDCG@10, CT 2021, ours per-occurrence - Lucene, matched 0.9/0.4 (paired 95% CI) | -0.0164 [-0.043, 0.010], p=0.222 (not significant) | docs/benchmarks/trec-collections.md |
+| nDCG@10, CT 2021, ours per-occurrence - Lucene, matched 1.2/0.75 (paired 95% CI) | -0.0302 [-0.058, -0.004], p=0.0236 | docs/benchmarks/trec-collections.md |
+| nDCG@100, CT 2021, ours shipped - Lucene, matched 1.2/0.75 (paired 95% CI) | +0.0459 [+0.021, +0.073], p<0.001 | docs/benchmarks/trec-collections.md |
+| MRR@10, CT 2021, ours shipped - Lucene, matched 1.2/0.75 (paired 95% CI) | +0.1110 [+0.025, +0.200], p=0.0163 | docs/benchmarks/trec-collections.md |
+| recall@100, CT 2021, ours shipped - Lucene, matched 1.2/0.75 (paired 95% CI) | +0.0317 [+0.011, +0.053], p=0.0055 | docs/benchmarks/trec-collections.md |
 | Lucene index, CT 2021 (375,580 docs, no positions/raw) | 104,455,707 bytes, 95 s build, 2 threads | docs/benchmarks/trec-collections.md |
 | recall@100 ceiling from CT 2021 judging | 0.6965 (mean relevant 154.5 per query) | docs/benchmarks/trec-collections.md |
 
-The 0.3342 number is **not** a win over Lucene BM25. At matched k1/b Lucene is
-ahead on nDCG@10 by 0.0164 (0.9/0.4) and 0.0302 (1.2/0.75); the 0.0413 gain in
-the mismatched table is what `b = 0.75` is worth on this collection, and it is
-worth more to Lucene (+0.0715) than to us (+0.0577).
+"Shipped" scores a repeated query term once, as the server does; "per-occurrence"
+weights query-term frequency the way Lucene's `BoostQuery(term, count)` does.
+Both are 2026-12-09 runs with the same tokenizer; the analyzer unification
+changes no offline number and the duplicate-term policy is the whole
+difference.
+
+The shipped 0.4349 (and 0.3652 at 0.9/0.4) is a measured win over Lucene at
+matched k1/b, but it is the **duplicate-term policy**, not a better BM25
+formula: at Lucene's own query weighting our engine is still 0.0164 (0.9/0.4)
+and 0.0302 (1.2/0.75) behind on nDCG@10. Any headline that quotes 0.4349
+without that sentence overclaims the engine.

@@ -6,6 +6,12 @@ Ours: `beir_eval` BM25 over `InMemoryIndex` (Porter analysis).
 Reproduce with `bash scripts/bench_trec_ct.sh` (index + search) and
 `scripts/bench_trec.sh trec-ct-2021` (our side, BEIR conversion).
 
+> **Current numbers:** everything up to "Verdict (pre-fix)" predates the
+> 2026-12-09 duplicate-term change in `beir_eval`. The shipped system now
+> scores a repeated query term once, as the server always has; the
+> re-measured tables and the like-for-like engine comparison are under
+> [Post-analyzer-unification re-measurement](#post-analyzer-unification-re-measurement-2026-12-09).
+
 ## Headline
 
 **TrialScope's first TREC CT 2021 number, nDCG@10 0.3342, is not a win over
@@ -160,9 +166,10 @@ pre-converted JSONL file, while 979 s is our whole `beir_eval` process
 7.9 GB WSL VM where it peaked at 5.7 GB RSS. The index sizes are also not
 comparable: ours was not
 measured on this corpus, and the closest measured build is the 9,000-trial
-working index at 21.2 MB with positions / 17.4 MB without
-(`docs/logs/CP7.md`). Treat the size row as "Lucene measured, ours unknown",
-not as a win.
+working index at 24.3 MB with positions / 17.4 MB without after the
+2026-12-09 analyzer unification (21.2 MB with the splitter; `docs/logs/CP7.md`,
+`docs/logs/CP-PARITY.md`). Treat the size row as "Lucene measured, ours
+unknown", not as a win.
 
 ## Caveats
 
@@ -192,7 +199,7 @@ not as a win.
 5. **One run per configuration, no seed variance.** BM25 is deterministic, so
    this is a small caveat, but there is no run-to-run error bar.
 
-## Verdict
+## Verdict (pre-fix)
 
 On TREC Clinical Trials 2021, plain Lucene BM25 is the stronger system at equal
 k1/b: -0.0164 nDCG@10 at 0.9/0.4 (not significant) and -0.0302 at 1.2/0.75
@@ -201,3 +208,110 @@ that comparison is invalid as an engine comparison because it changes k1/b at
 the same time. The honest statement for the README is that TrialScope BM25 is
 within about 0.03 nDCG@10 of Lucene BM25 on this collection when both are
 tuned, and currently slightly behind.
+
+## Post-analyzer-unification re-measurement (2026-12-09)
+
+Two changes landed on 2026-12-09 (see [CP-PARITY](../logs/CP-PARITY.md)):
+
+1. **One analyzer.** The segment index and the query side now use the engine
+   tokenizer. `beir_eval` already did, so this changes no offline number; it
+   fixes the fact that the served index ranked different text.
+2. **Served duplicate-term policy.** `beir_eval` now scores a query term once
+   however often it occurs, the rule `crates/server/src/search.rs::Retriever`
+   has always applied. Before, it scored each occurrence.
+
+The second change is large on this collection because the queries are long
+clinical vignettes: mean 135.1 analyzed tokens, 93.8 distinct, so **30.5% of
+query tokens are repeats**.
+
+### What Lucene does with a repeated term
+
+Anserini's `BagOfWordsQueryGenerator` (2.4.0; `javap -c` on
+`data/lucene/anserini-fatjar.jar`) analyzes the query, groups the tokens by
+term (`Collectors.groupingBy(identity(), counting())`) and adds one
+`TermQuery` per **distinct** term wrapped in `BoostQuery(term, count)`.
+Lucene's BM25 multiplies that boost into the term score, so a term repeated
+`k` times contributes `k` times its single-term score. That is algebraically
+the same weighting as scoring it once per occurrence, which our evaluator did
+before the change. So:
+
+- **Engine comparison at equal query weighting** (ours scores each occurrence,
+  as Lucene does): still 0.3342 vs 0.3644 at 1.2/0.75, a gap of -0.0302. The
+  scorer gap did not close.
+- **Shipped configuration** (ours drops qtf, as the server always has):
+  **0.4349 vs 0.3644** at 1.2/0.75, **+0.0706**. The product is ahead of
+  Lucene's default BM25, and the gain comes from the duplicate-term policy,
+  which Lucene applies to itself and we no longer do.
+
+Both are reported, because they answer different questions: "is the BM25
+engine better?" and "does the shipped configuration rank better than the
+Lucene baseline as configured?".
+
+### Runs
+
+`bash scripts/bench_trec.sh trec-ct-2021` (Porter, k1=1.2 b=0.75) and the same
+with `--k1 0.9 --b 0.4`, all 75 queries, top-1000. The per-occurrence rows are
+the 2026-12-09 pre-change runs; they reproduce the numbers above exactly, so
+the delta is the policy and not the tokenizer.
+
+| System | k1 / b | nDCG@10 | nDCG@100 | MRR@10 | recall@100 |
+| --- | --- | --- | --- | --- | --- |
+| Lucene BM25 | 0.9 / 0.4 | 0.2928 | 0.1955 | 0.5820 | 0.1369 |
+| Ours, per-occurrence | 0.9 / 0.4 | 0.2765 | 0.1905 | 0.5510 | 0.1326 |
+| Ours, shipped (deduped) | 0.9 / 0.4 | **0.3652** | **0.2278** | **0.7538** | **0.1532** |
+| Lucene BM25 | 1.2 / 0.75 | 0.3644 | 0.2530 | 0.6953 | 0.1783 |
+| Ours, per-occurrence | 1.2 / 0.75 | 0.3342 | 0.2399 | 0.6888 | 0.1713 |
+| Ours, shipped (deduped) | 1.2 / 0.75 | **0.4349** | **0.2990** | **0.8063** | **0.2100** |
+
+### Paired comparisons, shipped configuration
+
+Paired bootstrap over the 75 queries, 10,000 resamples, seed 42, sign-flip
+permutation p; A is ours (shipped), B is Lucene at the same k1/b.
+
+Matched at Lucene's defaults (0.9 / 0.4):
+
+| Metric | A (95% CI) | B (95% CI) | Delta (A-B) [95% CI] | p permutation | d_z |
+| --- | --- | --- | --- | --- | --- |
+| ndcg@10 | 0.3652 [0.315, 0.418] | 0.2928 [0.242, 0.345] | +0.0723 [+0.035, +0.110] (p<0.001) | <0.001 | 0.43 |
+| ndcg@100 | 0.2278 [0.199, 0.257] | 0.1955 [0.165, 0.225] | +0.0323 [+0.013, +0.052] (p<0.001) | 0.0018 | 0.38 |
+| mrr@10 | 0.7538 [0.674, 0.830] | 0.5820 [0.490, 0.673] | +0.1718 [+0.083, +0.261] (p<0.001) | <0.001 | 0.43 |
+| recall@100 | 0.1532 [0.131, 0.178] | 0.1369 [0.113, 0.162] | +0.0162 [+0.001, +0.032] (p=0.0342) | 0.0437 | 0.24 |
+
+Matched at 1.2 / 0.75:
+
+| Metric | A (95% CI) | B (95% CI) | Delta (A-B) [95% CI] | p permutation | d_z |
+| --- | --- | --- | --- | --- | --- |
+| ndcg@10 | 0.4349 [0.384, 0.489] | 0.3644 [0.308, 0.421] | +0.0706 [+0.027, +0.115] (p=0.0014) | 0.0024 | 0.36 |
+| ndcg@100 | 0.2990 [0.267, 0.332] | 0.2530 [0.215, 0.290] | +0.0459 [+0.021, +0.073] (p<0.001) | <0.001 | 0.39 |
+| mrr@10 | 0.8063 [0.737, 0.871] | 0.6953 [0.609, 0.779] | +0.1110 [+0.025, +0.200] (p=0.0096) | 0.0163 | 0.28 |
+| recall@100 | 0.2100 [0.183, 0.239] | 0.1783 [0.148, 0.210] | +0.0317 [+0.011, +0.053] (p=0.0014) | 0.0055 | 0.33 |
+
+Holm-Bonferroni over the four metrics: all four survive at 1.2/0.75 (largest
+adjusted p 0.0163); at 0.9/0.4 the recall@100 permutation p (0.0437) is
+exactly the Holm-adjusted value and is marginal, while the other three survive
+comfortably.
+
+### Caveats for this section
+
+- The engine-only comparison at equal query weighting is unchanged and still
+  negative: -0.0164 (0.9/0.4) and -0.0302 (1.2/0.75) nDCG@10. Do not quote
+  the shipped win as a better BM25 formula.
+- Lucene's qtf boost is the Anserini default, not a tunable we varied. A
+  Lucene run that dropped the boost (one clause per distinct term, no
+  `BoostQuery`) would be the like-for-like configuration for the shipped
+  policy; that run was not measured.
+- The qrels are the same pooled judgments, so any system that retrieves
+  unjudged relevant documents is under-scored. This change improves our
+  ranking on judged documents; it does not change the pooling bias.
+- 75 queries: the intervals cover query sampling only. All of the above is one
+  collection and one run per configuration (BM25 is deterministic).
+
+## Verdict (2026-12-09, shipped configuration)
+
+The shipped system now beats the Anserini BM25 baseline on TREC CT 2021 at
+both matched parameter sets on nDCG@10, nDCG@100 and MRR@10, with recall@100
+significantly ahead at 0.9/0.4 and at 1.2/0.75. The win is the product's
+duplicate-term policy, not a stronger BM25 formula: at Lucene's own
+query-term-frequency weighting our engine is still 0.016-0.030 behind on
+nDCG@10. The README must state both, or it overclaims.
+

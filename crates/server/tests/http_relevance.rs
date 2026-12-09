@@ -10,21 +10,21 @@
 //! compares the first ten corpus ids with the offline ranking built by the
 //! engine's `Bm25f` over the same documents.
 //!
-//! Two comparisons are made:
+//! Two comparisons are made, both strict:
 //!
 //! 1. `judged_fixture_http_ranking_matches_the_offline_evaluator` reproduces
 //!    `beir_eval` exactly: documents and queries are tokenized with
-//!    `browspriv_engine::tokenize` (the evaluator's analyzer). This is the
-//!    audit's question, "does the served path rank like the evaluated path".
-//!    It is ignored because the answer is no: the indexer splits terms on
-//!    `-`, `.`, `/` and `+` while the engine tokenizer keeps them. See
-//!    `docs/logs/CP-PARITY.md`.
-//! 2. `analyzer_aligned_http_ranking_matches_the_engine_scorer` holds the
-//!    analyzer constant: the reference index is built from the same
-//!    `for_each_token` normalization the segment builder uses. If the two
-//!    ranking implementations (WAND + BM25F over segments versus `Bm25f` over
-//!    the in-memory index) agree, this passes exactly and isolates the
-//!    analyzer as the remaining difference.
+//!    `browspriv_engine::tokenize` (the evaluator's analyzer) and a repeated
+//!    query term is scored once, the rule the served `Retriever` applies.
+//!    This is the audit's question, "does the served path rank like the
+//!    evaluated path". It failed before the analyzers were unified; see
+//!    `docs/logs/CP-PARITY.md` for the report and the resolution.
+//! 2. `analyzer_aligned_http_ranking_matches_the_engine_scorer` builds its
+//!    reference through `browspriv_indexer::for_each_token`, the adapter the
+//!    segment builder itself calls. With one analyzer the two references are
+//!    the same by construction; keeping this test makes the adapter, not only
+//!    `engine::tokenize`, prove itself against the served path on a real
+//!    corpus.
 //!
 //! Both tests build about 300 documents per collection in a temporary
 //! directory; nothing under `data/` is read and no fixture is modified.
@@ -328,7 +328,9 @@ async fn http_search(app: &Router, query: &str, k: usize) -> Vec<(String, f64)> 
 }
 
 /// Builds the `beir_eval` reference: `InMemoryIndex::add_document_fields`
-/// tokenizes with `engine::tokenize`, the evaluator's analyzer.
+/// tokenizes with `engine::tokenize`, the evaluator's analyzer, and the
+/// query terms are deduplicated the way `beir_eval` and the served
+/// `Retriever` do (a repeated term is scored once).
 fn offline_reference(
     docs: &[FixtureDoc],
     queries: &[FixtureQuery],
@@ -349,9 +351,11 @@ fn offline_reference(
     queries
         .iter()
         .map(|query| {
+            let mut seen: HashSet<String> = HashSet::new();
             let terms: Vec<String> = tokenize_with(&query.text, &AnalyzerConfig::NONE)
                 .into_iter()
                 .map(|token| token.term.into_owned())
+                .filter(|term| seen.insert(term.clone()))
                 .collect();
             scorer
                 .search(&terms, k)
@@ -362,8 +366,9 @@ fn offline_reference(
         .collect()
 }
 
-/// Normalizes text to the indexer's analyzer: lowercase alphanumeric runs,
-/// joined by single spaces, so the engine tokenizer re-reads the same terms.
+/// Normalizes text to the indexer's analyzer: the engine tokenizer's terms
+/// (biomedical joiners kept), joined by single spaces so the engine
+/// tokenizer re-reads exactly the same terms.
 fn indexer_normalized(text: &str) -> String {
     let mut tokens = Vec::new();
     for_each_token(text, |token| tokens.push(token.to_owned()));
@@ -565,16 +570,11 @@ fn record_runs(collection: &Collection, parity: &Parity, suite: &str) -> (f64, f
 
 /// The audit question: does the served path rank like `beir_eval`?
 ///
-/// Ignored because the answer is no. The offline evaluator tokenizes with
-/// `engine::tokenize` (keeping `0-dimensional`, `1/2000`, `AMP-activated` as
-/// single terms) while the segment builder uses `indexer::for_each_token`
-/// (splitting on every non-alphanumeric). Every offline nDCG number therefore
-/// describes a different analyzer from the one users are served. The report
-/// with the first diverging queries is `docs/logs/CP-PARITY.md`; the
-/// analyzer-aligned test below proves the scoring and retrieval code itself
-/// agrees once the analyzer is held constant.
+/// The segment builder indexes, and `beir_eval` scores, the same
+/// `engine::tokenize` terms, and both score a repeated query term once. The
+/// ranked ids therefore have to be identical for every judged query; the
+/// report that motivated the unification is `docs/logs/CP-PARITY.md`.
 #[tokio::test]
-#[ignore = "served index analyzer differs from beir_eval's engine tokenizer; see docs/logs/CP-PARITY.md"]
 async fn judged_fixture_http_ranking_matches_the_offline_evaluator() {
     let mut failures = Vec::new();
     for name in COLLECTIONS {
@@ -601,8 +601,10 @@ async fn judged_fixture_http_ranking_matches_the_offline_evaluator() {
     );
 }
 
-/// Holds the analyzer constant: both paths use `for_each_token`, so this
-/// compares the retrieval and BM25F implementations, not the analyzers.
+/// Builds its reference through the indexer's tokenizer adapter
+/// (`for_each_token`, which delegates to `engine::tokenize`), so the adapter
+/// the segment builder uses is exercised against the served path on a real
+/// corpus. A second analyzer cannot slip back in without failing this test.
 #[tokio::test]
 async fn analyzer_aligned_http_ranking_matches_the_engine_scorer() {
     for name in COLLECTIONS {

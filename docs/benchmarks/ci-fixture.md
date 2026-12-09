@@ -61,13 +61,16 @@ done
 
 | Collection | nDCG@10 | Judged queries |
 | --- | --- | --- |
-| nfcorpus | 0.3452 | 69 |
+| nfcorpus | 0.3470 | 69 |
 | scifact | 0.9324 | 50 |
 
 The values are higher than the full-corpus numbers in
 [ours-vs-lucene.md](ours-vs-lucene.md) because the fixture keeps mostly judged
 documents; the gate only compares a run against this committed baseline, it
-does not restate the full-corpus quality.
+does not restate the full-corpus quality. Both were re-measured on 2026-12-09
+after the analyzer unification (`beir_eval` now also scores a repeated query
+term once, the served rule); nfcorpus moved from 0.3452 to 0.3470, scifact
+was unchanged. See [CP-PARITY](../logs/CP-PARITY.md).
 
 ## Thresholds (`fixtures/judged/thresholds.json`)
 
@@ -76,7 +79,7 @@ does not restate the full-corpus quality.
 | Relevance | nDCG@10 drop <= 2% relative vs `baseline.json`, per collection | docs/checkpoints.md v1 |
 | Eligibility | criterion-type macro-F1 >= 0.60, slot F1 >= 0.50 | SKIP until an eligibility run exists |
 | Latency | fixture `beir_eval` wall time <= 3x `baseline_ms` (596 ms) | gross-regression check, see below |
-| Size | fixture index growth <= 5% vs `baseline_bytes` (21,161,780) | only when a parsed store is present |
+| Size | fixture index growth <= 5% vs `baseline_bytes` (6,895,945) | always measured, from the committed `fixtures/store`; re-baselined 2026-12-09 after the analyzer unification |
 | Storage | ledger total <= 15 GB | `scripts/disk_check.sh`, blocking |
 
 ## Gate script
@@ -89,7 +92,7 @@ non-zero on a breach:
 .venv/bin/python scripts/eval_gate.py \
   --metrics target/gates/metrics \
   --latency-ms 596 \
-  --index-bytes 21161780
+  --index-bytes 6895945
 ```
 
 It prints one PASS / FAIL / SKIP line per check, then a summary. Exit status:
@@ -104,10 +107,11 @@ The `gates` job (after `rust` and `python`) detects the fixture, sets up
 Python 3.12 and the pinned Rust toolchain, rebuilds the fixture only when the
 BEIR zips are present, builds `beir_eval`, times both fixture runs (summed
 into `GATE_LATENCY_MS`), scores them with the eval CLI, builds `build_index`
-over `data/parsed/v1` only when that store exists (its byte size goes into
+over the committed `fixtures/store` (2,059 records; its byte size goes into
 `GATE_INDEX_BYTES`), evaluates the gates, and finally runs
-`bash scripts/disk_check.sh` as a blocking step. Each step skips cleanly when
-its input is absent, like the other jobs.
+`bash scripts/disk_check.sh` as a blocking step. The measurement arguments
+are passed with `${VAR:?}`, so a missing latency or index size is a hard
+error rather than a silent SKIP.
 
 ## Why 3x and not 20%
 
@@ -127,7 +131,7 @@ loosen `max_ratio` silently.
 `fixtures/judged/harmful-change.patch` forces Porter stemming off in the
 `--analysis porter` branch of `beir_eval`. Expected: scifact nDCG@10 falls from
 0.9324 to 0.9105 (-2.35%), past the 2% limit, and `eval_gate.py` exits 1;
-nfcorpus falls only -1.04% and stays green, which is why each collection is
+nfcorpus falls only -1.01% and stays green, which is why each collection is
 checked separately. The captured run and the revert are in
 [docs/logs/CP20.md](../logs/CP20.md); `fixtures/judged/README.md` has the
 apply/revert commands.

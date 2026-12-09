@@ -7,6 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+# The analyzer is the engine's tokenizer: the index builder, the server's
+# query expansion and `beir_eval` must produce identical terms, or the served
+# index and the offline evaluation describe different text. Keeping one
+# implementation in `browspriv-engine` is the structural guarantee (see
+# docs/logs/CP-PARITY.md).
+browspriv-engine = { path = "../engine", version = "0.1.0" }
 # std has no memory-mapping API. memmap2 maps the immutable segment data file
 # read-only, so segment bytes live in reclaimable file-backed page cache
 # instead of the heap. The workspace lints allow `unsafe` with documentation

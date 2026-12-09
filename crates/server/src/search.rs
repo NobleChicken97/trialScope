@@ -2916,7 +2916,7 @@ mod tests {
         );
         assert_eq!(
             query_terms("Breast-Cancer status:recruiting"),
-            ["breast", "cancer", "status", "recruiting"]
+            ["breast-cancer", "status", "recruiting"]
         );
         let entries = vec![
             super::TermExplanation {

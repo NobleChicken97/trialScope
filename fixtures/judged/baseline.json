@@ -1,6 +1,6 @@
 {
   "nfcorpus": {
-    "ndcg@10": 0.3452
+    "ndcg@10": 0.3470
   },
   "scifact": {
     "ndcg@10": 0.9324

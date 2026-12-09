@@ -5,6 +5,11 @@ Date: 2026-12-06. Engine: `browspriv-engine` BM25 (Lucene IDF form) over
 Lucene baseline: Anserini BM25, k1=0.9 b=0.4, from
 [`lucene-baseline.md`](lucene-baseline.md).
 
+> **Current numbers:** the headline, ablation and paired tables below predate
+> the 2026-12-09 analyzer unification and the switch of `beir_eval` to the
+> served duplicate-term rule. The re-baselined tables are at the end, under
+> [Post-analyzer-unification re-baseline](#post-analyzer-unification-re-baseline-2026-12-09).
+
 ## Headline
 
 | Collection | Lucene Anserini nDCG@10 | Ours nDCG@10 (0.9/0.4) | Ours nDCG@10 (1.2/0.75) | MRR@10 (0.9/0.4) | recall@100 (0.9/0.4) |
@@ -280,3 +285,110 @@ nfcorpus 1,643,103 lines / 66.5 MB (recorded there: 1,556,507 lines / 62.9 MB)
 and scifact 1,104,905 lines (recorded: 1,090,660). Every scored metric matches to
 four decimals, so the numbers in this document stand, but the Artifacts table's
 sizes are stale and should be refreshed the next time the runs are regenerated.
+
+## Post-analyzer-unification re-baseline (2026-12-09)
+
+The engine's tokenizer is now the only analyzer: the segment index uses it
+too, so every number below describes the index the product serves, not only
+the `InMemoryIndex` evaluator. `beir_eval` also scores a repeated query term
+once, the served `Retriever`'s rule; before this change a term repeated in
+the query was scored once per occurrence. See
+[CP-PARITY](../logs/CP-PARITY.md) for the bug and the resolution. Every
+number in the sections above predates this change and is kept as history.
+The repeated-term rule barely moves these short-query collections
+(nfcorpus +0.0004, scifact +0.0013 nDCG@10); it matters on TREC CT 2021,
+whose queries are long vignettes (see
+[trec-collections.md](trec-collections.md)).
+
+Commands are unchanged; only `beir_eval`'s output moved. All runs below use
+`--hits 1000` and the same text assembly (`title + ". " + text`), qrels and
+metric formula as the earlier sections. nfcorpus 323 judged queries, scifact
+300.
+
+### Headline, plain BM25
+
+| Collection | Lucene Anserini nDCG@10 | Ours nDCG@10 (0.9/0.4) | Ours nDCG@10 (1.2/0.75) | MRR@10 (0.9/0.4) | recall@100 (0.9/0.4) |
+| --- | --- | --- | --- | --- | --- |
+| nfcorpus | **0.3218** | 0.2931 | 0.2967 | 0.5004 | 0.2245 |
+| scifact | **0.6789** | 0.6457 | 0.6457 | 0.6105 | 0.8626 |
+
+Both parameter sets:
+
+| Collection | k1 / b | nDCG@10 | MRR@10 | recall@100 |
+| --- | --- | --- | --- | --- |
+| nfcorpus | 0.9 / 0.4 | 0.2931 | 0.5004 | 0.2245 |
+| nfcorpus | 1.2 / 0.75 | 0.2967 | 0.5041 | 0.2255 |
+| scifact | 0.9 / 0.4 | 0.6457 | 0.6105 | 0.8626 |
+| scifact | 1.2 / 0.75 | 0.6457 | 0.6096 | 0.8626 |
+
+### Analysis ablation
+
+8 runs at k1=0.9 b=0.4 with `beir_eval --analysis none|stop|porter|stop+porter`:
+
+| Collection | Analysis | nDCG@10 | MRR@10 | recall@100 |
+| --- | --- | --- | --- | --- |
+| nfcorpus | none | 0.2931 | 0.5004 | 0.2245 |
+| nfcorpus | stop | 0.2950 | 0.4997 | 0.2249 |
+| nfcorpus | porter | **0.3096** | **0.5103** | **0.2356** |
+| nfcorpus | stop+porter | 0.3095 | 0.5082 | 0.2355 |
+| scifact | none | 0.6457 | 0.6105 | 0.8626 |
+| scifact | stop | 0.6462 | 0.6102 | 0.8626 |
+| scifact | porter | **0.6715** | **0.6356** | 0.8969 |
+| scifact | stop+porter | 0.6695 | 0.6337 | **0.8976** |
+
+Unrounded nDCG@10: nfcorpus porter 0.309565, stop+porter 0.309480; scifact
+porter 0.671496, stop+porter 0.669457. Porter leads nDCG@10 and MRR@10 on both
+collections; `stop+porter` keeps the scifact recall@100 edge by 0.0007.
+
+Remaining gap with the best config (porter, at Lucene's 0.9/0.4 parameters):
+
+| Collection | Lucene | Ours (porter) | Delta | Relative | Gap before | Share closed |
+| --- | --- | --- | --- | --- | --- | --- |
+| nfcorpus | 0.3218 | 0.3096 | -0.0122 | -3.8% | -0.0294 | 59% |
+| scifact | 0.6789 | 0.6715 | -0.0074 | -1.1% | -0.0360 | 79% |
+
+Porter at 1.2/0.75 scores 0.3090 (nfcorpus) and 0.6751 (scifact); the nfcorpus
+and scifact Lucene runs are at 0.9/0.4, so the 1.2/0.75 row is not a matched
+comparison and is not used for the gap.
+
+### Paired comparison
+
+Paired bootstrap over judged queries, 10,000 resamples, seed 42, with a
+sign-flip permutation p-value; A is ours (porter, 0.9/0.4), B is Lucene.
+
+| Collection | Metric | A (95% CI) | B (95% CI) | Delta (A-B) [95% CI] | p permutation | d_z |
+| --- | --- | --- | --- | --- | --- | --- |
+| nfcorpus | nDCG@10 | 0.3096 [0.277, 0.344] | 0.3218 [0.288, 0.357] | -0.0122 [-0.023, -0.003] (p=0.0042) | 0.0103 | -0.13 |
+| nfcorpus | MRR@10 | 0.5103 [0.462, 0.559] | 0.5238 [0.476, 0.572] | -0.0135 [-0.030, 0.003] (p=0.106) | 0.117 | -0.09 |
+| nfcorpus | recall@100 | 0.2356 [0.208, 0.264] | 0.2457 [0.218, 0.275] | -0.0101 [-0.021, -0.001] (p=0.0252) | 0.0409 | -0.11 |
+| scifact | nDCG@10 | 0.6715 [0.626, 0.715] | 0.6789 [0.634, 0.721] | -0.0074 [-0.023, 0.007] (p=0.329) | 0.338 | -0.06 |
+| scifact | MRR@10 | 0.6356 [0.586, 0.683] | 0.6457 [0.598, 0.692] | -0.0101 [-0.028, 0.008] (p=0.261) | 0.277 | -0.06 |
+| scifact | recall@100 | 0.8969 [0.862, 0.929] | 0.9253 [0.895, 0.954] | -0.0284 [-0.049, -0.009] (p=0.0022) | 0.0049 | -0.16 |
+
+Multiplicity over the six tests (Holm-Bonferroni / Benjamini-Hochberg, same
+row order):
+
+| Collection | Metric | p | Holm | BH |
+| --- | --- | --- | --- | --- |
+| nfcorpus | nDCG@10 | 0.0103 | 0.0515 | 0.0309 |
+| nfcorpus | MRR@10 | 0.117 | 0.351 | 0.176 |
+| nfcorpus | recall@100 | 0.0409 | 0.164 | 0.0818 |
+| scifact | nDCG@10 | 0.338 | 0.554 | 0.338 |
+| scifact | MRR@10 | 0.277 | 0.554 | 0.332 |
+| scifact | recall@100 | 0.0049 | 0.0294 | 0.0294 |
+
+Only scifact recall@100 survives Holm at 0.05; BH additionally keeps the
+nfcorpus nDCG@10 gap (0.0309). The nfcorpus nDCG@10 difference is now just
+past the Holm line, so the earlier "the nfcorpus nDCG@10 lead is real but
+small" sentence must not be repeated without the corrected p: quote
+"p_permutation 0.0103, Holm 0.0515" and say it does not survive correction.
+
+### Artifacts
+
+| Artifact | Bytes | Lines |
+| --- | ---: | ---: |
+| `target/bench/runs/nfcorpus-porter-k0.9-b0.4.run` | 66,452,779 | 1,643,103 |
+| `target/bench/runs/scifact-porter-k0.9-b0.4.run` | 37,328,553 | 1,104,905 |
+
+Runs are build artifacts and are not committed.
+

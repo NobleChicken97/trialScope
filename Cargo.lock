@@ -78,6 +78,7 @@ version = "0.1.0"
 name = "browspriv-indexer"
 version = "0.1.0"
 dependencies = [
+ "browspriv-engine",
  "memmap2",
  "serde_json",
  "zstd",

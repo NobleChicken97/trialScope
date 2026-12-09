@@ -154,17 +154,15 @@ fn join_parts<'a>(parts: impl Iterator<Item = &'a str>) -> Option<String> {
 
 /// Calls `visit` with each normalized token of `text`.
 ///
-/// Tokens are maximal runs of Unicode alphanumeric characters after Unicode
-/// lowercase conversion. Punctuation, whitespace and every other character are
-/// separators; empty tokens are never visited. This is the v1 analyzer: no
-/// stemming, stop words or synonym expansion (those are measured later, PRD
-/// section 7.2).
+/// This is the index-side entry point to the one analyzer the whole system
+/// uses: [`browspriv_engine::tokenize`]. It keeps biomedical joiners inside a
+/// term (`HER2-positive`, `CD4+`, `1/2000`), so the term a segment
+/// dictionary stores is byte-identical to the term a query is analyzed into.
+/// The adapter exists because the builder consumes tokens through a
+/// callback, while the engine returns a slice of tokens with byte offsets.
 pub fn for_each_token(text: &str, mut visit: impl FnMut(&str)) {
-    let lowered = text.to_lowercase();
-    for token in lowered.split(|character: char| !character.is_alphanumeric()) {
-        if !token.is_empty() {
-            visit(token);
-        }
+    for token in browspriv_engine::tokenize(text) {
+        visit(token.term.as_ref());
     }
 }
 
@@ -181,12 +179,43 @@ mod tests {
     }
 
     #[test]
-    fn tokenizer_lowercases_and_splits_on_non_alphanumerics() {
+    fn tokenizer_matches_the_engine_analyzer() {
         assert_eq!(
             tokens("HbA1c, BRCA-1/2! naïve"),
-            ["hba1c", "brca", "1", "2", "naïve"]
+            ["hba1c", "brca-1/2", "naïve"]
         );
         assert_eq!(tokens("   "), Vec::<String>::new());
+    }
+
+    /// The index builder and the query side must agree term for term: the
+    /// segment dictionary stores these keys and `beir_eval` scores the same
+    /// keys. Before the analyzer was unified they disagreed on every joiner
+    /// (`AMP-activated`, `0-dimensional`, `1/2000`, `CD4+`), which made the
+    /// served ranking and the judged ranking describe different text.
+    #[test]
+    fn indexer_terms_equal_engine_terms() {
+        let cases = [
+            "AMP-activated protein kinase",
+            "0-dimensional biomaterials show inductive properties.",
+            "1/2000 in UK have abnormal PrP positivity.",
+            "CD4+ T cells",
+            "HER2-positive breast cancer",
+            "5mg/dL 2.5 mg IL-6 TNF-α",
+            "e.g. 1,000 genomes",
+            "non-small cell lung cancer",
+            "C++ and --placebo--",
+            "糖尿病患者 CD4+ count",
+            "naïve İstanbul",
+        ];
+        for text in cases {
+            let mut indexed = Vec::new();
+            for_each_token(text, |token| indexed.push(token.to_owned()));
+            let engine: Vec<String> = browspriv_engine::tokenize(text)
+                .into_iter()
+                .map(|token| token.term.into_owned())
+                .collect();
+            assert_eq!(indexed, engine, "analyzer mismatch for {text:?}");
+        }
     }
 
     #[test]

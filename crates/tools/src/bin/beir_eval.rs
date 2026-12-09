@@ -10,8 +10,15 @@
 //! With `--bm25f` the title and text are indexed as two fields and scored by
 //! [`Bm25f`] instead, with `--title-weight` and `--body-weight` (both
 //! default `1.0`); run lines are tagged `bm25f`.
+//!
+//! One analyzer and one query policy: the index builder and the server's
+//! query expansion use the same `browspriv_engine::tokenize`, and a term
+//! repeated in the query is scored once, the rule the served `Retriever`
+//! applies. An evaluator that splits `AMP-activated` differently or scores a
+//! repeated term twice would rank a different document set than the product
+//! (docs/logs/CP-PARITY.md).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::error::Error;
 use std::fs::File;
@@ -204,6 +211,21 @@ fn read_queries(path: &Path) -> Result<Vec<Query>, Box<dyn Error>> {
     Ok(queries)
 }
 
+/// Query terms with repeats removed, keeping the first occurrence.
+///
+/// The served search (`crates/server/src/search.rs`, `Retriever`) keeps a
+/// `seen_terms` set and scores a repeated term once. Scoring it twice would
+/// weight whatever the query happens to repeat and no longer describe the
+/// shipped ranking (docs/logs/CP-PARITY.md).
+fn distinct_terms(raw: &str, analysis: AnalyzerConfig) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    tokenize_with(raw, &analysis)
+        .into_iter()
+        .map(|token| token.term.into_owned())
+        .filter(|term| seen.insert(term.clone()))
+        .collect()
+}
+
 /// Indexes a BEIR `corpus.jsonl` file with `analysis` applied.
 ///
 /// Returns the index and the corpus id of every document, by internal
@@ -299,10 +321,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut empty_queries = 0_usize;
 
     for query in &queries {
-        let terms: Vec<String> = tokenize_with(&query.text, &args.analysis)
-            .into_iter()
-            .map(|token| token.term.into_owned())
-            .collect();
+        let terms = distinct_terms(&query.text, args.analysis);
         if terms.is_empty() {
             empty_queries += 1;
             continue;
@@ -351,4 +370,28 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::distinct_terms;
+    use browspriv_engine::AnalyzerConfig;
+
+    #[test]
+    fn repeated_terms_are_scored_once() {
+        assert_eq!(
+            distinct_terms("patients patients study of study", AnalyzerConfig::NONE),
+            ["patients", "study", "of"]
+        );
+        let porter = AnalyzerConfig {
+            stopwords: false,
+            stemming: browspriv_engine::Stemmer::Porter,
+        };
+        // Deduplication runs after stemming: all three stems are `rate`.
+        assert_eq!(distinct_terms("rates rate rating", porter), ["rate"]);
+        assert_eq!(
+            distinct_terms("!!! ---", AnalyzerConfig::NONE),
+            Vec::<String>::new()
+        );
+    }
 }
