@@ -132,10 +132,17 @@ def check_relevance(
 
 
 def check_eligibility(path: str | None, thresholds: dict) -> list[str]:
-    """Return failure lines for the eligibility gate; SKIP when not measured."""
-    if path is None or not os.path.exists(path):
-        print("SKIP eligibility: no eligibility run exists yet")
+    """Return failure lines for the eligibility gate.
+
+    An omitted ``--eligibility`` still SKIPs for local runs, but a path that
+    was supplied and does not exist is a failure: CI always supplies the
+    committed fixture, so the gate is fail-closed there.
+    """
+    if path is None:
+        print("SKIP eligibility: no eligibility run supplied")
         return []
+    if not os.path.exists(path):
+        return [f"FAIL eligibility: metrics file {path} does not exist"]
     measured = load_json(path, "eligibility metrics")
     config = thresholds.get("eligibility", {})
     type_min = float(config.get("type_f1_min", 0.6))

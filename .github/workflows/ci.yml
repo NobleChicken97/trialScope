@@ -426,6 +426,15 @@ jobs:
           rustup show
           cargo --version
 
+      # The eligibility fixture is scored with python/labeling, which reads
+      # zstd files. Only zstandard is needed (eval.cli is stdlib-only); read
+      # the pin from requirements.txt instead of duplicating it here.
+      - name: Install the Python fixture dependencies
+        if: steps.detect.outputs.exists == 'yes'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "$(grep -E '^zstandard==' python/requirements.txt)"
+
       # The BEIR zips live under data/, which is not committed. When they are
       # present the fixture is rebuilt from them (deterministic output);
       # otherwise the committed fixture is used as-is.
@@ -468,34 +477,43 @@ jobs:
           done
           echo "GATE_LATENCY_MS=$total" >> "$GITHUB_ENV"
 
-      # The parsed store is not committed either; the index-size check runs
-      # only where one exists, the same detect-and-skip rule as the other
-      # jobs. build_index writes under target/, never into data/.
-      - name: Build the tiny index (when a parsed store is present)
+      # fixtures/store is committed (2,059 records, ~3 MB), so this step always
+      # runs on a clean checkout. build_index writes under target/, never into
+      # fixtures/ or data/. The gate compares the size with the committed
+      # fixture baseline in fixtures/judged/thresholds.json.
+      - name: Build the fixture index
         if: steps.detect.outputs.exists == 'yes'
         run: |
-          if [ -f data/parsed/v1/docs.jsonl.zst ]; then
-            cargo build --release -p browspriv-indexer --bin build_index
-            ./target/release/build_index --store data/parsed/v1 --out target/gates/index
-            echo "GATE_INDEX_BYTES=$(du -sb target/gates/index | awk '{print $1}')" >> "$GITHUB_ENV"
-          else
-            echo "No data/parsed/v1 store - skipping the index-size gate."
-          fi
+          set -eu
+          cargo build --release -p browspriv-indexer --bin build_index
+          rm -rf target/gates/index
+          ./target/release/build_index --store fixtures/store --out target/gates/index
+          echo "GATE_INDEX_BYTES=$(du -sb target/gates/index | awk '{print $1}')" >> "$GITHUB_ENV"
+      # Score the committed parser output against the committed label slice.
+      # Keeping the fixture inputs small is the point: the full 9k-store
+      # evaluation takes minutes, this slice is seconds.
+      - name: Evaluate the eligibility fixture
+        if: steps.detect.outputs.exists == 'yes'
+        run: |
+          set -eu
+          PYTHONPATH=python python -m labeling.evaluate \
+            --labels fixtures/eligibility/labels.jsonl.zst \
+            --rules fixtures/rules/rules.jsonl.zst \
+            --out target/gates/eligibility
+          python scripts/eligibility_gate_metrics.py \
+            --report target/gates/eligibility/report.json \
+            --out target/gates/eligibility/eligibility.json
 
       - name: Evaluate the release gates
         if: steps.detect.outputs.exists == 'yes'
         run: |
           set -eu
-          set -- --metrics target/gates/metrics
-          if [ -n "${GATE_LATENCY_MS:-}" ]; then
-            set -- "$@" --latency-ms "$GATE_LATENCY_MS"
-          fi
-          if [ -n "${GATE_INDEX_BYTES:-}" ]; then
-            set -- "$@" --index-bytes "$GATE_INDEX_BYTES"
-          fi
-          if [ -f fixtures/judged/eligibility.json ]; then
-            set -- "$@" --eligibility fixtures/judged/eligibility.json
-          fi
+          # `${VAR:?}` makes a missing measurement a hard error instead of a
+          # silent SKIP: every gate must run on a clean checkout.
+          set -- --metrics target/gates/metrics \
+            --latency-ms "${GATE_LATENCY_MS:?latency was not measured}" \
+            --index-bytes "${GATE_INDEX_BYTES:?index was not built}" \
+            --eligibility target/gates/eligibility/eligibility.json
           python scripts/eval_gate.py "$@"
 
       # A short property-style slice: the randomized differential test runs
@@ -509,19 +527,19 @@ jobs:
             echo "No Cargo.toml - skipping the property slice."
           fi
 
-      # Starts the release server on the fixture index when one is present and
-      # probes liveness and stats. /api/v1/stats must be valid JSON; the trap
+      # Starts the release server on the committed fixture index and probes
+      # liveness and stats. /api/v1/stats must be valid JSON; the trap
       # guarantees the server is killed even when an assertion fails.
       - name: Server smoke test (/healthz, /api/v1/stats)
         run: |
           set -eu
-          if [ ! -d data/indexes/v2 ] || [ ! -d data/parsed/v1 ]; then
-            echo "No data/indexes/v2 or data/parsed/v1 - skipping the server smoke test."
-            exit 0
-          fi
           cargo build --release -p browspriv-server
           ADDR=127.0.0.1:18080
-          ./target/release/browspriv-server --addr "$ADDR" &
+          ./target/release/browspriv-server \
+            --index target/gates/index \
+            --store fixtures/store \
+            --rules fixtures/rules \
+            --addr "$ADDR" &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT INT TERM
           ready=0
@@ -544,7 +562,7 @@ jobs:
           import json
           with open("target/gates/stats.json") as fh:
               stats = json.load(fh)
-          assert stats["documents"] > 0, stats
+          assert stats["documents"] >= 2000, stats
           assert stats["segments"] >= 1, stats
           print(f"stats OK: {stats['documents']} documents, {stats['segments']} segments")
           PY

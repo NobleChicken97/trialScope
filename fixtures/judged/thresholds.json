@@ -15,8 +15,8 @@
     "note": "beir_eval wall time for both fixture collections (Porter, k1=0.9, b=0.4) on the recording machine. The 3x ceiling absorbs shared-runner noise; it is a gross-regression check, not a benchmark (see docs/benchmarks/ci-fixture.md)."
   },
   "size": {
-    "baseline_bytes": 21161780,
+    "baseline_bytes": 6326554,
     "max_growth": 0.05,
-    "note": "build_index over data/parsed/v1 (9000 docs), du -sb of the output directory. Checked only when a parsed store is present."
+    "note": "build_index over the committed fixtures/store (2059 records, one segment), du -sb of the output directory; measured 2026-12-09 on the recording machine, rebuild byte-identical. The previous 21161780-byte baseline described data/parsed/v1 (9000 docs), which is not committed, so CI had no index to compare."
   }
 }

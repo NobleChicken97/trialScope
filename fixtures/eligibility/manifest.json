@@ -1,0 +1,22 @@
+{
+  "criteria": 858,
+  "files": [
+    {
+      "bytes": 20642,
+      "path": "labels.jsonl.zst",
+      "records": 1716,
+      "sha256": "279d1c749c8c24c3bbc12279ee61fd74d3ffd1e53daf556655c3c446be3de595",
+      "uncompressed_bytes": 400947
+    }
+  ],
+  "labelers": {
+    "llm-annotator-dsv": 858,
+    "llm-annotator-v1": 858
+  },
+  "source": {
+    "file": "data/labeling/v1/labels.jsonl.zst",
+    "rows": 1716,
+    "sha256": "b72fdccd438656bedb3d0cf9ae3a546c2a709dd7e9251a4236e5f919ae6064dd"
+  },
+  "trials": 75
+}

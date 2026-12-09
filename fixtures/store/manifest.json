@@ -1,0 +1,30 @@
+{
+  "files": [
+    {
+      "bytes": 3134357,
+      "path": "docs.jsonl.zst",
+      "records": 2059,
+      "sha256": "8ea23aaef20290f5097f21b4a3e64901823d24fb1edde1e53c71efb82f47761a",
+      "uncompressed_bytes": 14700502
+    },
+    {
+      "bytes": 11227,
+      "path": "nct_index.json.zst",
+      "records": 1,
+      "sha256": "0728a422e722f9cfc075eda2f5ada303688dc95e2e369602cb180bf53f372999",
+      "uncompressed_bytes": 38013
+    }
+  ],
+  "format_version": 1,
+  "selection": {
+    "count": 2000,
+    "label_trials": 75,
+    "rule": "source order; first 2000 records plus every record referenced by the eligibility labels"
+  },
+  "source": {
+    "file": "data/parsed/v1/docs.jsonl.zst",
+    "records": 9000,
+    "sha256": "079683bb566b8efdfdeb51cfb178083b274039390dbc35f3d1e02d501d98bec7"
+  },
+  "zstd_level": 10
+}
