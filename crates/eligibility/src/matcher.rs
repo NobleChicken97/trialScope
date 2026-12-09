@@ -28,14 +28,17 @@
 //!
 //! | condition | verdict |
 //! |---|---|
-//! | at least one criterion counted against | [`Verdict::LikelyIneligible`] |
-//! | no such criterion, `unknown_count <= max_unknown_for_likely` | [`Verdict::LikelyEligible`] |
-//! | no such criterion, more unknowns | [`Verdict::PossiblyEligible`] |
+//! | at least one counting violation, at least one from a confident age/sex/pregnancy/lab criterion | [`Verdict::LikelyIneligible`] |
+//! | at least one counting violation, none from such a criterion, safety gate on | [`Verdict::PossiblyEligible`] (`suppressed_ineligible`) |
+//! | no counting violation, `unknown_count <= max_unknown_for_likely` | [`Verdict::LikelyEligible`] |
+//! | no counting violation, more unknowns | [`Verdict::PossiblyEligible`] |
 //!
-//! One conservative guard sits on top of the table: a *negated* exclusion whose
-//! written statement is satisfied is downgraded to unknown instead of
+//! Two conservative guards sit on top of the table. A *negated* exclusion
+//! whose written statement is satisfied is downgraded to unknown instead of
 //! disqualifying, because the written statement and the disqualifying
-//! predicate point in opposite directions there.
+//! predicate point in opposite directions there. An *age* exclusion with only
+//! a minimum ("at least 18 years") is an inclusion requirement written in the
+//! exclusion section and also does not disqualify.
 //!
 //! The crate never states eligibility as a fact. The only affirmative
 //! user-facing sentence is [`MAY_BE_ELIGIBLE_WORDING`].
@@ -93,19 +96,37 @@ impl CriterionResult {
     }
 }
 
+/// Default confidence at or above which a counting violation may make a trial
+/// [`Verdict::LikelyIneligible`] when the product safety gate is on.
+pub const DEFAULT_EXCLUSION_CONFIDENCE: f32 = 0.8;
+
 /// Thresholds that turn per-criterion evaluations into a trial verdict.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MatchConfig {
     /// Maximum number of unknown criteria that still allows a
     /// [`Verdict::LikelyEligible`] verdict; more unknowns downgrade to
     /// [`Verdict::PossiblyEligible`].
     pub max_unknown_for_likely: usize,
+    /// Product safety gate: only count an exclusion toward
+    /// [`Verdict::LikelyIneligible`] when at least one violation comes from a
+    /// criterion of a decidable kind (age, sex, pregnancy or lab value) with
+    /// confidence at or above [`Self::exclusion_confidence_threshold`].
+    ///
+    /// When no such violation exists, a trial with counting violations is
+    /// downgraded to [`Verdict::PossiblyEligible`] and the downgrade is
+    /// recorded on [`TrialMatch::suppressed_ineligible`]. This buys down false
+    /// exclusions at the cost of exclusion coverage.
+    pub suppress_ineligible_unless_confident: bool,
+    /// Confidence floor for the safety gate.
+    pub exclusion_confidence_threshold: f32,
 }
 
 impl Default for MatchConfig {
     fn default() -> Self {
         Self {
             max_unknown_for_likely: 2,
+            suppress_ineligible_unless_confident: true,
+            exclusion_confidence_threshold: DEFAULT_EXCLUSION_CONFIDENCE,
         }
     }
 }
@@ -115,9 +136,11 @@ impl Default for MatchConfig {
 pub enum Verdict {
     /// No criterion counted against the trial and few are unknown.
     LikelyEligible,
-    /// No criterion counted against the trial but many are unknown.
+    /// No counting violation but many unknowns, or a counting violation the
+    /// safety gate refused to turn into [`Verdict::LikelyIneligible`].
     PossiblyEligible,
-    /// At least one criterion counted against the trial.
+    /// At least one confident age, sex, pregnancy or lab-value criterion
+    /// counted against the trial.
     LikelyIneligible,
 }
 
@@ -145,6 +168,11 @@ pub struct TrialMatch {
     /// Number of criteria that counted against the trial: violated inclusions
     /// plus satisfied (non-negated) exclusions.
     pub violated_count: usize,
+    /// True when counting violations existed but the product safety gate
+    /// withheld [`Verdict::LikelyIneligible`] because no violation came from a
+    /// confident age, sex, pregnancy or lab-value criterion. The verdict is
+    /// then [`Verdict::PossiblyEligible`].
+    pub suppressed_ineligible: bool,
 }
 
 /// The only affirmative eligibility sentence this crate may produce.
@@ -196,15 +224,15 @@ pub fn evaluate_criterion(criterion: &Criterion, profile: &PatientProfile) -> Cr
     let base = match criterion.kind {
         CriterionKind::Age => evaluate_age(criterion, profile),
         CriterionKind::Sex => evaluate_sex(criterion, profile),
-        CriterionKind::Condition => evaluate_terms(
-            &criterion.slots.conditions,
-            &profile.conditions,
-            "conditions",
+        CriterionKind::Condition => evaluate_conditions(criterion, profile),
+        CriterionKind::Medication => evaluate_terms(
+            &criterion.slots.drugs,
+            &profile.medications,
+            "medications",
+            false,
         ),
-        CriterionKind::Medication => {
-            evaluate_terms(&criterion.slots.drugs, &profile.medications, "medications")
-        }
         CriterionKind::LabValue => evaluate_lab_value(criterion, profile),
+        CriterionKind::Biomarker => evaluate_biomarker(criterion, profile),
         CriterionKind::PerformanceStatus => evaluate_performance_status(criterion, profile),
         CriterionKind::Pregnancy => evaluate_pregnancy(criterion, profile),
         CriterionKind::Stage
@@ -221,7 +249,12 @@ pub fn evaluate_criterion(criterion: &Criterion, profile: &PatientProfile) -> Cr
             None,
         ),
     };
-    apply_negation(base, criterion.slots.negated)
+    // An age statement is a numeric bound whose direction is written in the
+    // text ("under 18", "18 or older"). A criterion-wide negation usually
+    // belongs to another concept in the same segment ("non-pregnant women
+    // >= 18 years"), so flipping the age result would invert a correct bound.
+    let negated = criterion.slots.negated && criterion.kind != CriterionKind::Age;
+    apply_negation(base, negated)
 }
 
 /// Matches a whole rule set against a profile.
@@ -265,7 +298,8 @@ pub fn evaluate_ruleset(
     let mut reasons = Vec::with_capacity(rules.criteria.len());
     let mut unknown_count = 0;
     let mut violated_count = 0;
-    let mut excluding = false;
+    let mut counting_against = false;
+    let mut confident_exclusion = false;
 
     for criterion in &rules.criteria {
         let evaluated = evaluate_criterion(criterion, profile);
@@ -274,8 +308,13 @@ pub fn evaluate_ruleset(
         match (criterion.polarity, result) {
             (Polarity::Inclusion, Evaluation::Violated)
             | (Polarity::Exclusion, Evaluation::Satisfied) => {
-                excluding = true;
+                counting_against = true;
                 violated_count += 1;
+                if kind_can_exclude_confidently(criterion.kind)
+                    && criterion.confidence >= config.exclusion_confidence_threshold
+                {
+                    confident_exclusion = true;
+                }
             }
             (_, Evaluation::Unknown) => unknown_count += 1,
             _ => {}
@@ -290,8 +329,14 @@ pub fn evaluate_ruleset(
         });
     }
 
-    let verdict = if excluding {
-        Verdict::LikelyIneligible
+    let suppressed_ineligible =
+        config.suppress_ineligible_unless_confident && counting_against && !confident_exclusion;
+    let verdict = if counting_against {
+        if suppressed_ineligible {
+            Verdict::PossiblyEligible
+        } else {
+            Verdict::LikelyIneligible
+        }
     } else if unknown_count <= config.max_unknown_for_likely {
         Verdict::LikelyEligible
     } else {
@@ -303,28 +348,57 @@ pub fn evaluate_ruleset(
         reasons,
         unknown_count,
         violated_count,
+        suppressed_ineligible,
     }
 }
 
-/// A satisfied negated exclusion is never allowed to disqualify: the written
-/// statement being true and the disqualifying predicate being true point in
-/// opposite directions, so the honest answer is unknown.
+/// Kinds whose violations are decidable from a structured profile field and
+/// may therefore count toward [`Verdict::LikelyIneligible`] under the safety
+/// gate. Condition and medication slots stay supported for explanations but
+/// are too coarse to exclude on their own.
+const fn kind_can_exclude_confidently(kind: CriterionKind) -> bool {
+    matches!(
+        kind,
+        CriterionKind::Age
+            | CriterionKind::Sex
+            | CriterionKind::Pregnancy
+            | CriterionKind::LabValue
+    )
+}
+
+/// A satisfied exclusion is never allowed to disqualify when the written
+/// statement and the disqualifying predicate point in opposite directions.
+///
+/// Two cases: a *negated* exclusion ("no history of X"), and an *age*
+/// exclusion that only carries a minimum ("at least 18 years"). The latter is
+/// an inclusion requirement written in the exclusion section: an adult
+/// satisfies it, so it must not make the trial ineligible.
 fn conservative_exclusion(
     criterion: &Criterion,
     result: Evaluation,
     reason: String,
 ) -> (Evaluation, String) {
-    if criterion.polarity == Polarity::Exclusion
-        && criterion.slots.negated
-        && result == Evaluation::Satisfied
-    {
-        (
+    if criterion.polarity != Polarity::Exclusion || result != Evaluation::Satisfied {
+        return (result, reason);
+    }
+    if criterion.slots.negated {
+        return (
             Evaluation::Unknown,
             format!("conservative: a satisfied negated exclusion never disqualifies ({reason})"),
-        )
-    } else {
-        (result, reason)
+        );
     }
+    if criterion.kind == CriterionKind::Age {
+        let bounds = parse_age_bounds(&criterion.text);
+        if bounds.min.is_some() && bounds.max.is_none() {
+            return (
+                Evaluation::Unknown,
+                format!(
+                    "conservative: an age exclusion with only a minimum is an inclusion requirement ({reason})"
+                ),
+            );
+        }
+    }
+    (result, reason)
 }
 
 fn apply_negation(result: CriterionResult, negated: bool) -> CriterionResult {
@@ -352,11 +426,29 @@ fn apply_negation(result: CriterionResult, negated: bool) -> CriterionResult {
 
 /// Splits text into lowercase word tokens, dropping punctuation, so that
 /// `Type 2 Diabetes` and `type 2 diabetes` compare equal.
+///
+/// A `non-` prefix stays attached to the word that follows it: `non-small` is
+/// one token, not `non` + `small`, so a `small cell lung cancer` criterion
+/// cannot match a `non-small cell lung cancer` profile. The prefix is part of
+/// the concept, not a separate negation.
 fn word_tokens(text: &str) -> Vec<String> {
-    text.split(|character: char| !character.is_alphanumeric())
-        .filter(|token| !token.is_empty())
-        .map(str::to_lowercase)
-        .collect()
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    for character in text.chars() {
+        if character.is_alphanumeric() {
+            current.extend(character.to_lowercase());
+        } else if !current.is_empty() {
+            if character == '-' && current == "non" {
+                current.push('-');
+            } else {
+                tokens.push(std::mem::take(&mut current));
+            }
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
 }
 
 /// True when every token of `needle` appears in `haystack`.
@@ -369,12 +461,185 @@ fn shares_token(left: &[String], right: &[String]) -> bool {
     left.iter().any(|token| right.contains(token))
 }
 
+/// Bare generic condition words that can never decide a criterion on their
+/// own. A profile entry "gastrointestinal stromal tumor" contains `tumor`,
+/// but a criterion slot of just `tumor` is not evidence that the patient has
+/// the criterion's disease.
+const GENERIC_CONDITION_TERMS: &[&str] = &[
+    "cancer",
+    "cancers",
+    "condition",
+    "conditions",
+    "disease",
+    "diseases",
+    "illness",
+    "illnesses",
+    "malignancy",
+    "malignancies",
+    "neoplasm",
+    "neoplasms",
+    "tumor",
+    "tumors",
+    "tumour",
+    "tumours",
+];
+
+/// True when every token of `term` is a bare generic condition word.
+fn is_generic_condition_term(term: &str) -> bool {
+    let tokens = word_tokens(term);
+    !tokens.is_empty()
+        && tokens
+            .iter()
+            .all(|token| GENERIC_CONDITION_TERMS.contains(&token.as_str()))
+}
+
+/// Evaluates a condition criterion.
+///
+/// Generic slots (`tumor`, `cancer`, ...) are dropped: they match almost any
+/// oncology profile and can never prove the specific disease. When the
+/// criterion can only count against the profile (an exclusion or a negated
+/// inclusion), the slot must also be at least as specific as the profile
+/// entry it matches: `lung cancer` does not exclude a `non-small cell lung
+/// cancer` patient, and `small cell lung cancer` does not match through the
+/// `non-` prefix.
+fn evaluate_conditions(criterion: &Criterion, profile: &PatientProfile) -> CriterionResult {
+    let terms: Vec<String> = criterion
+        .slots
+        .conditions
+        .iter()
+        .filter(|term| !is_generic_condition_term(term))
+        .cloned()
+        .collect();
+    if !criterion.slots.conditions.is_empty() && terms.is_empty() {
+        return CriterionResult::unknown(
+            "the criterion only names a bare generic condition (tumor, cancer, ...); not decisive",
+            Some("conditions"),
+        );
+    }
+    let require_specific = criterion.polarity == Polarity::Exclusion || criterion.slots.negated;
+    evaluate_terms(&terms, &profile.conditions, "conditions", require_specific)
+}
+
+/// Biomarker words that describe a test result rather than name the gene.
+const BIOMARKER_MODIFIERS: &[&str] = &[
+    "amplification",
+    "amplified",
+    "burden",
+    "carrier",
+    "deletion",
+    "duplication",
+    "exon",
+    "expression",
+    "fusion",
+    "fusions",
+    "high",
+    "insertion",
+    "instability",
+    "low",
+    "methylation",
+    "microsatellite",
+    "mutant",
+    "mutation",
+    "mutational",
+    "mutations",
+    "negative",
+    "positive",
+    "rearrangement",
+    "status",
+    "suppression",
+    "tumor",
+    "type",
+    "variant",
+    "variants",
+    "wild",
+];
+
+/// Evaluates a gene/variant criterion against the profile's biomarkers.
+///
+/// A profile without biomarker information leaves the criterion unknown; a
+/// mismatch is also unknown, never violated, because a gene panel is not
+/// exhaustive evidence of absence. Only a positive shared gene/variant is
+/// satisfied.
+fn evaluate_biomarker(criterion: &Criterion, profile: &PatientProfile) -> CriterionResult {
+    if criterion.slots.biomarkers.is_empty() {
+        return CriterionResult::unknown(
+            "the criterion has no biomarker slot to match",
+            Some("biomarkers"),
+        );
+    }
+    if profile.biomarkers.is_empty() {
+        return CriterionResult::unknown(
+            "the profile does not provide biomarker information",
+            Some("biomarkers"),
+        );
+    }
+    let mut partial = false;
+    for term in &criterion.slots.biomarkers {
+        let all_tokens = word_tokens(term);
+        let specific: Vec<String> = all_tokens
+            .iter()
+            .filter(|token| !BIOMARKER_MODIFIERS.contains(&token.as_str()))
+            .cloned()
+            .collect();
+        let needle = if specific.is_empty() {
+            all_tokens.clone()
+        } else {
+            specific
+        };
+        for candidate in &profile.biomarkers {
+            let haystack = word_tokens(candidate);
+            if !tokens_cover(&needle, &haystack) {
+                if shares_token(&needle, &haystack) {
+                    partial = true;
+                }
+                continue;
+            }
+            let criterion_wild = all_tokens
+                .iter()
+                .any(|token| token == "wild" || token == "negative");
+            let profile_wild = haystack.iter().any(|token| token == "wild");
+            if profile_wild && !criterion_wild {
+                continue;
+            }
+            if criterion_wild && !profile_wild {
+                continue;
+            }
+            return CriterionResult::satisfied(
+                format!("matched profile biomarkers entry \"{candidate}\""),
+                Some("biomarkers"),
+            );
+        }
+    }
+    if partial {
+        CriterionResult::unknown(
+            "only a partial token match in the profile biomarkers; not confirmed",
+            Some("biomarkers"),
+        )
+    } else {
+        CriterionResult::unknown(
+            "no profile biomarkers entry matches the criterion",
+            Some("biomarkers"),
+        )
+    }
+}
+
 /// Matches criterion terms against a profile list.
 ///
 /// A full match requires the criterion tokens to be covered by one profile
 /// entry. Partial overlap, an empty profile list and no overlap all stay
 /// unknown: a free-text profile entry can never prove absence.
-fn evaluate_terms(terms: &[String], profile_terms: &[String], field: &str) -> CriterionResult {
+///
+/// With `require_specific` the matching entry must also be no more specific
+/// than the criterion term, counted in tokens. That is the safe direction for
+/// a criterion that can only count *against* the profile: a broader slot
+/// (`lung cancer`) must not exclude a narrower profile entry (`non-small cell
+/// lung cancer`).
+fn evaluate_terms(
+    terms: &[String],
+    profile_terms: &[String],
+    field: &str,
+    require_specific: bool,
+) -> CriterionResult {
     if terms.is_empty() {
         return CriterionResult::unknown(
             "the criterion has no condition or drug slots to match",
@@ -382,11 +647,16 @@ fn evaluate_terms(terms: &[String], profile_terms: &[String], field: &str) -> Cr
         );
     }
     let mut partial = false;
+    let mut less_specific = false;
     for term in terms {
         let needle = word_tokens(term);
         for candidate in profile_terms {
             let haystack = word_tokens(candidate);
             if tokens_cover(&needle, &haystack) {
+                if require_specific && needle.len() < haystack.len() {
+                    less_specific = true;
+                    continue;
+                }
                 return CriterionResult::satisfied(
                     format!("matched profile {field} entry \"{candidate}\""),
                     Some(field),
@@ -397,7 +667,14 @@ fn evaluate_terms(terms: &[String], profile_terms: &[String], field: &str) -> Cr
             }
         }
     }
-    if partial {
+    if less_specific {
+        CriterionResult::unknown(
+            format!(
+                "the criterion term is less specific than the profile {field}; an exclusion needs an equally or more specific term"
+            ),
+            Some(field),
+        )
+    } else if partial {
         CriterionResult::unknown(
             format!("only a partial token match in the profile {field}; not confirmed"),
             Some(field),
@@ -612,88 +889,270 @@ fn contains_pair(tokens: &[String], first: &str, second: &str) -> bool {
         .any(|pair| pair[0] == first && pair[1] == second)
 }
 
-fn is_age_number(tokens: &[String], index: usize) -> bool {
-    let after = &tokens[index + 1..tokens.len().min(index + 5)];
-    if after
-        .iter()
-        .any(|token| matches!(token.as_str(), "year" | "years" | "yr" | "yrs" | "yo"))
-    {
-        return true;
-    }
-    let start = index.saturating_sub(4);
-    for token in tokens[start..index].iter().rev() {
-        if token == "age" || token == "aged" {
-            return true;
-        }
-        if token.parse::<u32>().is_ok() {
-            return false;
-        }
-    }
-    false
+/// True when any token equals one of `words`.
+fn tokens_contain_any(tokens: &[String], words: &[&str]) -> bool {
+    tokens.iter().any(|token| words.contains(&token.as_str()))
 }
 
-fn single_age_bound(tokens: &[String], index: usize, value: u32) -> AgeBounds {
-    let before = &tokens[index.saturating_sub(4)..index];
-    let after = &tokens[index + 1..tokens.len().min(index + 4)];
-    let says_max = before.iter().any(|token| {
+fn is_year_unit(token: &str) -> bool {
+    matches!(token, "year" | "years" | "yr" | "yrs")
+}
+
+fn is_age_word(token: &str) -> bool {
+    matches!(token, "age" | "aged" | "between")
+}
+
+fn is_max_word(token: &str) -> bool {
+    matches!(
+        token,
+        "under" | "below" | "younger" | "less" | "max" | "maximum" | "≤" | "<"
+    )
+}
+
+/// Whether the tokens around an age-shaped number are about a person's age
+/// and not about a duration, a relative, a consent clause or a lab qualifier.
+///
+/// This is the guard that keeps "5 years free of malignancy", "5 years of
+/// treatment", "sudden death under 40 years old in first-degree relatives",
+/// "consent ... under the age of 20 years" and "creatinine >= 50 mL/min for
+/// patients > 65 years" from becoming age criteria.
+fn age_context_allows(tokens: &[String], index: usize) -> bool {
+    if tokens.iter().any(|token| token == "consent")
+        && tokens.iter().any(|token| {
+            matches!(
+                token.as_str(),
+                "consent" | "guardian" | "representative" | "japan"
+            )
+        })
+    {
+        return false;
+    }
+    // A lab unit plus "for patients" makes the number a qualifier of the lab
+    // value ("creatinine >= 50 mL/min for patients > 65 years"), not the age
+    // criterion itself.
+    let before_five = &tokens[index.saturating_sub(5)..index];
+    let has_lab_unit = tokens.iter().any(|token| {
         matches!(
             token.as_str(),
-            "under" | "below" | "younger" | "less" | "max" | "maximum" | "≤" | "<"
+            "ml" | "min" | "mg" | "dl" | "mmol" | "cells"
         )
-    }) || after
-        .iter()
-        .any(|token| matches!(token.as_str(), "younger" | "less" | "under"))
-        || contains_pair(before, "no", "older")
-        || contains_pair(before, "up", "to");
-    if says_max {
-        AgeBounds {
-            min: None,
-            max: Some(value),
-        }
-    } else {
-        AgeBounds {
-            min: Some(value),
-            max: None,
-        }
+    });
+    if has_lab_unit
+        && before_five
+            .iter()
+            .any(|token| matches!(token.as_str(), "for" | "patient" | "patients"))
+    {
+        return false;
     }
+    let start = index.saturating_sub(14);
+    let end = tokens.len().min(index + 14);
+    let window = &tokens[start..end];
+    let hard_ban = tokens_contain_any(
+        window,
+        &[
+            "treatment",
+            "therapy",
+            "therapies",
+            "free",
+            "since",
+            "remission",
+            "recurrence",
+            "interval",
+            "relative",
+            "relatives",
+            "family",
+            "guardian",
+            "representative",
+            "consent",
+            "postmenopausal",
+            "menopausal",
+            "childbearing",
+            "amenorrheic",
+            "duration",
+            "previously",
+            "survival",
+            "follow",
+            "experience",
+            "dosing",
+            "evidence",
+            "menses",
+            "lansky",
+            "karnofsky",
+            "ecog",
+            "kg",
+        ],
+    ) || contains_pair(window, "prior", "to");
+    if hard_ban {
+        return false;
+    }
+    let malignancy = window.iter().any(|token| {
+        matches!(
+            token.as_str(),
+            "malignancy"
+                | "malignancies"
+                | "cancer"
+                | "cancers"
+                | "tumor"
+                | "tumors"
+                | "tumour"
+                | "tumours"
+                | "carcinoma"
+                | "neoplasm"
+                | "neoplasms"
+                | "melanoma"
+        )
+    });
+    let soft_ban = window
+        .iter()
+        .any(|token| matches!(token.as_str(), "prior" | "before" | "after" | "ago"));
+    !(soft_ban && malignancy)
+}
+
+/// The second number of an age range (`18-75`, `18 to 75`, `between 18 and
+/// 75`) and the normalized `(low, high)` bounds.
+fn age_range_partner(tokens: &[String], index: usize) -> Option<(usize, u32, u32)> {
+    let first = tokens[index].parse::<u32>().ok()?;
+    if first > 120 {
+        return None;
+    }
+    let limit = tokens.len().min(index + 4);
+    for partner_index in index + 1..limit {
+        let Ok(second) = tokens[partner_index].parse::<u32>() else {
+            if !matches!(tokens[partner_index].as_str(), "to" | "through" | "and") {
+                return None;
+            }
+            continue;
+        };
+        if second > 120 {
+            return None;
+        }
+        let before = &tokens[index.saturating_sub(3)..index];
+        let anchored = before.iter().any(|token| is_age_word(token))
+            || tokens
+                .get(partner_index + 1)
+                .is_some_and(|token| is_year_unit(token));
+        if !anchored {
+            return None;
+        }
+        return Some(if first <= second {
+            (partner_index, first, second)
+        } else {
+            (partner_index, second, first)
+        });
+    }
+    None
+}
+
+/// Whether one number is anchored as an age: an age word next to it, or a
+/// year unit with an old/older/above/below word or a comparator around it.
+fn age_number_is_anchored(tokens: &[String], index: usize) -> bool {
+    let before = &tokens[index.saturating_sub(3)..index];
+    let age_before = before.iter().any(|token| is_age_word(token));
+    let next_is_year = tokens
+        .get(index + 1)
+        .is_some_and(|token| is_year_unit(token));
+    let after = &tokens[index + 1..tokens.len().min(index + 6)];
+    let age_after = after.iter().any(|token| {
+        matches!(
+            token.as_str(),
+            "age" | "old" | "older" | "younger" | "above" | "below"
+        )
+    });
+    let comparator_before = before.iter().any(|token| {
+        matches!(
+            token.as_str(),
+            "under"
+                | "below"
+                | "younger"
+                | "less"
+                | "max"
+                | "maximum"
+                | "over"
+                | "above"
+                | "older"
+                | "greater"
+                | "least"
+                | "minimum"
+                | ">"
+                | "<"
+                | "≥"
+                | "≤"
+                | "="
+        )
+    });
+    age_before || (next_is_year && (age_after || comparator_before))
+}
+
+/// Whether a number says a maximum rather than a minimum.
+fn single_age_says_max(tokens: &[String], index: usize) -> bool {
+    let before = &tokens[index.saturating_sub(4)..index];
+    let after = &tokens[index + 1..tokens.len().min(index + 8)];
+    before.iter().any(|token| is_max_word(token))
+        || after
+            .iter()
+            .any(|token| matches!(token.as_str(), "younger" | "less" | "under" | "below"))
+        || contains_pair(before, "no", "older")
+        || contains_pair(before, "up", "to")
 }
 
 /// Extracts an age range from criterion text.
 ///
-/// Only numbers close to a year unit or to the word `age` are considered.
-/// Two such numbers are read as an inclusive range; one number becomes a
-/// minimum unless the surrounding words say otherwise (`under`, `up to`,
-/// `younger than`, `no older than`, ...). Bounds are always inclusive, which
-/// widens strict comparators and therefore errs toward not excluding.
+/// Only explicit age constructions count: `age 18 to 75`, `18-75 years`,
+/// `between 18 and 75 years`, `>= 18 years`, `at least 18 years old`,
+/// `18 years or older`, `under 18 years`. A number that merely appears near
+/// `years` in a duration, family-history or consent sentence is not an age
+/// limit. Bounds are inclusive, which widens strict comparators and therefore
+/// errs toward not excluding.
 fn parse_age_bounds(text: &str) -> AgeBounds {
     let tokens = lex(text);
-    let numbers: Vec<(usize, u32)> = tokens
-        .iter()
-        .enumerate()
-        .filter_map(|(index, token)| {
-            let value = token.parse::<u32>().ok()?;
-            (value <= 120 && is_age_number(&tokens, index)).then_some((index, value))
-        })
-        .collect();
-    match numbers.as_slice() {
-        [] => AgeBounds::default(),
-        [(index, value)] => single_age_bound(&tokens, *index, *value),
-        [(first_index, first), (second_index, second), ..] => {
-            if second_index - first_index > 6 {
-                AgeBounds::default()
-            } else {
-                let (min, max) = if first <= second {
-                    (*first, *second)
-                } else {
-                    (*second, *first)
-                };
-                AgeBounds {
-                    min: Some(min),
-                    max: Some(max),
-                }
-            }
-        }
+    if contains_pair(&tokens, "any", "age") {
+        return AgeBounds {
+            min: Some(0),
+            max: Some(120),
+        };
     }
+    let mut min: Option<u32> = None;
+    let mut max: Option<u32> = None;
+    let mut used = vec![false; tokens.len()];
+    for index in 0..tokens.len() {
+        if used[index] {
+            continue;
+        }
+        let Ok(value) = tokens[index].parse::<u32>() else {
+            continue;
+        };
+        if value > 120 {
+            continue;
+        }
+        if let Some((partner, low, high)) = age_range_partner(&tokens, index)
+            && age_context_allows(&tokens, index)
+            && age_context_allows(&tokens, partner)
+        {
+            min = Some(min.map_or(low, |current: u32| current.min(low)));
+            max = Some(max.map_or(high, |current: u32| current.max(high)));
+            used[index] = true;
+            used[partner] = true;
+            continue;
+        }
+        if !age_number_is_anchored(&tokens, index) || !age_context_allows(&tokens, index) {
+            continue;
+        }
+        if single_age_says_max(&tokens, index) {
+            max = Some(max.map_or(value, |current: u32| current.max(value)));
+        } else {
+            min = Some(min.map_or(value, |current: u32| current.min(value)));
+        }
+        used[index] = true;
+    }
+    if let (Some(low), Some(high)) = (min, max)
+        && low > high
+    {
+        return AgeBounds {
+            min: Some(high),
+            max: Some(low),
+        };
+    }
+    AgeBounds { min, max }
 }
 
 fn evaluate_age(criterion: &Criterion, profile: &PatientProfile) -> CriterionResult {
@@ -818,6 +1277,7 @@ mod tests {
         parse_age_bounds,
     };
     use crate::criterion::{Criterion, CriterionKind, LabCheck, LabComparator, Polarity, RuleSet};
+    use crate::explanation::explain;
     use crate::profile::{LabValue, PatientProfile, Sex};
 
     fn criterion(kind: CriterionKind, text: &str) -> Criterion {
@@ -830,6 +1290,7 @@ mod tests {
             sex: Some(Sex::Female),
             conditions: vec!["Type 2 Diabetes".to_string()],
             medications: vec!["Metformin 500 mg".to_string()],
+            biomarkers: Vec::new(),
             labs: vec![LabValue {
                 name: "creatinine".to_string(),
                 value: 1.2,
@@ -847,6 +1308,20 @@ mod tests {
             comparator: LabComparator::Lt,
             threshold,
             unit: unit.to_string(),
+        }
+    }
+
+    #[test]
+    fn non_age_durations_and_qualifiers_do_not_become_age_bounds() {
+        for text in [
+            "No clinically significant cardiovascular disease < 1 year prior to study",
+            "No spontaneous menses >= 1 year, or",
+            "No menses for < 1 year with follicle-stimulating hormone (FSH) and estradiol levels in postmenopausal range",
+            "Women of childbearing potential are those who are < 60 years old",
+            "Body weight of > 40 kg or greater at screening for subjects less than 18 years of age",
+            "Performance Status: Lansky (for participants 10 years of age or younger) or Karnofsky (for participants older than 10 years) performance score greater than 50",
+        ] {
+            assert_eq!(parse_age_bounds(text), AgeBounds::default(), "{text}");
         }
     }
 
@@ -1182,9 +1657,14 @@ mod tests {
             conditions: vec!["asthma".to_string()],
             ..profile()
         };
-        let outcome = evaluate_ruleset(&rules, &asthmatic, &MatchConfig::default());
+        let config = MatchConfig {
+            suppress_ineligible_unless_confident: false,
+            ..MatchConfig::default()
+        };
+        let outcome = evaluate_ruleset(&rules, &asthmatic, &config);
         assert_eq!(outcome.verdict, Verdict::LikelyIneligible);
         assert_eq!(outcome.violated_count, 1);
+        assert!(!outcome.suppressed_ineligible);
     }
 
     #[test]
@@ -1203,6 +1683,7 @@ mod tests {
 
         let strict = MatchConfig {
             max_unknown_for_likely: 2,
+            ..MatchConfig::default()
         };
         let outcome = evaluate_ruleset(&rules, &profile(), &strict);
         assert_eq!(outcome.verdict, Verdict::PossiblyEligible);
@@ -1211,6 +1692,7 @@ mod tests {
 
         let relaxed = MatchConfig {
             max_unknown_for_likely: 3,
+            ..MatchConfig::default()
         };
         assert_eq!(
             evaluate_ruleset(&rules, &profile(), &relaxed).verdict,
@@ -1250,5 +1732,218 @@ mod tests {
         assert_eq!(Verdict::LikelyEligible.label(), "likely eligible");
         assert_eq!(Verdict::PossiblyEligible.label(), "possibly eligible");
         assert_eq!(Verdict::LikelyIneligible.label(), "likely ineligible");
+    }
+
+    fn older_profile() -> PatientProfile {
+        PatientProfile {
+            age_days: Some(50 * 365),
+            ..profile()
+        }
+    }
+
+    #[test]
+    fn another_lung_cancer_subtype_does_not_exclude_a_lung_cancer_patient() {
+        // Replay cause: the exclusion "Patients diagnosed with another lung
+        // cancer subtype" carries the slot `lung cancer`, which every
+        // non-small-cell profile satisfies. The slot is less specific than
+        // the profile condition, so it must not exclude.
+        let mut rule = criterion(
+            CriterionKind::Condition,
+            "Patients diagnosed with another lung cancer subtype",
+        );
+        rule.polarity = Polarity::Exclusion;
+        rule.slots.conditions = vec!["lung cancer".to_string()];
+        let nsclc = PatientProfile {
+            conditions: vec!["non-small cell lung cancer".to_string()],
+            ..profile()
+        };
+        let result = evaluate_criterion(&rule, &nsclc);
+        assert_eq!(result.result, Evaluation::Unknown);
+        assert!(result.reason.contains("less specific"));
+    }
+
+    #[test]
+    fn small_cell_carcinoma_does_not_match_through_the_non_prefix() {
+        // Replay cause: "Histologically confirmed small cell lung cancer" was
+        // satisfied by a non-small-cell profile because `non-small`
+        // tokenized to `non` + `small`.
+        let mut rule = criterion(
+            CriterionKind::Condition,
+            "Histologically confirmed small cell lung cancer",
+        );
+        rule.polarity = Polarity::Exclusion;
+        rule.slots.conditions = vec!["small cell lung cancer".to_string()];
+        let nsclc = PatientProfile {
+            conditions: vec!["non-small cell lung cancer".to_string()],
+            ..profile()
+        };
+        assert_eq!(
+            evaluate_criterion(&rule, &nsclc).result,
+            Evaluation::Unknown
+        );
+    }
+
+    #[test]
+    fn qtc_risk_text_is_not_an_age_limit() {
+        // Replay cause: an age maximum was read from a QTc-risk criterion
+        // ("sudden death under 40 years old in first-degree relatives").
+        let text = "Any possible factors increasing the risk of QTc extending or leading to \
+                    arrhythmia, such as heart failure, hypokalemia, congenital long QT syndrome, \
+                    any first degree relative suffered from long QT syndrome or undertook \
+                    unexplained sudden death under 40 years old, or taking any drug leading to \
+                    a longer QTc.";
+        assert_eq!(parse_age_bounds(text), AgeBounds::default());
+        assert_eq!(
+            evaluate_criterion(&criterion(CriterionKind::Age, text), &older_profile()).result,
+            Evaluation::Unknown
+        );
+    }
+
+    #[test]
+    fn five_years_free_of_malignancy_is_not_an_age_limit() {
+        // Replay cause: "Patient who are at least 5 years free of melanoma"
+        // became an age minimum, and the negated inclusion then violated.
+        let text =
+            "Patient who are at least 5 years free of melanoma will be eligible for this study";
+        assert_eq!(parse_age_bounds(text), AgeBounds::default());
+        let mut rule = criterion(CriterionKind::Age, text);
+        rule.slots.negated = true;
+        assert_eq!(
+            evaluate_criterion(&rule, &older_profile()).result,
+            Evaluation::Unknown
+        );
+    }
+
+    #[test]
+    fn bare_tumor_slot_never_decides_a_condition() {
+        // Replay cause: "No tumor that can be completely resected" carries
+        // the slot `tumor`; a GIST profile contains that token, so the
+        // negated inclusion was violated.
+        let mut rule = criterion(
+            CriterionKind::Condition,
+            "No tumor that can be completely resected",
+        );
+        rule.slots.conditions = vec!["tumor".to_string()];
+        rule.slots.negated = true;
+        let gist = PatientProfile {
+            conditions: vec!["gastrointestinal stromal tumor".to_string()],
+            ..profile()
+        };
+        let result = evaluate_criterion(&rule, &gist);
+        assert_eq!(result.result, Evaluation::Unknown);
+        assert!(result.reason.contains("generic"));
+    }
+
+    #[test]
+    fn non_pregnant_age_criterion_keeps_its_bound_direction() {
+        // "non-pregnant" marks the criterion negated; the age bound is still
+        // a minimum and must not be flipped into a violation.
+        let mut rule = criterion(
+            CriterionKind::Age,
+            "Men and non-pregnant women >= 18 years of age",
+        );
+        rule.slots.negated = true;
+        assert_eq!(
+            evaluate_criterion(&rule, &older_profile()).result,
+            Evaluation::Satisfied
+        );
+    }
+
+    #[test]
+    fn age_exclusion_with_only_a_minimum_never_disqualifies() {
+        let mut rule = criterion(CriterionKind::Age, "At least 18 years of age");
+        rule.polarity = Polarity::Exclusion;
+        let rules = RuleSet {
+            trial_nct: "NCT00000005".to_string(),
+            criteria: vec![rule],
+        };
+        let outcome = evaluate_ruleset(&rules, &older_profile(), &MatchConfig::default());
+        assert_eq!(outcome.violated_count, 0);
+        assert_eq!(outcome.verdict, Verdict::LikelyEligible);
+    }
+
+    #[test]
+    fn age_and_younger_is_a_maximum() {
+        let mut rule = criterion(
+            CriterionKind::Age,
+            "Participants 18 years of age and younger should have a blood pressure below the 95th percentile",
+        );
+        rule.polarity = Polarity::Exclusion;
+        assert_eq!(
+            evaluate_criterion(&rule, &older_profile()).result,
+            Evaluation::Violated
+        );
+    }
+
+    #[test]
+    fn safety_gate_suppresses_a_condition_exclusion_by_default() {
+        let mut rule = criterion(CriterionKind::Condition, "History of asthma");
+        rule.polarity = Polarity::Exclusion;
+        rule.slots.conditions = vec!["asthma".to_string()];
+        let rules = RuleSet {
+            trial_nct: "NCT00000006".to_string(),
+            criteria: vec![rule],
+        };
+        let asthmatic = PatientProfile {
+            conditions: vec!["asthma".to_string()],
+            ..profile()
+        };
+        let outcome = evaluate_ruleset(&rules, &asthmatic, &MatchConfig::default());
+        assert_eq!(outcome.verdict, Verdict::PossiblyEligible);
+        assert_eq!(outcome.violated_count, 1);
+        assert!(outcome.suppressed_ineligible);
+        let explanation = explain(&outcome).render();
+        assert!(explanation.contains("exclusion suppressed"));
+    }
+
+    #[test]
+    fn safety_gate_keeps_a_confident_age_exclusion() {
+        let mut rule = criterion(CriterionKind::Age, "Age 18 to 65 years");
+        rule.polarity = Polarity::Exclusion;
+        let rules = RuleSet {
+            trial_nct: "NCT00000007".to_string(),
+            criteria: vec![rule],
+        };
+        let outcome = evaluate_ruleset(&rules, &older_profile(), &MatchConfig::default());
+        assert_eq!(outcome.verdict, Verdict::LikelyIneligible);
+        assert!(!outcome.suppressed_ineligible);
+    }
+
+    #[test]
+    fn safety_gate_suppresses_a_low_confidence_age_exclusion() {
+        let mut rule = criterion(CriterionKind::Age, "Age 18 to 65 years");
+        rule.polarity = Polarity::Exclusion;
+        rule.confidence = 0.5;
+        let rules = RuleSet {
+            trial_nct: "NCT00000008".to_string(),
+            criteria: vec![rule],
+        };
+        let outcome = evaluate_ruleset(&rules, &older_profile(), &MatchConfig::default());
+        assert_eq!(outcome.verdict, Verdict::PossiblyEligible);
+        assert!(outcome.suppressed_ineligible);
+    }
+
+    #[test]
+    fn biomarker_is_unknown_without_profile_information() {
+        let mut rule = criterion(CriterionKind::Biomarker, "EGFR T790M mutation positive");
+        rule.slots.biomarkers = vec!["EGFR T790M".to_string()];
+        assert_eq!(
+            evaluate_criterion(&rule, &profile()).result,
+            Evaluation::Unknown
+        );
+    }
+
+    #[test]
+    fn biomarker_matches_a_profile_entry() {
+        let mut rule = criterion(CriterionKind::Biomarker, "EGFR T790M mutation positive");
+        rule.slots.biomarkers = vec!["EGFR T790M".to_string()];
+        let carrier = PatientProfile {
+            biomarkers: vec!["EGFR (T790M)".to_string()],
+            ..profile()
+        };
+        assert_eq!(
+            evaluate_criterion(&rule, &carrier).result,
+            Evaluation::Satisfied
+        );
     }
 }

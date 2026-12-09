@@ -456,6 +456,129 @@ _TEST_WORDS = frozenset({"test", "tests", "testing", "screen", "screening", "ass
 
 _CONDITION_RE = re.compile(r"(?i)(?<![\w-])(?:" + _alternation(CONDITION_TERMS) + r")(?![\w-])")
 _DRUG_RE = re.compile(r"(?i)(?<![\w-])(?:" + _alternation(DRUG_TERMS) + r")(?![\w-])")
+#: Gene symbols that appear in oncology eligibility criteria. A symbol is
+#: only a biomarker when a variant or status word sits next to it, so the
+#: kidney-function analyte ``eGFR`` and the verb ``met`` do not match.
+BIOMARKER_GENES = (
+    "ACTA2",
+    "ALK",
+    "APC",
+    "ATM",
+    "AURKA",
+    "BRAF",
+    "BRCA1",
+    "BRCA2",
+    "CALR",
+    "CDH1",
+    "CHEK2",
+    "EGFR",
+    "ERBB2",
+    "EZR",
+    "FGFR1",
+    "FGFR2",
+    "FGFR3",
+    "FGFR4",
+    "FLT3",
+    "HER2",
+    "HRAS",
+    "IDH1",
+    "IDH2",
+    "JAK2",
+    "KCNH2",
+    "KCNQ1",
+    "KIT",
+    "KRAS",
+    "LMNA",
+    "MET",
+    "MLH1",
+    "MPL",
+    "MSH2",
+    "MSH6",
+    "MUTYH",
+    "NF1",
+    "NPM1",
+    "NRAS",
+    "NTRK1",
+    "NTRK2",
+    "NTRK3",
+    "PALB2",
+    "PCSK9",
+    "PDGFRA",
+    "PIK3CA",
+    "PIK3R1",
+    "PMS2",
+    "PTEN",
+    "RANBP2",
+    "RB1",
+    "RET",
+    "ROS1",
+    "RYR1",
+    "SCN5A",
+    "SND1",
+    "STK11",
+    "TGFBR1",
+    "TGFBR2",
+    "TP53",
+    "VHL",
+    "WT1",
+)
+#: Variant, copy-number or expression words that make a gene a criterion.
+BIOMARKER_VARIANTS = (
+    "amplification",
+    "amplified",
+    "carrier",
+    "deletion",
+    "duplication",
+    "exon",
+    "expression",
+    "fusion",
+    "insertion",
+    "methylation",
+    "mutation",
+    "mutations",
+    "mutant",
+    "negative",
+    "positive",
+    "rearrangement",
+    "status",
+    "variant",
+    "wild-type",
+    "wild type",
+    # Recurrently used variant spellings in pm criteria.
+    "1047H",
+    "D770N",
+    "D842V",
+    "E545K",
+    "E586K",
+    "G12C",
+    "G12D",
+    "G12V",
+    "L576P",
+    "Q61H",
+    "R132H",
+    "S249C",
+    "S310Y",
+    "T790M",
+    "V600E",
+    "V654A",
+)
+_GENE_ALTERNATION = _alternation(BIOMARKER_GENES)
+_VARIANT_ALTERNATION = _alternation(BIOMARKER_VARIANTS)
+#: `EGFR (T790M)`, `BRAF V600E`, `ERBB2 amplification`, `KIT exon 9`.
+_BIOMARKER_GENE_FIRST = re.compile(
+    r"(?i)(?<![\w-])(?P<gene>" + _GENE_ALTERNATION + r")(?![\w-])"
+    r"[\s(\[]*"
+    r"(?P<variant>" + _VARIANT_ALTERNATION + r")(?![\w-])"
+)
+#: `RANBP2-ALK fusion`, `EZR-ROS1 fusion`.
+_BIOMARKER_FUSION = re.compile(
+    r"(?i)(?<![\w-])(?P<fusion>[A-Z0-9]+-[A-Z0-9]+)\s+fusion\b"
+)
+#: `exon 19 deletion`, `exon 9 502_503 duplication`: a variant anchored to exon.
+_BIOMARKER_EXON = re.compile(
+    r"(?i)\bexon\s+\d{1,2}(?:\s+\d{1,3}(?:_\d{1,3})?)?\s+"
+    r"(?:deletion|insertion|duplication|mutation)\b"
+)
 _ANALYTE_ALTERNATION = _alternation(LAB_ANALYTES)
 _ANALYTE_RE = re.compile(r"(?i)(?<![\w-])(?:" + _ANALYTE_ALTERNATION + r")(?![\w-])")
 
@@ -556,7 +679,8 @@ def find_conditions(text: str) -> list[str]:
         for mention in condition_mentions(text)
         if not _followed_by_test_word(text, mention.end)
     )
-    return _merge_mentions(text, lexicon, mentions)
+    merged = _merge_mentions(text, lexicon, mentions)
+    return _dedupe_names(_strip_condition_qualifiers(name) for name in merged)
 
 
 def find_drugs(text: str) -> list[str]:
@@ -566,6 +690,44 @@ def find_drugs(text: str) -> list[str]:
     """
     lexicon = _find_terms(text, _DRUG_RE, _DRUG_LOOKUP)
     return _merge_mentions(text, lexicon, rxnorm_mentions(text))
+
+
+#: Qualifier words that never make a condition slot more specific.
+_CONDITION_QUALIFIERS = frozenset(
+    ("another", "other", "any", "such", "the", "a", "an", "this", "these", "those")
+)
+
+
+def _strip_condition_qualifiers(name: str) -> str:
+    """Drop leading determiners/quantifiers from a condition mention."""
+    tokens = name.split()
+    while tokens and normalise_phrase(tokens[0]) in _CONDITION_QUALIFIERS:
+        tokens.pop(0)
+    return " ".join(tokens) if tokens else name
+
+
+def find_biomarkers(text: str) -> list[str]:
+    """Gene, variant and fusion mentions in ``text``, in order, deduplicated.
+
+    A gene symbol only counts next to a variant or status word, so the
+    kidney-function analyte ``eGFR`` and the verb ``met`` do not become
+    biomarker slots. A bare gene plus a generic word ("EGFR mutation") is
+    kept: the matcher compares the gene tokens and treats the generic word as
+    a modifier.
+    """
+    found: list[tuple[int, str]] = [
+        (match.start(), match.group(0).strip())
+        for match in _BIOMARKER_GENE_FIRST.finditer(text)
+    ]
+    found += [
+        (match.start(), match.group(0).strip())
+        for match in _BIOMARKER_FUSION.finditer(text)
+    ]
+    found += [
+        (match.start(), match.group(0).strip()) for match in _BIOMARKER_EXON.finditer(text)
+    ]
+    found.sort()
+    return _dedupe_names(name for _, name in found)
 
 
 def has_lab_analyte(text: str) -> bool:
@@ -679,6 +841,7 @@ def extract_slots(
     is unchanged.
     """
     labs = _parse_labs(text)
+    biomarkers = find_biomarkers(text)
     slots: dict[str, object] = {
         "conditions": find_conditions(text),
         "drugs": find_drugs(text),
@@ -686,6 +849,10 @@ def extract_slots(
         "time_window": _time_window(text),
         "negated": inherited_negation or _negated(text, _anchor_spans(text)),
     }
+    if biomarkers:
+        # Optional key: the canonical shape keeps five keys when the criterion
+        # names no gene or variant.
+        slots["biomarkers"] = biomarkers
     if extra_labs and labs:
         slots["labs"] = labs
     return slots

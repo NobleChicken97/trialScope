@@ -61,6 +61,9 @@ struct RawSlots {
     /// Drugs mentioned by the criterion.
     #[serde(default)]
     drugs: Vec<String>,
+    /// Genes, variants or other biomarkers mentioned by the criterion.
+    #[serde(default)]
+    biomarkers: Vec<String>,
     /// First laboratory check, when one was extracted.
     #[serde(default)]
     lab: Option<RawLab>,
@@ -118,6 +121,8 @@ enum RawKind {
     Medication,
     /// Laboratory value with comparator, threshold and unit.
     LabValue,
+    /// Gene, variant or other molecular biomarker status.
+    Biomarker,
     /// Performance status.
     PerformanceStatus,
     /// Pregnancy or contraception.
@@ -193,6 +198,7 @@ impl From<RawSlots> for Slots {
         Self {
             conditions: raw.conditions,
             drugs: raw.drugs,
+            biomarkers: raw.biomarkers,
             lab: labs.first().cloned(),
             labs,
             time_window: raw.time_window,
@@ -230,6 +236,7 @@ pub fn kind_name(kind: CriterionKind) -> &'static str {
         CriterionKind::PriorTreatment => "prior_treatment",
         CriterionKind::Medication => "medication",
         CriterionKind::LabValue => "lab_value",
+        CriterionKind::Biomarker => "biomarker",
         CriterionKind::PerformanceStatus => "performance_status",
         CriterionKind::Pregnancy => "pregnancy",
         CriterionKind::Comorbidity => "comorbidity",
@@ -250,6 +257,7 @@ impl From<RawKind> for CriterionKind {
             RawKind::PriorTreatment => Self::PriorTreatment,
             RawKind::Medication => Self::Medication,
             RawKind::LabValue => Self::LabValue,
+            RawKind::Biomarker => Self::Biomarker,
             RawKind::PerformanceStatus => Self::PerformanceStatus,
             RawKind::Pregnancy => Self::Pregnancy,
             RawKind::Comorbidity => Self::Comorbidity,
@@ -517,6 +525,7 @@ mod tests {
             (CriterionKind::PriorTreatment, "prior_treatment"),
             (CriterionKind::Medication, "medication"),
             (CriterionKind::LabValue, "lab_value"),
+            (CriterionKind::Biomarker, "biomarker"),
             (CriterionKind::PerformanceStatus, "performance_status"),
             (CriterionKind::Pregnancy, "pregnancy"),
             (CriterionKind::Comorbidity, "comorbidity"),

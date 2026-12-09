@@ -86,20 +86,29 @@ CP19 pipeline before quoting them against the new BM25 baseline
 ## Eligibility matching on official judgments (TREC-PM 2019)
 
 Measured through the real `POST /api/v1/match` endpoint over 12,994 judged
-patient-trial pairs. Full method: docs/benchmarks/eligibility-trec-pm.md.
+patient-trial pairs. Full method and both measurements:
+docs/benchmarks/eligibility-trec-pm.md.
 
-| Metric | Value |
-|---|---|
-| F1, eligible vs not-eligible | 0.074 (trivial always-eligible baseline 0.072) |
-| F1, eligible vs explicitly excluded | 0.342 |
-| False-exclusion rate (eligible predicted ineligible) | 21.9% |
-| Recall on eligible | 0.781 |
-| Eligible share in `likely_eligible` / `possibly` / `likely_ineligible` | 4.3% / 3.9% / 3.3% (base rate 3.7%) |
-| Best safe operating point found | none - at unknown_count <= 2 the false-exclusion rate falls to 0.4% but only 0.68% of pairs are excluded |
+| Metric | Before fixes (parser 2.0.0) | After fixes (parser 2.1.0) |
+|---|---|---|
+| F1, eligible vs not-eligible | 0.074 (trivial always-eligible baseline 0.072) | 0.0755 (same baseline) |
+| F1, eligible vs explicitly excluded | 0.342 | 0.365 |
+| False-exclusion rate (eligible predicted ineligible) | 21.9% | 0.4% (2 of 485) |
+| Recall on eligible | 0.781 | 0.996 |
+| Predicted ineligible (coverage of an exclusion) | 25.0% of pairs | 5.3% of pairs (685) |
+| Grade-1 recall (explicit exclusions found) | 20.3% | 5.5% |
+| Exclusion precision against not-eligible (0+1) | 96.7% | 99.7% |
+| Eligible share in `likely_eligible` / `possibly` / `likely_ineligible` | 4.3% / 3.9% / 3.3% (base rate 3.7%) | 4.3% / 3.9% / 0.3% (base rate 3.7%) |
+| Safety-gate suppressed exclusions | n/a | 1,023 pairs |
 
-Interpretation: the parser classifies criteria reasonably (F1 0.778 above) but the
-end-to-end verdict does not discriminate on this data. The causes are diagnosed
-in the benchmark page, not hand-waved.
+Interpretation: the diagnosed causes (over-broad condition slots, `non-` token
+splitting, age bounds read from non-age text, generic negated slots, missing
+biomarker field) are fixed, and the false-exclusion rate fell 53x. F1 did **not**
+materially improve (0.074 to 0.0755 against a 0.072 trivial baseline) because
+precision is still dominated by the 10,809 grade-0 pairs. The verdict is now a
+safe exclusion filter, not a ranker. Grade-1 recall fell from 20.3% to 5.5%:
+that is the measured price of the safety gate. The next F1 step is the
+disease/biomarker gate or the LLM adjudicator, not another threshold.
 
 ## Test suites (snapshot; these change every commit)
 

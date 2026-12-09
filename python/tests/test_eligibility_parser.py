@@ -22,7 +22,7 @@ from eligibility_parser.calibration import (
     PRIOR_CONFIDENCE,
     calibrated_confidence,
 )
-from eligibility_parser.classify import KINDS, OTHER, classify
+from eligibility_parser.classify import AGE, BIOMARKER, KINDS, OTHER, classify
 from eligibility_parser.cli import MANIFEST_FILE, RULES_FILE, _confidence_key, parse_store
 from eligibility_parser.concepts import (
     DEFAULT_ONTOLOGY_DIR,
@@ -41,6 +41,7 @@ from eligibility_parser.segment import (
 )
 from eligibility_parser.slots import (
     extract_slots,
+    find_biomarkers,
     find_conditions,
     find_drugs,
     is_negation_heading,
@@ -897,3 +898,82 @@ def test_time_window_variants_v2(text: str, window: str) -> None:
 
 def test_time_window_is_not_an_age_bound() -> None:
     assert extract_slots("Age >= 18 years")["time_window"] is None
+
+
+# ------------------------------------------------ TREC-PM false-exclusion modes
+def test_another_lung_cancer_subtype_drops_the_qualifier() -> None:
+    """`another` is a qualifier, not part of the condition slot."""
+    conditions = find_conditions("Patients diagnosed with another lung cancer subtype")
+    assert conditions
+    assert all(not condition.lower().startswith("another") for condition in conditions)
+    assert "lung cancer" in conditions
+
+
+def test_non_small_cell_lung_cancer_is_one_negated_compound() -> None:
+    """`non-small` is a concept, not `non` + `small` negation."""
+    slots = extract_slots("Histologically confirmed small cell lung cancer")
+    assert slots["negated"] is False
+    assert extract_slots("non-small cell lung cancer")["negated"] is False
+
+
+def test_qtc_risk_text_is_not_an_age_criterion() -> None:
+    text = (
+        "Any possible factors increasing the risk of QTc extending or leading to "
+        "arrhythmia, such as heart failure, hypokalemia, congenital long QT syndrome, "
+        "any first degree relative suffered from long QT syndrome or undertook "
+        "unexplained sudden death under 40 years old, or taking any drug leading to a "
+        "longer QTc."
+    )
+    assert classify(text) != AGE
+
+
+def test_five_years_free_of_malignancy_is_not_an_age_criterion() -> None:
+    assert classify("Patient who are at least 5 years free of melanoma") != AGE
+    assert classify(">5.0 years of treatment with imatinib for metastatic disease") != AGE
+    assert (
+        classify(
+            "No evidence of any prior malignancies for at least 5 years with no evidence of "
+            "recurrence"
+        )
+        != AGE
+    )
+
+
+def test_non_age_durations_do_not_become_age_criteria() -> None:
+    for text in (
+        "No clinically significant cardiovascular disease < 1 year prior to study",
+        "No spontaneous menses >= 1 year, or",
+        "No menses for < 1 year with follicle-stimulating hormone (FSH) and estradiol levels "
+        "in postmenopausal range",
+        "Women of childbearing potential are those who are < 60 years old",
+        "Body weight of > 40 kg or greater at screening for subjects less than 18 years of age",
+        "Performance Status: Lansky (for participants 10 years of age or younger) or Karnofsky "
+        "(for participants older than 10 years) performance score greater than 50",
+    ):
+        assert classify(text) != AGE, text
+
+
+def test_consent_clause_mentioning_an_age_is_not_an_age_criterion() -> None:
+    text = (
+        "For Japan only: written consent is necessary both from the patient and "
+        "his/her legal representative if he/she is under the age of 20 years."
+    )
+    assert classify(text) != AGE
+
+
+def test_age_construction_still_classifies_as_age() -> None:
+    assert classify("Age 18 to 65 years.") == AGE
+    assert classify("Participants must be at least 18 years old.") == AGE
+    assert classify("Between 18 and 55 years of age") == AGE
+    assert classify("Aged 65 years or older") == AGE
+
+
+def test_gene_variant_is_a_biomarker_criterion() -> None:
+    text = "Documented EGFR T790M mutation positive disease"
+    assert classify(text) == BIOMARKER
+    assert "EGFR T790M" in find_biomarkers(text)
+    assert extract_slots(text)["biomarkers"] == ["EGFR T790M"]
+    # The kidney-function analyte eGFR is not a biomarker, and a criterion
+    # without a gene keeps the canonical five-key shape.
+    assert classify("eGFR above 60 mL/min") != BIOMARKER
+    assert "biomarkers" not in extract_slots("Creatinine < 1.5 mg/dL")

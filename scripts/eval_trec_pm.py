@@ -24,6 +24,12 @@ Usage::
     .venv/bin/python scripts/eval_trec_pm.py prepare --collection trec-pm-2019
     .venv/bin/python scripts/eval_trec_pm.py run --collection trec-pm-2019
     .venv/bin/python scripts/eval_trec_pm.py all --collection trec-pm-2019
+    .venv/bin/python scripts/eval_trec_pm.py replay --collection trec-pm-2019
+
+The ``replay`` stage re-queries every judged-eligible trial, joins each
+counting explanation line back to the rule store and tallies the excluding
+criterion by kind, polarity and result, so a false-exclusion cause table can
+be produced before and after a fix.
 
 Everything the harness writes lives under
 ``data/judged/trec/<collection>/eval/``; the script never touches the
@@ -355,14 +361,41 @@ def profile_from_query(query: dict) -> dict:
         sex = None
     disease = (query.get("disease") or "").strip()
     conditions = [part.strip() for part in re.split(r"[;]", disease) if part.strip()]
+    gene = (query.get("gene") or "").strip()
     body = {
         "age_years": age,
         "sex": sex,
         "conditions": conditions,
-        "notes": query.get("gene") or "",
+        "biomarkers": split_biomarkers(gene),
+        "notes": gene,
         "k": 200,
     }
     return body
+
+
+def split_biomarkers(value: str) -> list[str]:
+    """Split a pm ``gene`` field on commas outside parentheses.
+
+    ``"KIT (L576P), KIT amplification"`` is two biomarkers; a variant in
+    parentheses stays attached to its gene.
+    """
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for index, character in enumerate(value):
+        if character == "(":
+            depth += 1
+        elif character == ")":
+            depth = max(0, depth - 1)
+        elif character == "," and depth == 0:
+            part = value[start:index].strip()
+            if part:
+                parts.append(part)
+            start = index + 1
+    tail = value[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
 
 
 def chunks(items: list[str], size: int):
@@ -373,12 +406,12 @@ def chunks(items: list[str], size: int):
 # ------------------------------------------------------------------ metrics
 
 
-def binary_metrics(pairs: list[tuple[int, str, int, int]], positive: int, negative: set[int]):
+def binary_metrics(pairs: list[tuple[int, str, int, int, bool]], positive: int, negative: set[int]):
     """Precision/recall/F1 for grade==positive against the negative grades."""
     tp = fp = fn = tn = 0
     excluded_positives = 0
     evaluated_positives = 0
-    for grade, verdict, _unknown, _violated in pairs:
+    for grade, verdict, _unknown, _violated, _suppressed in pairs:
         if grade not in negative and grade != positive:
             continue
         predicted_eligible = verdict != "likely_ineligible"
@@ -414,13 +447,17 @@ def binary_metrics(pairs: list[tuple[int, str, int, int]], positive: int, negati
     }
 
 
-def tradeoff_table(pairs: list[tuple[int, str, int, int]], thresholds: list[int | None]):
+def tradeoff_table(pairs: list[tuple[int, str, int, int, bool]], thresholds: list[int | None]):
     rows = []
     for threshold in thresholds:
         tp = fp = fn = tn = 0
         excluded = 0
-        for grade, _verdict, unknown, violated in pairs:
-            ineligible = violated > 0 and (threshold is None or unknown <= threshold)
+        for grade, _verdict, unknown, violated, suppressed in pairs:
+            ineligible = (
+                violated > 0
+                and not suppressed
+                and (threshold is None or unknown <= threshold)
+            )
             if ineligible:
                 excluded += 1
             eligible_truth = grade == 2
@@ -454,6 +491,290 @@ def tradeoff_table(pairs: list[tuple[int, str, int, int]], thresholds: list[int 
     return rows
 
 
+# ------------------------------------------------------------------ replay
+#: Bare generic terms that can never be a decisive condition slot.
+GENERIC_CONDITION_TERMS = frozenset(
+    (
+        "tumor",
+        "tumour",
+        "cancer",
+        "disease",
+        "condition",
+        "illness",
+        "malignancy",
+        "neoplasm",
+    )
+)
+
+#: Explicit age constructions. Mirrors the matcher's `parse_age_bounds`: a
+#: number only counts as an age when the phrase around it is an age range, not
+#: "5 years free of malignancy" or "5 years of treatment".
+_AGE_CONSTRUCTION = re.compile(
+    r"(?ix)"
+    r"(?:\b(?:age[ds]?|years?\s+of\s+age)\s*(?:of|:|>=|≥|>|between)?\s*\d{1,3}"
+    r"(?:\s*(?:-|to|through|and)\s*\d{1,3})?\b)"
+    r"|(?:\b\d{1,3}\s*(?:-|to|through)\s*\d{1,3}\s*(?:years?|yrs?)\b)"
+    r"|(?:\bbetween\s+\d{1,3}\s+and\s+\d{1,3}\s+(?:years?|yrs?)\b)"
+    r"|(?:\b(?:at\s+least|minimum(?:\s+age)?|older\s+than|over|greater\s+than\s+or\s+equal"
+    r"\s+to|>=|≥)\s*\d{1,3}\s*(?:years?|yrs?)(?:\s+(?:of\s+age|old))?\b)"
+    r"|(?:\b(?:under|below|younger\s+than|less\s+than|<)\s*\d{1,3}\s*(?:years?|yrs?)"
+    r"(?:\s+(?:of\s+age|old))?\b)"
+    r"|(?:\b\d{1,3}\s*(?:years?|yrs?)\s*(?:of\s+age|old|or\s+older|or\s+above|or\s+over"
+    r"|and\s+above|and\s+older)\b)"
+    r"|(?:\baged?\s+(?:over|under|above|below)\s+\d{1,3}\b)"
+    r"|(?:\b\d{1,3}\s*[- ]\s*year[- ]\s*old\b)"
+)
+#: Words after an age-shaped number that make it a duration, not an age.
+_AGE_TERMINATIONS = re.compile(
+    r"(?i)\b(?:free\s+of|since|prior|before|after|ago|of\s+(?:treatment|therapy|age|experience)"
+    r"|treatment|therapy|history|duration|follow[- ]?up|observation|survival|interval)\b"
+)
+
+
+def _age_construction_in(text: str) -> bool:
+    """Whether ``text`` carries an explicit age range, not a bare duration."""
+    cleaned = text.replace("\\", "")
+    for match in _AGE_CONSTRUCTION.finditer(cleaned):
+        tail = cleaned[match.end() : match.end() + 40]
+        if _AGE_TERMINATIONS.search(tail):
+            continue
+        return True
+    return False
+
+
+def _tokens(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def read_rules(collection: str) -> dict[str, dict[int, dict]]:
+    """Load the parsed rules store as ``nct -> {criterion_id: criterion}``."""
+    import io
+
+    import zstandard as zstd
+
+    path = DATA / collection / "eval" / "rules" / "rules.jsonl.zst"
+    rules: dict[str, dict[int, dict]] = {}
+    with path.open("rb") as fh:
+        reader = io.TextIOWrapper(
+            zstd.ZstdDecompressor().stream_reader(fh), encoding="utf-8"
+        )
+        for line in reader:
+            if not line.strip():
+                continue
+            rule_set = json.loads(line)
+            rules[rule_set["trial_nct"]] = {
+                int(criterion["id"]): criterion for criterion in rule_set["criteria"]
+            }
+    return rules
+
+
+_EXPLANATION_LINE = re.compile(
+    r"^#(\d+) \[([A-Za-z]+)\] (Satisfied|Violated|Unknown) \(confidence ([0-9.]+)"
+)
+
+
+def _condition_flags(criterion: dict, profile: dict) -> dict:
+    """Why a condition slot could over-match: generic, over-broad, negated."""
+    slots = criterion.get("slots") or {}
+    terms = [str(term) for term in slots.get("conditions") or []]
+    profile_terms = [str(term) for term in profile.get("conditions") or []]
+    term_tokens = [_tokens(term) for term in terms]
+    generic = bool(term_tokens) and all(
+        tokens and all(token in GENERIC_CONDITION_TERMS for token in tokens)
+        for tokens in term_tokens
+    )
+    least = min((len(tokens) for tokens in term_tokens if tokens), default=0)
+    most_profile = max((len(_tokens(term)) for term in profile_terms), default=0)
+    return {
+        "generic_slot": generic,
+        "over_broad_slot": bool(term_tokens) and least < most_profile,
+        "negated": bool(slots.get("negated")),
+        "slots": terms,
+    }
+
+
+def replay(collection: str, port: int) -> dict:
+    """Replay every false exclusion and attribute it to the excluding criterion.
+
+    A trial judged eligible (grade 2) but predicted ``likely_ineligible`` is a
+    false exclusion. Each explanation line that counts against the trial
+    (violated inclusion or satisfied exclusion) is joined back to the rule
+    store and tallied by ``kind/polarity/result``; condition and age causes get
+    extra diagnostics (generic slot, over-broad slot, explicit age expression).
+    """
+    root = DATA / collection
+    pairs = [
+        json.loads(line)
+        for line in (root / "eval" / "pairs.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    queries = read_queries(root / "queries.jsonl")
+    rules = read_rules(collection)
+    eligible_rows = [row for row in pairs if row["grade"] == 2]
+    by_query: dict[str, list[str]] = {}
+    for row in eligible_rows:
+        by_query.setdefault(row["query_id"], []).append(row["nct_id"])
+    causes: dict[str, dict] = {}
+    detail: list[dict] = []
+    false_exclusions: set[tuple[str, str]] = set()
+    for qid, ncts in sorted(by_query.items(), key=lambda item: int(item[0])):
+        profile = profile_from_query(queries.get(qid, {}))
+        for chunk in chunks(sorted(ncts), CHUNK):
+            body = dict(profile)
+            body["nct_ids"] = chunk
+            response = post_match(port, body)
+            time.sleep(0.06)
+            entries = {
+                entry["nct_id"]: entry
+                for group in ("likely_eligible", "possibly_eligible", "likely_ineligible")
+                for entry in response.get(group, [])
+            }
+            for nct in chunk:
+                entry = entries.get(nct)
+                if not entry:
+                    continue
+                verdict = entry.get("verdict", "")
+                false_exclusion = verdict == "likely_ineligible"
+                if false_exclusion:
+                    false_exclusions.add((qid, nct))
+                for item in entry.get("explanation", []):
+                    found = _EXPLANATION_LINE.match(item.get("line", ""))
+                    if not found:
+                        continue
+                    criterion_id = int(found.group(1))
+                    kind = found.group(2).lower()
+                    result = found.group(3)
+                    criterion = rules.get(nct, {}).get(criterion_id, {})
+                    polarity = criterion.get("polarity", "?")
+                    counts = (polarity == "inclusion" and result == "Violated") or (
+                        polarity == "exclusion" and result == "Satisfied"
+                    )
+                    if not counts:
+                        continue
+                    key = f"{kind}/{polarity}/{result}"
+                    bucket = causes.setdefault(
+                        key,
+                        {
+                            "events": 0,
+                            "false_exclusion_events": 0,
+                            "queries": set(),
+                            "examples": [],
+                        },
+                    )
+                    bucket["events"] += 1
+                    bucket["false_exclusion_events"] += int(false_exclusion)
+                    bucket["queries"].add(qid)
+                    text = item.get("text") or criterion.get("text", "")
+                    if len(bucket["examples"]) < 3:
+                        bucket["examples"].append(
+                            {"query_id": qid, "nct_id": nct, "text": text}
+                        )
+                    flags = {}
+                    if kind == "condition":
+                        flags = _condition_flags(criterion, profile)
+                    elif kind == "age":
+                        flags = {"explicit_age": _age_construction_in(text)}
+                    detail.append(
+                        {
+                            "query_id": qid,
+                            "nct_id": nct,
+                            "criterion_id": criterion_id,
+                            "kind": kind,
+                            "polarity": polarity,
+                            "result": result,
+                            "confidence": float(found.group(4)),
+                            "text": text,
+                            "verdict": verdict,
+                            "false_exclusion": false_exclusion,
+                            "flags": flags,
+                        }
+                    )
+    cause_rows = {
+        key: {
+            "events": value["events"],
+            "false_exclusion_events": value["false_exclusion_events"],
+            "queries": sorted(value["queries"], key=int),
+            "examples": value["examples"],
+        }
+        for key, value in sorted(causes.items(), key=lambda item: -item[1]["events"])
+    }
+
+    def flags(field: str, only_false: bool = False) -> int:
+        return sum(
+            1
+            for row in detail
+            if row["flags"].get(field) and (row["false_exclusion"] or not only_false)
+        )
+
+    summary = {
+        "eligible_pairs": len(eligible_rows),
+        "false_exclusions": len(false_exclusions),
+        "causes": cause_rows,
+        "condition_flags": {
+            "generic_slot": flags("generic_slot"),
+            "generic_slot_false": flags("generic_slot", only_false=True),
+            "over_broad_slot": flags("over_broad_slot"),
+            "over_broad_slot_false": flags("over_broad_slot", only_false=True),
+            "negated": flags("negated"),
+            "negated_false": flags("negated", only_false=True),
+        },
+        "age_flags": {
+            "explicit_age": flags("explicit_age"),
+            "explicit_age_false": flags("explicit_age", only_false=True),
+            "no_explicit_age": sum(
+                1
+                for row in detail
+                if row["kind"] == "age" and not row["flags"].get("explicit_age")
+            ),
+            "no_explicit_age_false": sum(
+                1
+                for row in detail
+                if row["kind"] == "age"
+                and not row["flags"].get("explicit_age")
+                and row["false_exclusion"]
+            ),
+        },
+        "detail": detail,
+    }
+    return summary
+
+
+def markdown_replay(summary: dict) -> str:
+    lines = [
+        (
+            f"false exclusions: {summary['false_exclusions']} "
+            f"(of {summary['eligible_pairs']} judged-eligible pairs)"
+        ),
+        "",
+        "| cause | events | in false exclusions | queries | example |",
+        "|---|---|---|---|---|",
+    ]
+    for key, value in summary["causes"].items():
+        example = value["examples"][0]["text"][:90].replace("|", "/") if value["examples"] else ""
+        lines.append(
+            f"| {key} | {value['events']} | {value['false_exclusion_events']} | "
+            f"{','.join(value['queries'])} | {example} |"
+        )
+    flags = summary["condition_flags"]
+    lines += [
+        "",
+        (
+            f"condition events: generic slot {flags['generic_slot']} "
+            f"({flags['generic_slot_false']} in false exclusions), "
+            f"over-broad slot {flags['over_broad_slot']} "
+            f"({flags['over_broad_slot_false']} in false exclusions), "
+            f"negated {flags['negated']} ({flags['negated_false']} in false exclusions)"
+        ),
+        (
+            f"age events: explicit age {summary['age_flags']['explicit_age']} "
+            f"({summary['age_flags']['explicit_age_false']} in false exclusions), "
+            f"no explicit age {summary['age_flags']['no_explicit_age']} "
+            f"({summary['age_flags']['no_explicit_age_false']} in false exclusions)"
+        ),
+    ]
+    return "\n".join(lines)
+
+
 def evaluate(collection: str, port: int, limit_queries: int | None = None) -> dict:
     root = DATA / collection
     queries = read_queries(root / "queries.jsonl")
@@ -462,7 +783,7 @@ def evaluate(collection: str, port: int, limit_queries: int | None = None) -> di
     for qid, docid, _grade in qrels:
         by_query.setdefault(qid, []).append(docid)
 
-    collected: dict[tuple[str, str], tuple[str, int, int]] = {}
+    collected: dict[tuple[str, str], tuple[str, int, int, bool]] = {}
     per_query = []
     qids = sorted(by_query, key=lambda value: int(value))
     if limit_queries is not None:
@@ -486,6 +807,7 @@ def evaluate(collection: str, port: int, limit_queries: int | None = None) -> di
                         group,
                         int(entry.get("unknown_count", 0)),
                         int(entry.get("violated_count", 0)),
+                        bool(entry.get("exclusion_suppressed", False)),
                     )
                     found += 1
         per_query.append(
@@ -509,8 +831,8 @@ def evaluate(collection: str, port: int, limit_queries: int | None = None) -> di
             continue
         key = (qid, docid)
         if key in collected:
-            verdict, unknown, violated = collected[key]
-            pairs.append((grade, verdict, unknown, violated))
+            verdict, unknown, violated, suppressed = collected[key]
+            pairs.append((grade, verdict, unknown, violated, suppressed))
         else:
             missing.append((qid, docid, grade))
 
@@ -519,7 +841,7 @@ def evaluate(collection: str, port: int, limit_queries: int | None = None) -> di
         for qid, docid, grade in qrels:
             key = (qid, docid)
             if key in collected:
-                verdict, unknown, violated = collected[key]
+                verdict, unknown, violated, suppressed = collected[key]
                 fh.write(
                     json.dumps(
                         {
@@ -529,6 +851,7 @@ def evaluate(collection: str, port: int, limit_queries: int | None = None) -> di
                             "verdict": verdict,
                             "unknown_count": unknown,
                             "violated_count": violated,
+                            "exclusion_suppressed": suppressed,
                         }
                     )
                     + "\n"
@@ -538,10 +861,10 @@ def evaluate(collection: str, port: int, limit_queries: int | None = None) -> di
     for grade, *_ in pairs:
         grade_counts[grade] = grade_counts.get(grade, 0) + 1
     verdict_counts: dict[str, int] = {}
-    for _, verdict, _, _ in pairs:
+    for _, verdict, *_ in pairs:
         verdict_counts[verdict] = verdict_counts.get(verdict, 0) + 1
     unknown_histogram: dict[str, int] = {}
-    for _, _, unknown, _ in pairs:
+    for _, _, unknown, *_ in pairs:
         unknown_histogram[str(unknown)] = unknown_histogram.get(str(unknown), 0) + 1
 
     return {
@@ -555,6 +878,7 @@ def evaluate(collection: str, port: int, limit_queries: int | None = None) -> di
         },
         "evaluated_by_grade": {"grade_2": grade_counts.get(2, 0), "grade_1": grade_counts.get(1, 0), "grade_0": grade_counts.get(0, 0)},
         "verdict_counts": verdict_counts,
+        "suppressed_exclusions": sum(1 for _grade, _verdict, _u, _v, suppressed in pairs if suppressed),
         "unknown_histogram": unknown_histogram,
         "eligible_vs_all": binary_metrics(pairs, positive=2, negative={0, 1}),
         "eligible_vs_excluded": binary_metrics(pairs, positive=2, negative={1}),
@@ -588,6 +912,7 @@ def markdown_summary(result: dict) -> str:
             f"eligible vs excluded: P {fmt(b['precision'])} R {fmt(b['recall'])} F1 {fmt(b['f1'])} "
             f"false-exclusion {fmt(b['false_exclusion_rate'])}"
         ),
+        f"suppressed exclusions (safety gate): {result.get('suppressed_exclusions', 0)}",
         "",
         "| unknown_max | pred ineligible | exclusion coverage | exclusion precision | false exclusions | false-exclusion rate |",
         "|---|---|---|---|---|---|",
@@ -605,11 +930,16 @@ def markdown_summary(result: dict) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=["prepare", "run", "all", "grades"])
+    parser.add_argument("stage", choices=["prepare", "run", "all", "grades", "replay"])
     parser.add_argument("--collection", default="trec-pm-2019", choices=sorted(DATASETS))
     parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--limit-queries", type=int, default=None)
     parser.add_argument("--keep-server", action="store_true")
+    parser.add_argument(
+        "--out",
+        default=None,
+        help="output path for the replay report (default eval/replay.json)",
+    )
     args = parser.parse_args(argv)
 
     root = DATA / args.collection
@@ -620,6 +950,24 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.stage == "grades":
         print(json.dumps(grade_semantics(qrels), indent=2))
+        return 0
+
+    if args.stage == "replay":
+        port = args.port or free_port()
+        server = start_server(args.collection, port)
+        try:
+            summary = replay(args.collection, port)
+        finally:
+            if not args.keep_server:
+                server.terminate()
+                try:
+                    server.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+        out = pathlib.Path(args.out) if args.out else root / "eval" / "replay.json"
+        out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        print(markdown_replay(summary))
+        print(f"\nwrote {out}")
         return 0
 
     result: dict = {"collection": args.collection}

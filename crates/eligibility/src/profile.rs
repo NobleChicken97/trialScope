@@ -40,6 +40,12 @@ pub struct PatientProfile {
     pub conditions: Vec<String>,
     /// Current and past medications, free text as entered.
     pub medications: Vec<String>,
+    /// Known molecular biomarkers, free text as entered (`EGFR T790M`,
+    /// `BRAF V600E`, `ERBB2 amplification`).
+    ///
+    /// Empty means the profile does not carry biomarker information, which
+    /// leaves biomarker criteria unknown rather than violated.
+    pub biomarkers: Vec<String>,
     /// A few laboratory values.
     pub labs: Vec<LabValue>,
     /// ECOG performance status, when provided.
@@ -82,6 +88,7 @@ mod tests {
         assert_eq!(profile.sex, None);
         assert_eq!(profile.conditions, [] as [String; 0]);
         assert_eq!(profile.medications, [] as [String; 0]);
+        assert_eq!(profile.biomarkers, [] as [String; 0]);
         assert_eq!(profile.labs, [] as [LabValue; 0]);
         assert_eq!(profile.performance_status, None);
         assert_eq!(profile.pregnant, None);

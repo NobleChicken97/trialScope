@@ -5,7 +5,9 @@ The output mirrors the Rust rule model in
 ``trial_nct`` plus a list of criteria, and each criterion carries ``id``,
 ``polarity``, ``kind``, ``slots``, ``confidence``, ``span`` and ``text``.
 Slots carry ``conditions``, ``drugs``, ``lab`` (``name``, ``comparator``,
-``threshold``, ``unit``), ``time_window`` and ``negated``.
+``threshold``, ``unit``), ``time_window`` and ``negated``. A criterion that
+names a gene or variant also carries ``biomarkers``; the key is omitted when
+the criterion has none so the canonical shape stays five keys.
 
 Enum values serialize as lower-case strings: ``polarity`` is ``inclusion`` or
 ``exclusion``, ``kind`` is the ``CriterionKind`` variant in snake case
@@ -35,7 +37,9 @@ from eligibility_parser.segment import Segment, segment
 from eligibility_parser.slots import extract_slots, is_negation_heading
 
 #: Version of this parser; recorded in the CLI manifest.
-PARSER_VERSION = "2.0.0"
+#: 2.1.0: strict age constructions, biomarker slots/kind, generic condition
+#: and `non-` compound handling.
+PARSER_VERSION = "2.1.0"
 
 #: Definition of "unstructured" used by the CLI manifest.
 UNSTRUCTURED_DEFINITION = "criterion kind is other and no slots were extracted"

@@ -91,6 +91,9 @@ pub struct MatchRequest {
     /// Current and past medications, free text.
     #[serde(default)]
     pub medications: Vec<String>,
+    /// Known molecular biomarkers, free text (`EGFR T790M`, `BRAF V600E`).
+    #[serde(default)]
+    pub biomarkers: Vec<String>,
     /// A few laboratory values.
     #[serde(default)]
     pub labs: Vec<LabInput>,
@@ -118,6 +121,7 @@ impl fmt::Debug for MatchRequest {
             .field("sex", &self.sex)
             .field("conditions", &self.conditions.len())
             .field("medications", &self.medications.len())
+            .field("biomarkers", &self.biomarkers.len())
             .field("labs", &self.labs.len())
             .field("performance_status", &self.performance_status)
             .field("pregnant", &self.pregnant)
@@ -147,6 +151,7 @@ impl MatchRequest {
             sex: self.sex.map(Sex::from),
             conditions: self.conditions.clone(),
             medications: self.medications.clone(),
+            biomarkers: self.biomarkers.clone(),
             labs: self.labs.iter().map(LabValue::from).collect(),
             performance_status: self.performance_status,
             pregnant: self.pregnant,
@@ -191,6 +196,10 @@ pub struct MatchEntry {
     pub unknown_count: usize,
     /// Criteria that counted against the trial.
     pub violated_count: usize,
+    /// True when counting violations existed but the safety gate withheld
+    /// `likely_ineligible` because none came from a confident age, sex,
+    /// pregnancy or lab-value criterion.
+    pub exclusion_suppressed: bool,
     /// One structured explanation per criterion, in rule-set order.
     pub explanation: Vec<CriterionExplanation>,
     /// Safety statement.
@@ -202,9 +211,10 @@ pub struct MatchEntry {
 pub struct MatchResponse {
     /// No criterion counted against the trial and few are unknown.
     pub likely_eligible: Vec<MatchEntry>,
-    /// No criterion counted against the trial but many are unknown.
+    /// No counting violation, many unknowns, or a counting violation that the
+    /// safety gate refused to turn into `likely_ineligible`.
     pub possibly_eligible: Vec<MatchEntry>,
-    /// At least one criterion counted against the trial.
+    /// At least one confident age, sex, pregnancy or lab-value violation.
     pub likely_ineligible: Vec<MatchEntry>,
     /// Fields recognised in `notes`, with source span and confidence.
     pub extracted: Vec<ExtractedField>,
@@ -372,6 +382,7 @@ fn ranked(
                 verdict: verdict_key(trial.verdict),
                 unknown_count: trial.unknown_count,
                 violated_count: trial.violated_count,
+                exclusion_suppressed: trial.suppressed_ineligible,
                 explanation,
                 safety: SAFETY_STATEMENT,
             },

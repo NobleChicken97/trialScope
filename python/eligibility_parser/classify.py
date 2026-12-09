@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-from eligibility_parser.slots import find_conditions, has_lab_analyte
+from eligibility_parser.slots import find_biomarkers, find_conditions, has_lab_analyte
 
 AGE = "age"
 SEX = "sex"
@@ -19,6 +19,7 @@ STAGE = "stage"
 PRIOR_TREATMENT = "prior_treatment"
 MEDICATION = "medication"
 LAB_VALUE = "lab_value"
+BIOMARKER = "biomarker"
 PERFORMANCE_STATUS = "performance_status"
 PREGNANCY = "pregnancy"
 COMORBIDITY = "comorbidity"
@@ -35,6 +36,7 @@ KINDS = (
     PRIOR_TREATMENT,
     MEDICATION,
     LAB_VALUE,
+    BIOMARKER,
     PERFORMANCE_STATUS,
     PREGNANCY,
     COMORBIDITY,
@@ -53,10 +55,13 @@ def _compile(*patterns: str) -> tuple[re.Pattern[str], ...]:
 _CROSS_REFERENCE = re.compile(r"(?i)^\s*(?:see|refer\s+to|see\s+also)\b")
 
 
+#: Structural age constructions. A match alone is not enough: the sentence
+#: around it must not be about a duration, a relative, consent or a lab value
+#: (see :func:`is_age_criterion`).
 _AGE = _compile(
     r"\b\d{1,3}\s*(?:to|through|[-–])\s*\d{1,3}\s*(?:years?|yrs?)\b",
     r"\b(?:at least|minimum(?: age)?|older than|over|greater than or equal to|>=|≥)"
-    r"\s*\d{1,3}\s*(?:years?|yrs?)\b(?!\s*(?:since|ago|before|after|prior))",
+    r"\s*\d{1,3}\s*(?:years?|yrs?)\b",
     r"\b(?:age[ds]?|years of age)\s*(?:of|:|>=|≥|=)?\s*\d{1,3}\b",
     r"\b\d{1,3}\s*(?:years?|yrs?)\s*(?:of age|old|or older|or above|or over)\b",
     r"\bbetween\s+\d{1,3}\s+and\s+\d{1,3}\s+(?:years?|yrs?)\b",
@@ -72,6 +77,35 @@ _AGE = _compile(
     r"\bany\s+age\b",
     r"^\s*adults?\s*(?:patients?)?\s*[.;]?$",
 )
+#: A sentence that contains one of these is not about the participant's age.
+_AGE_SENTENCE_BAN = re.compile(
+    r"(?i)(?:free\s+of|of\s+treatment|of\s+therapy|prior\s+to|since|remission|recurrence"
+    r"|interval\s+of|relativ\w*|family\s+history|guardian|legal\s+representative|\bconsent\b"
+    r"|postmenopausal|post-menopausal|childbearing|amenorrheic|duration|previously|survival"
+    r"|follow[- ]?up|dosing|no\s+evidence|disease[- ]free|\bmenses\b|lansky|karnofsky|\becog\b"
+    r"|ml/min|mg/dl|g/dl|mmol/l|iu/l|\bkg\b)")
+def _sentence_at(text: str, start: int, end: int) -> str:
+    """The sentence (or ``;``-delimited clause) around a span."""
+    left = max(text.rfind(".", 0, start), text.rfind(";", 0, start))
+    rights = [
+        position
+        for position in (text.find(".", end), text.find(";", end))
+        if position != -1
+    ]
+    right = min(rights) if rights else len(text)
+    return text[left + 1 : right]
+def is_age_criterion(text: str) -> bool:
+    """Whether ``text`` carries an explicit, patient-age construction.
+    A bare number plus ``years`` inside a non-age sentence (a duration, a
+    family-history clause, a consent statement, a lab qualifier) does not
+    count.
+    """
+    cleaned = text.replace("\\", "")
+    for pattern in _AGE:
+        for match in pattern.finditer(cleaned):
+            if not _AGE_SENTENCE_BAN.search(_sentence_at(cleaned, match.start(), match.end())):
+                return True
+    return False
 
 _PREGNANCY = _compile(
     r"\bpregnan(?:t|cy)\b",
@@ -255,7 +289,11 @@ def classify(text: str) -> str:
     cleaned = text.replace("\\", "")
     if _CROSS_REFERENCE.match(cleaned):
         return OTHER
+    if is_age_criterion(cleaned):
+        return AGE
     for kind, patterns in _RULES:
+        if kind == BIOMARKER and find_biomarkers(cleaned):
+            return BIOMARKER
         for pattern in patterns:
             if pattern.search(cleaned):
                 return kind
@@ -267,10 +305,12 @@ def classify(text: str) -> str:
 
 
 _RULES: tuple[tuple[str, tuple[re.Pattern[str], ...]], ...] = (
-    (AGE, _AGE),
     (PREGNANCY, _PREGNANCY),
     (SEX, _SEX),
     (PERFORMANCE_STATUS, _PERFORMANCE_STATUS),
+    # A gene/variant phrase is a biomarker criterion; the empty pattern tuple
+    # marks the place where `find_biomarkers` is consulted.
+    (BIOMARKER, ()),
     (LAB_VALUE, _LAB_VALUE),
     (STAGE, _STAGE),
     (LIFESTYLE, _LIFESTYLE),

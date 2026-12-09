@@ -74,6 +74,7 @@ fn random_profile(rng: &mut Lcg) -> PatientProfile {
         medications: (0..rng.below(3))
             .map(|_| MEDICATIONS[rng.below(MEDICATIONS.len())].to_string())
             .collect(),
+        biomarkers: Vec::new(),
         labs: if rng.below(2) == 0 {
             Vec::new()
         } else {
@@ -182,6 +183,7 @@ fn satisfied_criteria_survive_an_unrelated_satisfied_inclusion() {
         let profile = random_profile(&mut rng);
         let config = MatchConfig {
             max_unknown_for_likely: rng.below(4),
+            ..MatchConfig::default()
         };
         let mut criteria: Vec<Criterion> = (0..=rng.below(4))
             .map(|id| random_criterion(&mut rng, u32::try_from(id).expect("fits")))
@@ -232,6 +234,7 @@ fn empty_profile_never_likely_ineligible_without_a_violation() {
     for case in 0..500 {
         let config = MatchConfig {
             max_unknown_for_likely: rng.below(4),
+            ..MatchConfig::default()
         };
         let criteria: Vec<Criterion> = (0..=rng.below(6))
             .map(|id| random_criterion(&mut rng, u32::try_from(id).expect("fits")))
@@ -258,6 +261,7 @@ fn reordering_criteria_preserves_verdict_and_counts() {
         let profile = random_profile(&mut rng);
         let config = MatchConfig {
             max_unknown_for_likely: rng.below(4),
+            ..MatchConfig::default()
         };
         let mut criteria: Vec<Criterion> = (0..=rng.below(6))
             .map(|id| random_criterion(&mut rng, u32::try_from(id).expect("fits")))

@@ -33,6 +33,12 @@ pub enum CriterionKind {
     Medication,
     /// Laboratory value with comparator, threshold and unit.
     LabValue,
+    /// Gene, variant or other molecular biomarker status.
+    ///
+    /// A criterion that names a gene or variant is only decidable when the
+    /// profile carries biomarker information; a profile without it leaves the
+    /// criterion unknown, never violated.
+    Biomarker,
     /// Performance status (ECOG or Karnofsky).
     PerformanceStatus,
     /// Pregnancy or contraception.
@@ -110,6 +116,13 @@ pub struct Slots {
     pub conditions: Vec<String>,
     /// Drugs mentioned by the criterion.
     pub drugs: Vec<String>,
+    /// Genes, variants or other molecular biomarkers mentioned by the
+    /// criterion (`EGFR`, `BRAF V600E`, `exon 19 deletion`).
+    ///
+    /// Empty means the parser found none, not that the criterion is
+    /// irrelevant. A profile that carries no biomarker information leaves a
+    /// biomarker criterion [`crate::Evaluation::Unknown`].
+    pub biomarkers: Vec<String>,
     /// First laboratory check, when one was extracted.
     ///
     /// Mirrors the first entry of [`Slots::labs`]; kept for wire compatibility

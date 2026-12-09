@@ -90,6 +90,10 @@ pub fn explain(trial: &TrialMatch) -> Explanation {
         format!(
             "{label} based on the information provided ({violated} violated, {unknown} unknown)"
         )
+    } else if trial.suppressed_ineligible {
+        format!(
+            "{sentence} ({label}: exclusion suppressed because no confident age, sex, pregnancy or lab-value violation was present; {violated} violated, {unknown} unknown)"
+        )
     } else {
         format!("{sentence} ({label}: {violated} violated, {unknown} unknown)")
     };
@@ -152,6 +156,7 @@ mod tests {
 
     fn profile() -> PatientProfile {
         PatientProfile {
+            age_days: Some(40 * 365),
             conditions: vec!["diabetes".to_string()],
             ..PatientProfile::default()
         }
@@ -179,15 +184,12 @@ mod tests {
         rules.criteria.push(Criterion {
             id: 4,
             polarity: Polarity::Exclusion,
-            slots: crate::criterion::Slots {
-                conditions: vec!["diabetes".to_string()],
-                ..crate::criterion::Slots::default()
-            },
+            slots: crate::criterion::Slots::default(),
             ..Criterion::new(
                 4,
                 Polarity::Exclusion,
-                CriterionKind::Condition,
-                "History of diabetes",
+                CriterionKind::Age,
+                "Age 18 to 65 years",
             )
         });
         let trial = evaluate_ruleset(&rules, &profile(), &MatchConfig::default());

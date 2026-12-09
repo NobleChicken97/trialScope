@@ -101,6 +101,7 @@ fn unknowns_alone_never_produce_likely_ineligible() {
     for max_unknown in 0..=10 {
         let config = MatchConfig {
             max_unknown_for_likely: max_unknown,
+            ..MatchConfig::default()
         };
         let outcome = evaluate_ruleset(&rules, &profile(), &config);
         assert_ne!(

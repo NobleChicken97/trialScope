@@ -57,8 +57,7 @@ pub(crate) fn tiny_rules() -> Vec<Value> {
             "criteria": [
                 criterion(0, "inclusion", "condition", "Diagnosis of diabetes",
                     &json!({"conditions": ["diabetes"], "drugs": [], "lab": null, "time_window": null, "negated": false})),
-                criterion(1, "exclusion", "condition", "History of breast cancer",
-                    &json!({"conditions": ["breast cancer"], "drugs": [], "lab": null, "time_window": null, "negated": false})),
+                criterion(1, "exclusion", "age", "Age 18 to 65 years", &empty_slots()),
             ],
         }),
         json!({
