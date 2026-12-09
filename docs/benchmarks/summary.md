@@ -83,3 +83,30 @@ they move too often to be a claims-checked number.
 | Rust | 323 (plus the ignored 100k differential) | docs/logs/CP-TEST.md |
 | Python | 352 | docs/logs/CP-TEST-PY-WEB.md |
 | Web | 139 | docs/logs/CP18.md |
+
+## TREC Clinical Trials 2021
+
+BEIR-layout TREC CT 2021: 375,580 documents, 75 judged queries, 35,832
+judgments. Anserini 2.4.0 Lucene BM25 against our BM25, all 75 queries,
+top-1000 runs. Setup, per-metric paired tables and caveats:
+[trec-collections.md](trec-collections.md).
+
+| Metric | Value | Source |
+|---|---|---|
+| nDCG@10, CT 2021, ours (k1=1.2 b=0.75, Porter) | 0.3342 | docs/benchmarks/trec-collections.md |
+| nDCG@10, CT 2021, ours (k1=0.9 b=0.4, Porter) | 0.2765 | docs/benchmarks/trec-collections.md |
+| nDCG@10, CT 2021, Lucene BM25 (0.9/0.4, Anserini default) | 0.2928 | docs/benchmarks/trec-collections.md |
+| nDCG@10, CT 2021, Lucene BM25 (1.2/0.75) | 0.3644 | docs/benchmarks/trec-collections.md |
+| nDCG@10, CT 2021, ours - Lucene, matched 0.9/0.4 (paired 95% CI) | -0.0164 [-0.043, 0.010], p=0.222 (not significant) | docs/benchmarks/trec-collections.md |
+| nDCG@10, CT 2021, ours - Lucene, matched 1.2/0.75 (paired 95% CI) | -0.0302 [-0.058, -0.004], p=0.0236 | docs/benchmarks/trec-collections.md |
+| nDCG@10, CT 2021, ours - Lucene, mismatched tunings (1.2/0.75 vs 0.9/0.4) | +0.0413 [+0.012, 0.071], p=0.0093 (parameter effect, not an engine effect) | docs/benchmarks/trec-collections.md |
+| nDCG@100, CT 2021, ours - Lucene, matched 1.2/0.75 (paired 95% CI) | -0.0131 [-0.022, -0.004], p=0.005 | docs/benchmarks/trec-collections.md |
+| MRR@10, CT 2021, ours - Lucene, matched 1.2/0.75 (paired 95% CI) | -0.0065 [-0.067, 0.052], p=0.832 (not significant) | docs/benchmarks/trec-collections.md |
+| recall@100, CT 2021, ours - Lucene, matched 1.2/0.75 (paired 95% CI) | -0.0070 [-0.017, 0.002], p=0.137 (not significant) | docs/benchmarks/trec-collections.md |
+| Lucene index, CT 2021 (375,580 docs, no positions/raw) | 104,455,707 bytes, 95 s build, 2 threads | docs/benchmarks/trec-collections.md |
+| recall@100 ceiling from CT 2021 judging | 0.6965 (mean relevant 154.5 per query) | docs/benchmarks/trec-collections.md |
+
+The 0.3342 number is **not** a win over Lucene BM25. At matched k1/b Lucene is
+ahead on nDCG@10 by 0.0164 (0.9/0.4) and 0.0302 (1.2/0.75); the 0.0413 gain in
+the mismatched table is what `b = 0.75` is worth on this collection, and it is
+worth more to Lucene (+0.0715) than to us (+0.0577).
