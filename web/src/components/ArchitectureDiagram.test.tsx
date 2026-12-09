@@ -14,6 +14,13 @@ describe('ArchitectureDiagram', () => {
     expect(svg!.querySelector('title')?.textContent).toBe(
       'TrialScope architecture',
     )
+    const desc = svg!.querySelector('desc')?.textContent ?? ''
+    expect(desc).toMatch(/ClinicalTrials\.gov/)
+    expect(desc).toMatch(/offline/i)
+
+    for (const rect of svg!.querySelectorAll('.arch-node > rect:first-child')) {
+      expect(rect).toHaveAttribute('rx', '0')
+    }
 
     for (const label of [
       'ClinicalTrials.gov',

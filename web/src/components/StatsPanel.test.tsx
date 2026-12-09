@@ -1,7 +1,20 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
+import { expectNoA11yViolations } from '../test/a11y'
 import { mockApi, statsResponse } from '../test/helpers'
 import { StatsPanel } from './StatsPanel'
+
+function setTheme(theme: 'dark' | 'light'): () => void {
+  const previous = document.documentElement.dataset.theme
+  document.documentElement.dataset.theme = theme
+  return () => {
+    if (previous === undefined) {
+      delete document.documentElement.dataset.theme
+    } else {
+      document.documentElement.dataset.theme = previous
+    }
+  }
+}
 
 describe('StatsPanel', () => {
   it('renders index statistics from the API', async () => {
@@ -16,7 +29,7 @@ describe('StatsPanel', () => {
 
   it('renders the latency percentiles and a bar per bucket', async () => {
     mockApi()
-    render(<StatsPanel />)
+    const { container } = render(<StatsPanel />)
 
     expect(await screen.findByText('2.5 ms')).toBeInTheDocument()
     expect(screen.getByText('12.0 ms')).toBeInTheDocument()
@@ -27,6 +40,25 @@ describe('StatsPanel', () => {
       name: /latency distribution over 100 requests/i,
     })
     expect(chart.children).toHaveLength(statsResponse.latency.buckets.length)
+    expect(container.querySelector('.latency-bar--peak')).not.toBeNull()
+    expect(container.querySelector('.latency-axis')).toHaveTextContent(
+      '≤ 100 ms',
+    )
+  })
+
+  it('repeats the histogram as a visible text summary', async () => {
+    mockApi()
+    const { container } = render(<StatsPanel />)
+
+    await screen.findByText('2.5 ms')
+
+    const caption = container.querySelector('.latency-caption')
+    expect(caption).toHaveTextContent(/100 requests/)
+    expect(caption).toHaveTextContent(/p50 2.5 ms/)
+    expect(caption).toHaveTextContent(/p95 12.0 ms/)
+    expect(caption).toHaveTextContent(/p99 40.0 ms/)
+    expect(caption).toHaveTextContent(/at or under 5 ms: 40/)
+    expect(caption).toHaveTextContent(/at or under 100 ms: 1\./)
   })
 
   it('renders zeros without a histogram when nothing was measured', async () => {
@@ -48,4 +80,23 @@ describe('StatsPanel', () => {
     expect(screen.getAllByText('0.0 ms')).toHaveLength(3)
     expect(screen.queryByRole('img')).not.toBeInTheDocument()
   })
+
+  it.each(['dark', 'light'] as const)(
+    'passes axe in the %s theme',
+    async (theme) => {
+      mockApi()
+      const restoreTheme = setTheme(theme)
+      try {
+        const { container } = render(
+          <main>
+            <StatsPanel />
+          </main>,
+        )
+        await screen.findByText('1,000')
+        await expectNoA11yViolations(container)
+      } finally {
+        restoreTheme()
+      }
+    },
+  )
 })

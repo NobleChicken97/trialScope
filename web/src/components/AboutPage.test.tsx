@@ -10,6 +10,7 @@ describe('AboutPage', () => {
     expect(
       screen.getByText(/not affiliated with any company or sponsor/i),
     ).toBeInTheDocument()
+    expect(screen.getByText(/independent personal project/i)).toBeInTheDocument()
   })
 
   it('states the safety disclaimer and attributes the data', () => {
@@ -40,11 +41,44 @@ describe('AboutPage', () => {
     await expectNoA11yViolations(container)
   })
 
+  it('renders the seven editorial sections under mono labels', () => {
+    render(<AboutPage />)
+
+    for (const heading of [
+      'What it is',
+      'How it is measured',
+      'Where it loses',
+      'Safety',
+      'Independence',
+      'Data attribution',
+      'Limitations',
+    ]) {
+      expect(
+        screen.getByRole('heading', { name: heading }),
+      ).toBeInTheDocument()
+    }
+
+    for (const label of [
+      '01 / What it is',
+      '02 / How it is measured',
+      '03 / Where it loses',
+      '04 / Safety',
+      '05 / Independence',
+      '06 / Data',
+      '07 / Limits',
+    ]) {
+      expect(screen.getByText(label)).toBeInTheDocument()
+    }
+  })
+
   it('summarizes the limitations', () => {
     render(<AboutPage />)
 
     expect(screen.getByRole('heading', { name: 'Limitations' })).toBeInTheDocument()
     expect(screen.getByText(/never dropped/i)).toBeInTheDocument()
+    expect(
+      screen.getByText(/LLM-proxy labels, not adjudicated clinical ground truth/i),
+    ).toBeInTheDocument()
   })
 
   it('shows the architecture diagram', () => {
@@ -55,29 +89,69 @@ describe('AboutPage', () => {
     ).toBeInTheDocument()
   })
 
-  it('lists every benchmark with its value and source', () => {
+  it('gives the loss section the same weight as the win', () => {
+    render(<AboutPage />)
+
+    const loss = screen.getByRole('region', { name: 'Where it loses' })
+    expect(loss).toHaveTextContent(
+      /beats Lucene at matched 1\.2\/0\.75 weighting/i,
+    )
+    expect(loss).toHaveTextContent('+0.0706')
+    expect(loss).toHaveTextContent('p=0.0024')
+    expect(loss).toHaveTextContent('0.0302 behind')
+    expect(loss).toHaveTextContent('p=0.0236')
+    expect(loss).toHaveTextContent('-0.0122')
+    expect(loss).toHaveTextContent('p=0.0103')
+    expect(loss).toHaveTextContent('Holm 0.0515')
+    expect(loss).toHaveTextContent('-0.0074')
+    expect(loss).toHaveTextContent('p=0.338')
+    expect(loss).toHaveTextContent('0.0126')
+    expect(loss).toHaveTextContent('p=0.0026')
+  })
+
+  it('lists the measured numbers in five row groups with mono sources', () => {
     render(<AboutPage />)
 
     const table = screen.getByRole('table', {
       name: /measured benchmarks/i,
     })
-    // Header row plus one row per benchmark.
-    expect(within(table).getAllByRole('row')).toHaveLength(11)
+
+    const groups = table.querySelectorAll('tbody')
+    expect(groups).toHaveLength(5)
     expect(
-      within(table).getByRole('rowheader', { name: 'nfcorpus' }),
+      Array.from(groups, (group) =>
+        group.querySelector('th[scope="rowgroup"]')?.textContent,
+      ),
+    ).toEqual([
+      'Retrieval',
+      'Latency',
+      'Memory and index',
+      'Eligibility parser',
+      'Tests at v1.1',
+    ])
+
+    // Header row + five group rows + 35 measured rows.
+    expect(within(table).getAllByRole('row')).toHaveLength(41)
+    expect(
+      within(table).getByRole('rowheader', {
+        name: 'nDCG@10, nfcorpus, ours (plain BM25, Porter)',
+      }),
     ).toBeInTheDocument()
+    expect(within(table).getByText('0.3096')).toBeInTheDocument()
+    expect(within(table).getByText('0.3218')).toBeInTheDocument()
     expect(
-      within(table).getAllByRole('rowheader', { name: 'scifact' }),
-    ).toHaveLength(2)
-    expect(within(table).getByText('0.3091')).toBeInTheDocument()
-    expect(within(table).getByText('0.3218 (Lucene BM25)')).toBeInTheDocument()
-    expect(
-      within(table).getByText('+0.0339 +/- 0.0266 (t = 2.85)'),
+      within(table).getByText('+0.0339 ± 0.0266 (t = 2.85)'),
     ).toBeInTheDocument()
-    expect(within(table).getByText('102 MB / 469 MB')).toBeInTheDocument()
+    expect(within(table).getByText('102 MB')).toBeInTheDocument()
+    expect(within(table).getByText('0.778')).toBeInTheDocument()
+    expect(
+      within(table).getByText('323 (plus the ignored 100k differential)'),
+    ).toBeInTheDocument()
     expect(
       within(table).getAllByText('docs/benchmarks/ours-vs-lucene.md'),
-    ).toHaveLength(2)
-    expect(within(table).getByText('docs/logs/CP19-v2.md')).toBeInTheDocument()
+    ).toHaveLength(4)
+    expect(
+      within(table).getAllByText('docs/logs/CP19-v2.md'),
+    ).toHaveLength(3)
   })
 })

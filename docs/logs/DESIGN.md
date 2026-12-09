@@ -533,3 +533,168 @@ the browser tab were closed afterwards.
 - `npm test` -> 29 files, 207 tests passed (was 193; +14: 9 match-page
   redesign tests, 5 stylesheet contracts).
 - `npm run build` -> green (`tsc -b` + Vite).
+
+# Design track T6: About page and index statistics - measured in the open
+
+- Date: 2026-12-09
+- Repo: /root/projects/trialscope (WSL2 Ubuntu)
+- Scope: `web/src/components/AboutPage.tsx`,
+  `web/src/components/StatsPanel.tsx`,
+  `web/src/components/ArchitectureDiagram.tsx`, `web/src/App.css`, the
+  redesign tests (`AboutPage.test.tsx`, `AboutPageRedesign.test.tsx`,
+  `ArchitectureDiagram.test.tsx`, `StatsPanel.test.tsx`) and a new stylesheet
+  contract (`styles/aboutLayout.test.ts`). No server, Python or Rust changes.
+- Depends on T1 (tokens, base layer, fonts), T2 (display/mono pairing), T3
+  (ruled entries, stat strip), T4 (spec-sheet details, print) and T5 (verdict
+  panels, danger notice). The About page and the search-page statistics now
+  read as the same product.
+
+## What changed
+
+- About page: a display masthead (`TRIALSCOPE / ABOUT`, a black-weight
+  `About TrialScope` h1, one display statement and a measured lede), then
+  seven ruled sections. Each section has a fixed mono label column
+  (`01 / What it is` ... `07 / Limits`) beside a reading column at 840px and
+  above; below that the label stacks over the content. The old boxed section
+  headings are gone. Privacy moved under Safety; the ClinicalTrials.gov and
+  API links moved under Data; Search/Match links stay with the data block.
+- Where it loses: the section opens with a 2px accent rule, a display-size
+  argument and a 2x2 ruled ledger. Four peer comparisons: TREC CT 2021 shipped
+  weighting (+0.0706, p=0.0024; 0.4349 vs 0.3644), TREC CT 2021 equal weighting
+  (-0.0302, p=0.0236; 0.3342 vs 0.3644), nfcorpus (-0.0122, p=0.0103, Holm
+  0.0515; 0.3096 vs 0.3218) and scifact (-0.0074, p=0.338; 0.6715 vs 0.6789).
+  The lede states the cause in one sentence: the win is the duplicate-term
+  policy, not a better BM25 formula; at equal weighting the engine is behind.
+- Measured table: one ruled table with five `<tbody>` row groups (Retrieval,
+  Latency, Memory and index, Eligibility parser, Tests at v1.1), a mono
+  uppercase head, metric row headers, mono tabular values and mono source
+  paths. 35 measured rows. The table wrapper is a focusable, named scroll
+  region. The caption names `docs/benchmarks/summary.md` as the source of
+  record; the note records the reranker pre-duplicate-term caveat and that
+  test counts are a v1.1 snapshot.
+- Architecture diagram: redrawn as a schematic. Square unfilled nodes with
+  1px strokes, mono detail lines, left-aligned display labels, open hairline
+  arrows, a dotted offline enclosure and a title block. Only the Query server
+  node carries an accent fill (its 5px square). The duplicate `FIG. 02`
+  label inside the SVG was removed; the page owns the figure label. The SVG
+  keeps `role="img"`, a `<title>TrialScope architecture</title>` and now a
+  `<desc>` carrying the full pipeline sentence. 10 nodes and 8 arrows are
+  unchanged in structure, so the offline loop stays visually separate.
+- Index statistics: one ruled strip with an `INDEX / CURRENT` mono kicker,
+  a display h2 and five hairline-divided figures (trials, terms, segments,
+  version, snapshot). Trials is the one accent number; version and snapshot
+  are mono labels. Latency is a four-cell mono percentile row over a small
+  technical bar chart: hairline baseline, two faint horizontal rules, one
+  accent peak bar, axis ends (`0 ms` to `<= 100 ms`) and a visible
+  `Text summary` caption that repeats the percentiles and per-bucket counts.
+  Zero requests keeps the percentiles at 0.0 ms and replaces the chart with
+  `No requests measured yet.` (no image role, no bars).
+
+## Data contract: summary.md is the source of record
+
+- Every metric, value and source string in the measured table is copied
+  verbatim from `docs/benchmarks/summary.md`.
+  `AboutPageRedesign.test.ts` reads that file at test time, normalises
+  whitespace and asserts all 105 table cells (35 rows x metric/value/source)
+  appear in the source. Changing a figure without updating the summary fails
+  the test.
+- The T6 brief quoted the nfcorpus gap as p=0.0026. The authoritative
+  summary's post-analyzer-unification row is `-0.0122 [-0.023, -0.003],
+  p=0.0103 (Holm 0.0515: not significant after correction)`. The page states
+  that current row as the result and keeps `-0.0126 (p=0.0026)` only in a
+  labelled "Re-baseline note" as the superseded pre-unification history
+  (ours-vs-lucene.md, wave 1). It is the one number on the page that is not
+  in summary.md, and it is explicitly marked as not current.
+- Numbers used, by summary.md section:
+  - Retrieval quality: 0.3096, 0.3218, 0.6715, 0.6789; -0.0122/p=0.0103/
+    Holm 0.0515, -0.0074/p=0.338; +0.0339 +/- 0.0266 (t = 2.85), no gain,
+    -0.0979; TREC 0.4349, 0.3342, 0.3644, +0.0706/p=0.0024,
+    -0.0302/p=0.0236, +0.1110/p=0.0163, +0.0317/p=0.0055; setup 375,580
+    documents / 75 queries / 35,832 judgments.
+  - Latency: 0.3-4.1 ms, 8.0 ms (measured 7.98), 0.58 ms, 25.50 ms
+    (was 118.75).
+  - Index and corpus: 9,000 (snapshot 2026-12-06), 24.3 MB / 20.7 MB
+    (21.2 / 17.4 with the splitter), +17.4% (was +21.3%), 102 MB, 469 MB
+    (was 1,381), ~2.8 GB linear / ~1.45 GB power fit.
+  - Eligibility parser: 0.778, 0.789, 96.0-96.4%, 0.49, 0.013-0.022
+    (LLM-proxy labels).
+  - Test suites: Rust 323 (plus ignored 100k differential), Python 352,
+    Web 139 at v1.1.
+
+## Tokens used
+
+Colour roles only: `--color-bg`, `--color-surface` (no fills), `--color-text`,
+`--color-text-muted`, `--color-text-subtle`, `--color-border`,
+`--color-border-strong`, `--color-accent`, `--color-accent-text`,
+`--color-danger`. Type and layout: `--font-display`, `--font-mono`,
+`--font-features-mono`, `--text-display-3/4`, `--text-heading`,
+`--text-small`, `--text-mono-label`, `--leading-display/heading/body/mono`,
+`--tracking-display/heading/label`, `--weight-regular/medium/semibold/bold/
+black`, the `--space-*` scale, `--radius-card` (0), `--radius-control` (4px),
+`--border-hairline`, `--border-hairline-strong`, `--layout-max`, `--measure`.
+No new tokens, no gradients, no shadows.
+
+## Behaviour adjustments
+
+1. The About page now uses `<article>` with one h1 and seven labelled
+   `<section>`s. The `header` wrapper was changed to a `div` because a second
+   `<header>` made Testing Library see two `banner` landmarks beside the site
+   header, breaking an existing App test.
+2. Architecture lost its inner `FIG. 02 / SYSTEM` text; the page's
+   `.about-figure__label` owns that label, so the figure is not numbered twice.
+3. The stats panel's `header` was changed to a `div` for the same landmark
+   reason; the h2 keeps the `Index statistics` accessible name and the
+   `latency` h3 keeps `Request latency`.
+4. The histogram caption says "Observations per bucket", not "cumulative":
+   the stored buckets are cumulative, but each bar and caption number is the
+   per-bucket difference the chart draws.
+
+## Responsive rules
+
+Mobile-first:
+- 840 and below: About sections stack (mono label above the h2); the 2x2 loss
+  ledger becomes one column at 720.
+- 760 and below: the stats strip becomes a 2-column grid; vertical rules stay
+  between columns and disappear on each row's first item.
+- 560 and below: About link rows stack; long loss comparisons wrap anywhere.
+- The measured table keeps a 46rem minimum and scrolls horizontally inside
+  its focusable region rather than overflowing the page.
+
+## Accessibility
+
+- axe: zero violations in dark and light for both the About page
+  (`AboutPageRedesign.test.tsx`) and the loaded stats panel
+  (`StatsPanel.test.tsx`), in addition to the existing page-level axe suites.
+- About: one h1; seven labelled region sections; the loss ledger uses h3
+  headings and readable figures, never colour alone; the notice pairs the
+  danger rule with the full safety wording; the independence statement is a
+  text pull-quote.
+- Table: visible caption, column headers, `scope="row"` metric headers and
+  `scope="rowgroup"` group headers; the horizontal scroll region has a name
+  and is keyboard focusable.
+- Diagram: one image role, title, desc and visible labels. Node geometry is
+  hidden through the image role; the offline group keeps the words "not on
+  the request path".
+- Stats: the chart is one image with an accessible percentile name and
+  `aria-describedby` pointing at the visible text summary; the zero state is
+  text only and exposes no image; the accent bar is decorative, not the only
+  carrier of any value.
+
+## Manual browser check
+
+Served the production build from Windows `localhost:5199` (a small static
+server) with a throwaway stats stub on `:8080`, and checked at 1526x646 in
+dark and light: the About masthead, the loss ledger figures, the measured
+table, the system schematic and the stats strip/histogram. The hero, section
+labels, hairline density and mono figures match T3-T5; the histogram peak is
+the only accent fill; long values wrap without page overflow. The static
+server, stats stub, WSL dev server and the browser tabs were stopped and
+closed afterwards.
+
+## Verification
+
+- `npm run lint` -> clean.
+- `npm test` -> 31 files, 222 tests passed (was 207 at T5; +15: About
+  redesign contracts, table traceability, stats summary/axe and stylesheet
+  contracts).
+- `npm run build` -> green (`tsc -b` + Vite).

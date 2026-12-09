@@ -280,7 +280,7 @@
     opacity: 0.9;
   }
 }
-/* Index statistics: a ruled stat strip, not a card. ---------------------- */
+/* Index statistics: one ruled stat strip, not a card. -------------------- */
 .stats-panel {
   margin-top: var(--space-8);
   padding-top: var(--space-4);
@@ -289,60 +289,93 @@
   border-radius: 0;
   box-shadow: none;
 }
+.stats-panel__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-4);
+  margin-bottom: var(--space-3);
+}
+.stats-panel__kicker {
+  margin: 0;
+  color: var(--color-accent-text);
+}
 .stats-panel h2 {
-  margin: 0 0 var(--space-4);
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-heading);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-heading);
+  letter-spacing: var(--tracking-heading);
+}
+/* Five figures share one strip: hairline top and bottom, vertical hairlines
+   between items, no boxes and no fills. */
+.stats-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin: 0;
+  border-top: 1px solid var(--color-border-strong);
+  border-bottom: var(--border-hairline);
+}
+.stats-strip__item {
+  min-width: 0;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border-left: var(--border-hairline);
+}
+.stats-strip__item:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+.stats-strip dt {
   font-family: var(--font-mono);
   font-size: var(--text-mono-label);
   font-weight: var(--weight-medium);
+  line-height: var(--leading-mono);
   letter-spacing: var(--tracking-label);
   text-transform: uppercase;
   color: var(--color-text-subtle);
 }
-.stats-grid {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: start;
-  gap: 0;
-  margin: 0;
-}
-.stats-grid div {
-  flex: 1 1 auto;
-  min-width: 8rem;
-  padding: var(--space-3) var(--space-6) var(--space-3) 0;
-  border-top: var(--border-hairline);
-}
-.stats-grid dt {
-  font-family: var(--font-mono);
-  font-size: var(--text-mono-label);
-  font-weight: var(--weight-medium);
-  letter-spacing: var(--tracking-label);
-  text-transform: uppercase;
-  color: var(--color-text-muted);
-}
-.stats-grid dd {
-  margin: var(--space-1) 0 0;
+.stats-strip dd {
+  margin: var(--space-2) 0 0;
   font-family: var(--font-display);
   font-size: var(--text-display-4);
   font-weight: var(--weight-bold);
-  letter-spacing: -0.03em;
   line-height: 1;
+  letter-spacing: var(--tracking-display);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-/* The snapshot date is a label, not a magnitude: mono, never wrapped. */
-.stats-grid dd.stats-grid__date {
+/* The corpus size is the figure worth remembering: one accent number. */
+.stats-strip__item:first-child dd {
+  color: var(--color-accent-text);
+}
+/* Version and date are labels, not magnitudes: mono, never wrapped. */
+.stats-strip dd.stats-strip__code,
+.stats-strip dd.stats-strip__date {
   font-family: var(--font-mono);
   font-size: var(--text-small);
+  font-weight: var(--weight-regular);
+  line-height: var(--leading-mono);
   letter-spacing: 0.04em;
   color: var(--color-text-muted);
 }
-/* The corpus size is the number worth remembering: one accent figure. */
-.stats-grid div:first-child dd {
-  color: var(--color-accent-text);
-}
-.stats-grid code {
+.stats-strip code {
   font-family: var(--font-mono);
-  font-size: var(--text-small);
+  font-size: inherit;
+}
+@media (max-width: 760px) {
+  .stats-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stats-strip__item {
+    padding-left: var(--space-4);
+    border-left: var(--border-hairline);
+  }
+  .stats-strip__item:nth-child(odd) {
+    padding-left: 0;
+    border-left: 0;
+  }
 }
 /* Inline error: a rule and a mono label, never a filled box. */
 .error {
@@ -1840,29 +1873,358 @@
   }
 }
 
-/* About page */
+/* About page: an editorial long-read on ruled sections ------------------- */
+/* The page is one sheet: a display masthead, then seven ruled sections. The
+   mono label sits in a fixed left column on wide screens; the reading column
+   keeps the measure. Nothing is boxed. */
 
-.about-page section {
-  margin-bottom: 1.5rem;
+.about-page {
+  padding-bottom: var(--space-10);
 }
 
-.about-page h2 {
-  font-size: 1.15rem;
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 0.25rem;
+.about-hero {
+  padding: var(--space-2) 0 var(--space-8);
 }
 
-.about-page ul {
-  margin: 0.25rem 0;
-  padding-left: 1.2rem;
+.about-hero__kicker {
+  margin: 0 0 var(--space-3);
+  color: var(--color-accent-text);
 }
 
-.about-page li {
-  margin-bottom: 0.3rem;
+.about-hero__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(2.75rem, 6.8vw, 6rem);
+  font-weight: var(--weight-black);
+  line-height: 0.92;
+  letter-spacing: -0.045em;
 }
 
+.about-hero__statement {
+  max-width: 26ch;
+  margin: var(--space-5) 0 0;
+  font-family: var(--font-display);
+  font-size: var(--text-display-3);
+  font-weight: var(--weight-semibold);
+  line-height: 1.02;
+  letter-spacing: var(--tracking-display);
+}
+
+.about-hero__lede {
+  max-width: var(--measure);
+  margin: var(--space-5) 0 0;
+  color: var(--color-text-muted);
+  font-size: clamp(1rem, 1.2vw, 1.125rem);
+}
+
+.about-section {
+  display: grid;
+  grid-template-columns: 11rem minmax(0, 1fr);
+  gap: var(--space-3) var(--space-7);
+  padding: var(--space-7) 0;
+  border-top: var(--border-hairline);
+}
+
+.about-section__label {
+  margin: 0;
+  padding-top: 0.35rem;
+  color: var(--color-text-subtle);
+}
+
+.about-section__body {
+  min-width: 0;
+}
+
+.about-section__body > h2 {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-display-4);
+  font-weight: var(--weight-bold);
+  line-height: var(--leading-heading);
+  letter-spacing: var(--tracking-display);
+}
+
+.about-prose {
+  max-width: var(--measure);
+  margin: 0 0 var(--space-3);
+}
+
+.about-prose--lede {
+  color: var(--color-text);
+  font-size: clamp(1.0625rem, 1rem + 0.35vw, 1.25rem);
+  line-height: 1.55;
+}
+
+.about-figure {
+  margin-top: var(--space-6);
+}
+
+.about-figure__label {
+  margin: 0 0 var(--space-2);
+}
+
+/* Where it loses: a stronger accent rule, display figures on a ruled ledger.
+   The four comparisons are peers; the win is marked by accent type only. */
+.about-loss {
+  border-top: 2px solid var(--color-accent);
+}
+
+.about-loss__lede {
+  max-width: var(--measure);
+  margin: 0 0 var(--space-5);
+  font-size: var(--text-heading);
+  line-height: var(--leading-body);
+}
+
+.about-loss__lede strong {
+  font-weight: var(--weight-semibold);
+}
+
+.loss-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 var(--space-6);
+  border-top: 1px solid var(--color-border-strong);
+}
+
+.loss-card {
+  min-width: 0;
+  padding: var(--space-4) 0 var(--space-5);
+  border-bottom: var(--border-hairline);
+}
+
+.loss-card__kicker {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-subtle);
+}
+
+.loss-card h3 {
+  margin: 0 0 var(--space-3);
+  font-family: var(--font-display);
+  font-size: var(--text-heading);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-heading);
+}
+
+.loss-card__figure {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(2.5rem, 2rem + 2.4vw, 4.25rem);
+  font-weight: var(--weight-black);
+  line-height: 0.95;
+  letter-spacing: -0.045em;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text);
+}
+
+.loss-card--win .loss-card__figure {
+  color: var(--color-accent-text);
+}
+
+.loss-card__figure--down {
+  color: var(--color-text);
+}
+
+.loss-card__compare {
+  margin: var(--space-2) 0 0;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-muted);
+}
+
+.loss-card__detail {
+  margin: var(--space-2) 0 0;
+  color: var(--color-text-subtle);
+  font-feature-settings: var(--font-features-mono);
+}
+
+.loss-card__note {
+  max-width: 34ch;
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-small);
+  color: var(--color-text-muted);
+}
+
+.about-loss__note {
+  max-width: var(--measure);
+  margin: var(--space-4) 0 0;
+  font-size: var(--text-small);
+  color: var(--color-text-subtle);
+}
+
+/* Safety: a danger-ruled notice, flat like the match-page warning. */
+.about-notice {
+  max-width: var(--measure);
+  margin: 0 0 var(--space-5);
+  padding: var(--space-3) 0 var(--space-3) var(--space-4);
+  border-left: 3px solid var(--color-danger);
+}
+
+.about-notice__lead {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-heading);
+  line-height: var(--leading-heading);
+  letter-spacing: var(--tracking-heading);
+}
+
+.about-notice p:last-child {
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.about-subhead {
+  margin: var(--space-4) 0 var(--space-2);
+  color: var(--color-text-subtle);
+}
+
+.about-pullquote {
+  max-width: 38ch;
+  margin: 0;
+  padding-left: var(--space-5);
+  border-left: 1px solid var(--color-border-strong);
+  font-family: var(--font-display);
+  font-size: clamp(1.35rem, 1.1rem + 1vw, 1.9rem);
+  line-height: 1.2;
+  letter-spacing: var(--tracking-heading);
+}
+
+/* Links: ruled rows, mono-capable, no bullets. */
+.about-links {
+  max-width: var(--measure);
+  margin: var(--space-5) 0 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--color-border-strong);
+}
+
+.about-links li {
+  display: grid;
+  grid-template-columns: minmax(10rem, 14rem) minmax(0, 1fr);
+  gap: var(--space-1) var(--space-4);
+  align-items: baseline;
+  padding: var(--space-3) 0;
+  border-bottom: var(--border-hairline);
+}
+
+.about-links a {
+  font-weight: var(--weight-medium);
+}
+
+.about-links span {
+  color: var(--color-text-muted);
+  font-size: var(--text-small);
+}
+
+/* Limits: numbered hairline rows, never a boxed list. */
+.about-limits {
+  max-width: var(--measure);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: about-limit;
+  border-top: 1px solid var(--color-border-strong);
+}
+
+.about-limits li {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr);
+  column-gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: var(--border-hairline);
+  counter-increment: about-limit;
+}
+
+.about-limits li::before {
+  content: counter(about-limit, decimal-leading-zero);
+  padding-top: 0.2em;
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  letter-spacing: var(--tracking-label);
+  color: var(--color-text-subtle);
+}
+
+/* Measured-numbers table: a ruled technical table with mono figures. */
+.measured-table-wrap {
+  margin-top: var(--space-5);
+  overflow-x: auto;
+  border-top: 1px solid var(--color-border-strong);
+}
+
+.measured-table {
+  width: 100%;
+  min-width: 46rem;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+
+.measured-table caption {
+  caption-side: top;
+  padding: var(--space-2) 0 var(--space-3);
+  text-align: left;
+  color: var(--color-text-muted);
+  font-size: var(--text-small);
+}
+
+.measured-table th,
+.measured-table td {
+  padding: var(--space-2) var(--space-3) var(--space-2) 0;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: var(--border-hairline);
+}
+
+.measured-table thead th {
+  border-bottom: 1px solid var(--color-border-strong);
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  font-weight: var(--weight-medium);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--color-text-subtle);
+  white-space: nowrap;
+}
+
+.measured-table__group-row th {
+  padding-top: var(--space-5);
+  border-bottom: 1px solid var(--color-border);
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  font-weight: var(--weight-medium);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--color-text-subtle);
+}
+
+.measured-table tbody th[scope='row'] {
+  max-width: 26rem;
+  font-weight: var(--weight-regular);
+  color: var(--color-text);
+}
+
+.measured-table__value {
+  font-family: var(--font-mono);
+  font-feature-settings: var(--font-features-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.measured-table__source code {
+  font-size: 0.75rem;
+  color: var(--color-text-subtle);
+  white-space: nowrap;
+}
+
+.measured-table__note {
+  max-width: var(--measure);
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-small);
+  color: var(--color-text-subtle);
+}
+
+/* Architecture: schematic elevation, not an illustration. */
 .architecture-figure {
-  margin: 0.5rem 0 0;
+  margin: 0;
 }
 
 .architecture-diagram {
@@ -1873,110 +2235,125 @@
 }
 
 .architecture-diagram text {
-  font-family: inherit;
-}
-
-.architecture-diagram .arch-node rect {
-  fill: var(--surface);
-  stroke: var(--border);
-  stroke-width: 1.5;
-}
-
-.architecture-diagram .arch-node--accent rect {
-  fill: var(--accent-soft);
-  stroke: var(--accent);
-}
-
-.architecture-diagram .arch-node--muted rect {
-  fill: var(--bg);
-  stroke: var(--border);
+  font-family: var(--font-mono);
+  font-feature-settings: var(--font-features-mono);
 }
 
 .architecture-diagram .arch-label {
-  fill: var(--ink);
-  font-size: 14px;
-  font-weight: 650;
+  fill: var(--color-text);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.01em;
 }
 
 .architecture-diagram .arch-detail {
-  fill: var(--muted);
-  font-size: 11.5px;
+  fill: var(--color-text-muted);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* Only the serving node is accent-filled, and only by its small square:
+   node rectangles stay unfilled and hairline-stroked. */
+.architecture-diagram .arch-node > rect:first-child {
+  fill: none;
+  stroke: var(--color-border-strong);
+  stroke-width: 1;
+}
+
+.architecture-diagram .arch-node--accent > rect:first-child {
+  stroke: var(--color-accent);
+}
+
+.architecture-diagram .arch-node--muted > rect:first-child {
+  stroke: var(--color-border);
+}
+
+.architecture-diagram .arch-node__mark {
+  fill: var(--color-accent);
+  stroke: none;
 }
 
 .architecture-diagram .arch-line {
   fill: none;
-  stroke: var(--accent);
-  stroke-width: 1.6;
+  stroke: var(--color-border-strong);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.architecture-diagram .arch-line--faint {
+  stroke: var(--color-border);
 }
 
 .architecture-diagram .arch-line--dashed {
-  stroke-dasharray: 5 4;
+  stroke: var(--color-border);
+  stroke-dasharray: 4 4;
 }
 
 .architecture-diagram .arch-arrowhead {
-  fill: var(--accent);
+  fill: none;
+  stroke: var(--color-border-strong);
+  stroke-width: 1.2;
 }
 
 .architecture-diagram .arch-offline rect {
   fill: none;
-  stroke: var(--border);
-  stroke-width: 1.2;
-  stroke-dasharray: 6 5;
+  stroke: var(--color-border);
+  stroke-width: 1;
+  stroke-dasharray: 5 5;
 }
 
 .architecture-diagram .arch-group-label {
-  fill: var(--muted);
-  font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  fill: var(--color-text-subtle);
+  font-size: 9px;
+  font-weight: var(--weight-medium);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.architecture-diagram .arch-titleblock rect {
+  fill: none;
+  stroke: var(--color-border);
+  stroke-width: 1;
 }
 
 .architecture-caption {
-  color: var(--muted);
-  font-size: 0.85rem;
-  margin-top: 0.35rem;
+  max-width: var(--measure);
+  margin: var(--space-2) 0 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-small);
 }
 
-.benchmark-table-wrap {
-  overflow-x: auto;
+@media (max-width: 840px) {
+  .about-section {
+    grid-template-columns: 1fr;
+    gap: var(--space-2);
+    padding: var(--space-6) 0;
+  }
+
+  .about-section__label {
+    padding-top: 0;
+  }
 }
 
-.benchmark-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.9rem;
-  margin-top: 0.5rem;
+@media (max-width: 720px) {
+  .loss-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
-.benchmark-table caption {
-  text-align: left;
-  margin-bottom: 0.4rem;
-  color: var(--muted);
-  font-size: 0.85rem;
-}
+@media (max-width: 560px) {
+  .about-links li {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
 
-.benchmark-table th,
-.benchmark-table td {
-  text-align: left;
-  vertical-align: top;
-  padding: 0.4rem 0.55rem;
-  border-bottom: 1px solid var(--border);
-}
-
-.benchmark-table thead th {
-  font-size: 0.78rem;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  color: var(--muted);
-}
-
-.benchmark-table tbody th {
-  font-weight: 600;
-}
-
-.benchmark-table td code {
-  font-size: 0.82rem;
-  white-space: nowrap;
+  .loss-card__compare,
+  .loss-card__detail {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 
 /* Very small screens: wide tables scroll instead of overflowing the page. */
@@ -2023,14 +2400,22 @@
   color: var(--accent-strong);
 }
 
-/* Request latency: mono percentiles over hairline bars. ---------------- */
+/* Request latency: mono percentiles over a small technical bar chart ----- */
 .latency {
-  margin-top: var(--space-5);
-  padding-top: var(--space-3);
+  margin-top: var(--space-6);
+  padding-top: var(--space-4);
   border-top: var(--border-hairline);
 }
+.latency__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-4);
+  margin-bottom: var(--space-3);
+}
 .latency h3 {
-  margin: 0 0 var(--space-3);
+  margin: 0;
   font-family: var(--font-mono);
   font-size: var(--text-mono-label);
   font-weight: var(--weight-medium);
@@ -2038,14 +2423,24 @@
   text-transform: uppercase;
   color: var(--color-text-subtle);
 }
+.latency__note {
+  margin: 0;
+}
 .latency-percentiles {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0;
-  margin: 0 0 var(--space-3);
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
+  border-top: 1px solid var(--color-border-strong);
+  border-bottom: var(--border-hairline);
 }
 .latency-percentiles div {
-  padding-right: var(--space-5);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3) var(--space-2) 0;
+  border-left: var(--border-hairline);
+}
+.latency-percentiles div:first-child {
+  padding-left: 0;
+  border-left: 0;
 }
 .latency-percentiles dt {
   font-family: var(--font-mono);
@@ -2055,30 +2450,78 @@
   color: var(--color-text-subtle);
 }
 .latency-percentiles dd {
-  margin: 0;
+  margin: var(--space-1) 0 0;
   font-family: var(--font-mono);
+  font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
   color: var(--color-text);
+  white-space: nowrap;
 }
+.latency-figure {
+  margin: var(--space-4) 0 0;
+}
+/* The chart is a hairline baseline with two faint horizontal rules; the
+   tallest bucket is the one accent fill. Pseudo-elements are ignored by the
+   image role, so the bar list stays exactly one element per bucket. */
 .latency-histogram {
+  position: relative;
   display: flex;
   align-items: flex-end;
   gap: 2px;
-  height: 4rem;
-  border-bottom: var(--border-hairline);
-  padding-bottom: 2px;
+  height: 5.5rem;
+  padding-bottom: 1px;
+  border-bottom: 1px solid var(--color-border-strong);
+}
+.latency-histogram::before,
+.latency-histogram::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--color-border);
+  pointer-events: none;
+}
+.latency-histogram::before {
+  top: 33.333%;
+}
+.latency-histogram::after {
+  top: 66.666%;
 }
 .latency-bar {
+  position: relative;
+  z-index: 1;
   flex: 1 1 0;
   height: 100%;
   display: flex;
   align-items: flex-end;
 }
+.latency-bar + .latency-bar {
+  border-left: 1px solid var(--color-border);
+}
 .latency-bar-fill {
   display: block;
   width: 100%;
+  min-height: 1px;
   background: var(--color-text-subtle);
   border-radius: 0;
+}
+.latency-bar--peak .latency-bar-fill {
+  background: var(--color-accent);
+}
+.latency-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: var(--space-1);
+}
+.latency-caption {
+  max-width: var(--measure);
+  margin: var(--space-3) 0 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-small);
+  line-height: var(--leading-body);
+}
+.latency-caption .mono-label {
+  color: var(--color-text-subtle);
 }
 
 /* Print: the trial sheet on paper ----------------------------------------- */
