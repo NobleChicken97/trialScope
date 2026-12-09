@@ -268,3 +268,121 @@ Mobile-first, reusing the T2 breakpoints:
 - `npm test` -> 25 files, 176 tests passed (was 163; +13: 9 search-page and
   card tests, 4 stylesheet contracts).
 - `npm run build` -> green (`tsc -b` + Vite).
+
+# Design track T4: trial detail - specification sheet and eligibility schematic
+- Date: 2026-12-09
+- Repo: /root/projects/trialscope (WSL2 Ubuntu)
+- Scope: `web/src/components/TrialDetail.tsx`, its new test file,
+  `web/src/App.css` (the sheet, states, parsed-criteria and print rules) and
+  one new stylesheet test. No server, Python or Rust changes.
+- Depends on T1 (tokens, base layer, fonts), T2 (display/mono pairing,
+  schematic language) and T3 (ruled entries, states).
+## What changed
+- The dialog is now a flat technical sheet: square corners, a 1px frame, no
+  shadow, a mono kicker with one magenta datum square, the trial title in
+  Archivo display type and the close control as a 4px hairline square.
+- Two-column drawing at 1024px+: a 19rem `Specification` column on the left
+  (mono uppercase keys, mono values on hairline rows) separated from the
+  content column by a vertical hairline, and the summary/description prose at
+  `--measure`. Below 1024px the columns stack; the spec table keeps its key
+  and value columns.
+- Eligibility schematic: the registered `eligibility_text` is rendered as a
+  figure in mono, and every parsed criterion span carries a 1px magenta
+  underline with a superscript 2-digit number. Unparsed remainder stays plain
+  text. The numbered `ol` below shows the same numbers in a mono accent
+  gutter, the kind and polarity as 999px mono chips, the confidence as a mono
+  `confidence 0.90` chip, and the criterion text. Both views are capped at
+  the server's 500 criteria. A three-row legend explains the underline,
+  polarity and confidence chip.
+- Footer: `Official registry entry` as a magenta-ruled block around the
+  existing `View on ClinicalTrials.gov` link (unchanged href and accessible
+  name), then the safety note. The registry statement uses the record's own
+  `safety` field when present and the fixed no-medical-advice sentence
+  otherwise.
+- States: the loading state is a sheet-shaped skeleton (six spec rows plus
+  title, prose, source-pane and list bars) behind the existing
+  `Loading trial ...` status; a 404 gets its own `Record not found` block with
+  the raw API message, a `Return to results` link to `#/search` and
+  `Try again`; any other failure keeps the danger-ruled error block with
+  `Try again`.
+- Print stylesheet at the end of App.css: `@page` margins, white background,
+  black text, header/nav/footer/skip link/safety banner hidden, the sheet
+  returned to the document flow, the page behind a sheet hidden
+  (`body:has(.modal-backdrop) main`), borders and chips forced black, scroll
+  boxes expanded, list rows `break-inside: avoid`, and external links printed
+  as `label (url)`.
+## Data contract
+The specification column renders only fields `GET /api/v1/trial/{nct_id}`
+returns: `nct_id`, `status`, `phase`, `study_type`, `enrollment`, the
+`min_age`/`max_age` pair, `sex`, `conditions[]`, `countries[]`,
+`last_update_date` and `snapshot_date`. A row exists only when its field is
+present; the tests assert the minimal record produces none of the optional
+rows. The brief also names start/completion dates and sponsor class: the
+endpoint has neither, so neither appears. The schematic uses
+`eligibility_text`, `eligible_criteria[]` (`id`, `polarity`, `kind`,
+`confidence`, `text`, byte `span`) and `safety`; `description` and
+`interventions[]` are rendered when present.
+## Tokens used
+Colour roles only: `--color-bg`, `--color-surface`, `--color-surface-2`,
+`--color-text`, `--color-text-muted`, `--color-text-subtle`,
+`--color-border`, `--color-border-strong`, `--color-accent`,
+`--color-accent-text`, `--color-scrim`, the success and danger triples, and
+`--color-danger` for the error rule. Type and layout: `--font-display`,
+`--font-mono`, `--font-features-mono`, `--text-heading`, `--text-small`,
+`--text-mono-label`, `--tracking-display/heading/label`,
+`--weight-medium/semibold/bold`, the `--space-*` scale, `--radius-card` (0),
+`--radius-control` (4px), `--radius-pill` (999px), `--border-hairline`,
+`--border-hairline-strong`, `--layout-max`, `--measure`, `--z-modal`. No new
+tokens were added.
+## Behaviour adjustments
+1. The `As registered` disclosure is always open: the registered text is the
+   source of truth and the schematic depends on it, so there is no summary
+   control to collapse it.
+2. A 404 is distinguished from other failures through `ApiError.status`; the
+   message text is still shown verbatim, so the old alert assertion holds.
+3. The dialog header and footer are `div`s, not `header`/`footer`: as
+   descendants of non-sectioning elements they were mapped to the banner and
+   contentinfo landmarks, giving the page duplicates whenever the dialog was
+   open. This is the same mapping issue T3 hit with the results header.
+4. The status badge stays in the spec column rather than being repeated in
+   the sheet header, so status is stated once.
+## Responsive rules
+Mobile-first, reusing the T2/T3 breakpoints:
+- Base/360: full-screen sheet (the backdrop changes to `display: block` so a
+  tall sheet can never centre above the viewport), one column, spec table
+  full width, legend rows stacked.
+- 768: legend splits into a mono label column and explanation column.
+- 1024: `.trial-sheet__body` is `minmax(0, 19rem) minmax(0, 1fr)` with a
+  vertical hairline on the spec column; the skeleton mirrors the columns.
+- 1280: unchanged.
+## Accessibility
+- axe: zero violations in dark and light for the loaded sheet
+  (`TrialDetailRedesign.test.tsx`) and for the whole app with the dialog open
+  (`App.test.tsx`); the existing whole-app axe tests still pass.
+- The dialog keeps `role="dialog"`, `aria-modal`, the title as its accessible
+  name, the focus trap and Escape handling. The close button is still the
+  first tab stop and the registry link the last, which the existing tests
+  assert.
+- Numbered underlines carry `data-criterion`; the list is an `ol` named by the
+  `Parsed criteria (n)` heading. The superscript numbers are `aria-hidden`
+  decoration, so the registry text is read as text and the structured list
+  carries the metadata in words (kind, polarity, `confidence 0.90`).
+- Polarity uses the success/danger token triples plus the words Inclusion and
+  Exclusion; confidence is text, never colour alone.
+- The spec column is a named `region`; prose sections are named sections;
+  headings run h2 (title), h3 (spec/summary/description/eligibility/
+  interventions), h4 (parsed criteria, legend).
+- Manual browser check at 1536x702 and 390x844, dark and light, against a
+  throwaway fixture API on :8080: two-column geometry with the divider,
+  underline/list numbering at 01-06, chips, legend, registry block and the
+  mobile full-screen flow. Print was checked with the browser's print media
+  emulation: no chrome, white sheet, black rules,
+  `View on ClinicalTrials.gov (https://clinicaltrials.gov/study/NCT01234567)`
+  expanded, no stray spec divider. The not-found and skeleton states are
+  covered by the component tests, not by the manual pass. The fixture and dev
+  servers were stopped and the tab closed afterwards.
+## Verification
+- `npm run lint` -> clean.
+- `npm test` -> 27 files, 193 tests passed (was 176; +17: 11 detail-sheet
+  tests, 6 stylesheet contracts).
+- `npm run build` -> green (`tsc -b` + Vite).
