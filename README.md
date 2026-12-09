@@ -45,7 +45,7 @@ The engine library is deterministic and does no network I/O. The Python tooling 
 
 ## Release safety
 
-The pipeline enforces pre-registered gates on relevance, eligibility, latency and size. A demo branch with an intentionally harmful change (Porter stemming turned off) is blocked by the relevance gate in CI: [run 47625558081](https://github.com/NobleChicken97/browsPriv/actions/runs/47625558081) on `demo/harmful-change` fails while `main` stays green.
+The pipeline enforces pre-registered gates on relevance, eligibility, latency and size. A demo branch with an intentionally harmful change (Porter stemming off) is blocked by the relevance gate in CI: [run 47625558081](https://github.com/NobleChicken97/trialScope/actions/runs/47625558081) on `demo/harmful-change` fails while `main` stays green.
 
 ## Documentation
 
