@@ -91,6 +91,18 @@ touches is red.
   the user; after a cargo/apt clean and fstrim the ledger is 14.48GB, under the
   15GB CI threshold. The remaining headroom is ~1.5GB, so the full registry
   snapshot is still deferred - the 9,000-study sample is used instead.
+- Storage decision (2026-12-09): the local cap is raised from 16GB to 40GB
+  (CI threshold 38GB), keeping the same 2GB margin. Reason: measured 951GB free
+  on the WSL filesystem with sparse vdisks, so the old cap protected nothing
+  while blocking the full registry (~10GB) and the TREC collections (~4GB).
+  The per-category caps scale with it. This supersedes the earlier 16GB rule;
+  the disk report enforces the new numbers.
+- TREC access correction (2026-12-09): the TREC clinical-trial collections are
+  publicly available through ir_datasets (`clinicaltrials/2021/trec-ct-2021`,
+  `trec-ct-2022`, `clinicaltrials/2019/trec-pm-2019`, `2017/trec-pm-2018`,
+  `2017/trec-pm-2017`), each with qrels. The earlier "access not obtained" note
+  was incorrect. The trec-pm sets provide patient-to-trial eligibility
+  judgments, which the eligibility matching claim was missing.
 - Log numbering: docs/logs/CP*.md files were written by work unit, not strictly
   in checkpoint-map order (for example CP8.md holds the BM25F/filter work and
   CP7.md the positions work). The map is authoritative for gates; the logs are

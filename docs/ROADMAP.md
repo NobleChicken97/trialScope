@@ -1,0 +1,153 @@
+# TrialScope roadmap
+
+Ordered work programme. No calendar dates: the order is the plan, and each wave
+ends with a verification gate that must pass before the next wave starts. Item
+ids (A1, B3, ...) refer to [docs/research/EXPANSION-CATALOG.md](research/EXPANSION-CATALOG.md);
+wave notes explain why the order is what it is.
+
+Companion documents: [checkpoints.md](checkpoints.md) (gates),
+[research/AUDIT.md](research/AUDIT.md) (what is weak today),
+[PRD.md](PRD.md) (the original product spec).
+
+## Principles
+
+1. **Measure before claiming.** A wave that adds a capability is not done until
+   its claim has a number from a command in the repo.
+2. **Ordering follows dependencies, not enthusiasm.** Judged data first, then
+   statistics, then improvements that need both to be provable.
+3. **Every wave ends green.** Tests, lint, type-check, storage and CI all pass
+   before the next wave begins; the tree is pushed at each wave boundary.
+4. **Honest regressions are results.** If an item fails to improve the metric,
+   it is documented as a negative result and either kept behind a default-off
+   flag or reverted.
+
+## Design track (runs in parallel with Waves 0-2)
+
+The graphical redesign is independent of the retrieval work and proceeds in its
+own sequence so the product looks like the ambition.
+
+| Step | Scope | Exit criterion |
+|---|---|---|
+| T1 | Tokens, type, dark/light themes, base layer, ThemeToggle, rename to TrialScope | Contrast test green in both themes; app renders in both |
+| T2 | Header, nav, hero with the numerical claim + schematic, footer | Lighthouse a11y >= 95; hero fits one viewport |
+| T3 | Search page: editorial result cards, filter rail, stat strip | Visual review; axe green; p95 unchanged |
+| T4 | Trial detail with the eligibility schematic (criteria strip, confidence markers) | All criteria render beside source spans |
+| T5 | Match page: profile form, extracted-field editor, grouped verdict panels | Verdict panels colour-independent and axe green |
+| T6 | About + stats: benchmark table, architecture diagram, latency strip | Numbers match the benchmark docs |
+| T7 | Responsive (360/768/1280), motion, performance pass | CLS < 0.1, no layout break at 360px |
+
+## Wave 0 - Unblock the evidence
+
+*Why first:* everything downstream is unprovable without on-task judged data and
+a corpus at real scale. Both were believed blocked; both are not.
+
+| # | Item | Verification | Exit |
+|---|---|---|---|
+| 0.1 | A1 acquire TREC CT 2021/2022 + trec-pm 2017/2018/2019 with qrels | `python scripts/fetch_trec.py`, counts recorded | Collections on disk, qrels present |
+| 0.2 | C1 full-registry ingest (615,197 studies) | ingest manifest: record count 615k; store size; build time; peak RSS | Index built at full scale, deterministic rerun |
+| 0.3 | A1 evaluate our engine vs Lucene on the TREC collections | nDCG@10/@100, MRR, recall@100 per collection, per-system | Table committed with baselines and our numbers |
+| 0.4 | Correct every stale claim in limitations/about/README | Claim audit re-run, zero OVERSTATED claims | Docs match measured reality |
+
+**Gate 0:** full-registry index serves under the memory budget; TREC numbers
+exist for our engine and Lucene on the same data.
+
+## Wave 1 - Statistical rigour
+
+*Why before optimising:* you cannot claim an improvement without confidence
+intervals and a multiplicity story.
+
+| # | Item | Verification | Exit |
+|---|---|---|---|
+| 1.1 | G2 paired bootstrap CIs, permutation test, multiplicity correction | unit tests on synthetic distributions; method documented | Every metric in the benchmark pages carries a CI |
+| 1.2 | G3 experiment registry + ablation matrix runner | one command reruns all ablations, outputs a matrix | Matrix committed, reproducible |
+| 1.3 | G1 pooling + qrels for eligibility on our own corpus | pool depth, judge agreement, qrels file format | Eligibility qrels exist with documented provenance |
+| 1.4 | B1 hand-labelled criterion gold set (annotation package + LLM pre-annotation + a human pass) | kappa on the double-labelled subset | Gold set committed, kappa reported |
+
+**Gate 1:** every headline number has a confidence interval; the eligibility
+claim rests on qrels, not on LLM-proxy labels.
+
+## Wave 2 - Retrieval science
+
+Each item is measured against the Wave 0/1 harness, one variable at a time.
+
+| # | Item | Verification | Exit |
+|---|---|---|---|
+| 2.1 | A2 BM25F field-weight + k1/b optimisation with significance | paired bootstrap vs baseline | Improvement or a documented negative |
+| 2.2 | A7 structure-aware ranking features (phase, status, recency, enrollment) | ablation, one feature group at a time | Feature table with per-feature deltas |
+| 2.3 | A5 hybrid fusion (lexical + dense) with a crossover curve | nDCG vs query length/type; latency curve | Crossover point identified and documented |
+| 2.4 | A4 dense bi-encoder first stage + HNSW | recall@100 vs exact, build time, RSS | recall/latency budget met or documented |
+| 2.5 | A3 learned sparse retrieval on our own inverted index | nDCG + index size + decode cost | Size/quality tradeoff table |
+| 2.6 | A6 distilled cross-encoder reranker | nDCG gain vs p95 latency budget | Gain per millisecond, CPU only |
+
+**Gate 2:** the best configuration is chosen by measured quality per
+millisecond, not by novelty; losers are recorded.
+
+## Wave 3 - Eligibility depth
+
+| # | Item | Verification | Exit |
+|---|---|---|---|
+| 3.1 | B2 learned criterion tagger replacing the rule cascade | macro F1 on the gold set vs rules | Tagger ships only if it beats rules with a CI |
+| 3.2 | B3 biomedical NER + assertion detection in the parser | slot P/R vs gold; negation accuracy | Measured gain in slot extraction |
+| 3.3 | B6 temporal and numeric reasoning ("within 6 months", ranges, ULN) | test suite of 200+ hand-written cases | Pass rate on the numeric/temporal slice |
+| 3.4 | B7 unknown budget as a product metric | calibration curve of verdicts vs qrels | Verdict calibration reported |
+| 3.5 | B5 criterion-to-OMOP concept normalisation | mapping precision on a sampled set | Mapping table + precision figure |
+| 3.6 | B4 LLM adjudicator with structured output, cost cap, calibration | agreement vs gold, cost per 1k criteria, latency | Cost and agreement documented; off by default |
+
+**Gate 3:** eligibility verdicts are calibrated; false-exclusion rate is
+measured on trec-pm judgments and stays inside the pre-registered bound.
+
+## Wave 4 - Scale and infrastructure
+
+| # | Item | Verification | Exit |
+|---|---|---|---|
+| 4.1 | C4 memory/disk engineering (columnar document store, vector quantisation) | RSS and disk at 615k studies | Server under budget at full scale |
+| 4.2 | C2 incremental streaming index update without full rebuild | refresh run: time, correctness, no downtime | Refresh under a target time with zero failed requests |
+| 4.3 | C3 sharded index with scatter-gather | tail latency, correctness vs single node | Justified by a measurement or rejected |
+| 4.4 | C5 multi-registry federation (e.g. EU CTR, WHO ICTRP) | schema mapping, dedupe rate | Only if a second registry is genuinely available |
+
+**Gate 4:** the deployed instance serves the full registry within the memory and
+latency budgets, or the shortfall is documented with numbers.
+
+## Wave 5 - Product surface
+
+| # | Item | Verification | Exit |
+|---|---|---|---|
+| 5.1 | D4 typo tolerance and spelling correction | nDCG effect, correction examples | No regression on clean queries |
+| 5.2 | D3 site/geographic search with travel-distance ranking | geo query tests, latency | Distance ranking works on the locations we store |
+| 5.3 | D2 trial comparison + printable eligibility report | print stylesheet, a11y | Report renders for N trials |
+| 5.4 | D1 saved searches, alerts and a change feed | end-to-end test on the refresh job | Alert fires on a registry change |
+
+## Wave 6 - Engineering quality
+
+| # | Item | Verification | Exit |
+|---|---|---|---|
+| 6.1 | E1 mutation testing on engine + eligibility | mutation score per crate | Score reported, survivors triaged |
+| 6.2 | E2 continuous fuzzing with a persisted corpus | fuzz hours, crashes found | Zero crashes in a sustained run |
+| 6.3 | E3 OpenTelemetry tracing, SLOs, error budget | trace of a request end to end; SLO dashboard | SLO defined and measured |
+| 6.4 | E4 SBOM, provenance, signed releases | SBOM artifact, signature verification | Release artifacts verifiable |
+
+## Wave 7 - Integrations
+
+| # | Item | Verification | Exit |
+|---|---|---|---|
+| 7.1 | F1 PubMed / Europe PMC evidence panel per trial | link-out, licensing respected | Panel renders identifiers only |
+| 7.2 | F4 results-section ingestion and results-aware search | results recall, nDCG effect | Measured effect documented |
+| 7.3 | F2 FHIR ResearchStudy export | validator pass on a sample | Schema-valid output |
+| 7.4 | F3 OMOP CDM cohort import for matching | concept mapping accuracy | Cohort import tested |
+
+## Wave 8 - Close-out
+
+| # | Item | Verification | Exit |
+|---|---|---|---|
+| 8.1 | G4 clinician review package (protocol + case sample) | package completeness | Ready to hand to a reviewer |
+| 8.2 | G5 reproducibility package + archived release | fresh-clone rebuild from docs only | Rebuild succeeds from the published instructions |
+| 8.3 | Final benchmark volume, "where we lose", v2.0 tag | all gates green | Tagged, pushed, deployed |
+
+## Standing obligations (every wave)
+
+- Push at each wave boundary; watch CI and fix any red before continuing.
+- Keep the disk report green (`scripts/disk_check.sh`).
+- Update the checkpoint log with real numbers, never estimates.
+- Re-run the claim audit when a headline number changes.
+- Research the next wave's items before starting it (the catalogue is a living
+  document; append new candidates rather than replacing them).

@@ -34,8 +34,14 @@ LC_ALL=C
 export LC_ALL
 
 GB=1073741824 # bytes in 1 GiB
-TOTAL_CAP_GB=16
-CI_THRESHOLD_GB=15
+# Storage cap. Originally 16GB, set when the machine's physical free space was
+# unknown and the WSL/Docker virtual disks looked like a hard constraint.
+# Measured 2026-12-09: the WSL filesystem has ~951GB free and the vdisks are
+# sparse, so the cap was blocking work (the full registry is ~10GB, TREC CT
+# ~4GB) while protecting nothing. Raised to 40GB with the same 2GB CI margin;
+# recorded as a decision in docs/checkpoints.md.
+TOTAL_CAP_GB=40
+CI_THRESHOLD_GB=38
 WARN_AT=0.9 # fraction of a cap at which a row turns WARN
 
 REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -153,12 +159,12 @@ VDISK_CSV=$(printf '%s\n' "$VDISK_PATHS" | awk 'NF { printf "%s%s", sep, $0; sep
 ROWS=()
 add_row() { ROWS+=("$1|$2|$3"); } # name | cap GB | ';'-separated paths
 
-add_row 'raw registry' 3 "$REPO_ROOT/data/raw"
-add_row 'parsed store' 2 "$REPO_ROOT/data/parsed"
-add_row 'index variants' 2 "$REPO_ROOT/data/indexes"
-add_row 'judged collections' 2 "$REPO_ROOT/data/judged"
-add_row 'lucene baselines' 1.5 "$REPO_ROOT/data/lucene"
-add_row 'models/ontologies/fixtures' 1.5 "$REPO_ROOT/data/models;$REPO_ROOT/fixtures"
+add_row 'raw registry' 12 "$REPO_ROOT/data/raw"
+add_row 'parsed store' 8 "$REPO_ROOT/data/parsed"
+add_row 'index variants' 6 "$REPO_ROOT/data/indexes"
+add_row 'judged collections' 6 "$REPO_ROOT/data/judged"
+add_row 'lucene baselines' 3 "$REPO_ROOT/data/lucene"
+add_row 'models/ontologies/fixtures' 2 "$REPO_ROOT/data/models;$REPO_ROOT/fixtures"
 
 cargo_target=${CARGO_TARGET_DIR:-target}
 case $cargo_target in
