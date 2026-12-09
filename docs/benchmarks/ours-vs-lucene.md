@@ -181,3 +181,102 @@ commands above regenerate them. Ablation runs follow the same pattern as
 - The parameters are fixed, not tuned, so no cross-validation or variance
   across folds is reported. The engine is deterministic (ties break by
   document id), so a rerun reproduces these numbers exactly.
+
+## Confidence intervals and paired tests (Wave 1, item G2)
+
+Date: 2026-12-09. Tool: `python/eval/significance.py`, driven through
+`python -m eval.cli --significance`. The resampling unit is the **query**, not
+the document: documents inside one query share a ranking and are not
+independent, so a document-level bootstrap would understate the variance. The
+interval is the percentile interval from 10,000 query-bootstrap resamples with
+seed 42, and both systems are scored on the same resample every time, so
+between-query difficulty cancels out of the delta. `p` is the two-sided paired
+bootstrap p-value (add-one corrected, so it is never exactly 0); the last
+column is a separate sign-flip permutation test on the per-query deltas. Cohen's
+d_z is the mean delta expressed in units of its own standard deviation.
+
+Our run files are build artifacts and are not committed, so the comparison was
+produced by regenerating them first:
+
+```bash
+cargo build --release --offline -p browspriv-tools
+mkdir -p target/bench/runs
+./target/release/beir_eval \
+  --corpus data/judged/beir/nfcorpus/corpus.jsonl \
+  --queries data/judged/beir/nfcorpus/queries.jsonl \
+  --out target/bench/runs/nfcorpus-porter-k0.9-b0.4.run \
+  --k1 0.9 --b 0.4 --hits 1000 --analysis porter
+PYTHONPATH=python .venv/bin/python -m eval.cli \
+  --run target/bench/runs/nfcorpus-porter-k0.9-b0.4.run \
+  --baseline data/lucene/runs/nfcorpus-bm25.run.tsv \
+  --qrels data/judged/beir/nfcorpus/qrels/test.tsv \
+  --metrics ndcg@10,mrr@10,recall@100 --significance
+```
+
+The same two commands with `scifact` paths produce the scifact tables. The
+regenerated point estimates reproduce the tables above exactly (nfcorpus 0.3091
+/ 0.5098 / 0.2338; scifact 0.6701 / 0.6349 / 0.8969), so this compares the same
+systems as the headline.
+
+### nfcorpus, 323 judged queries
+
+| Metric | Ours (95% CI) | Lucene (95% CI) | Delta (ours - Lucene) [95% CI] | p permutation |
+| --- | --- | --- | --- | --- |
+| nDCG@10 | 0.3091 [0.276, 0.344] | 0.3218 [0.288, 0.357] | -0.0126 [-0.024, -0.003] (p=0.0026) | 0.0059 |
+| MRR@10 | 0.5098 [0.462, 0.559] | 0.5238 [0.476, 0.572] | -0.0140 [-0.031, 0.002] (p=0.092) | 0.104 |
+| recall@100 | 0.2338 [0.207, 0.262] | 0.2457 [0.218, 0.275] | -0.0119 [-0.023, -0.003] (p=0.0016) | 0.0036 |
+
+### scifact, 300 judged queries
+
+| Metric | Ours (95% CI) | Lucene (95% CI) | Delta (ours - Lucene) [95% CI] | p permutation |
+| --- | --- | --- | --- | --- |
+| nDCG@10 | 0.6701 [0.624, 0.714] | 0.6789 [0.634, 0.721] | -0.0088 [-0.023, 0.005] (p=0.23) | 0.246 |
+| MRR@10 | 0.6349 [0.585, 0.682] | 0.6457 [0.598, 0.692] | -0.0107 [-0.029, 0.006] (p=0.21) | 0.238 |
+| recall@100 | 0.8969 [0.862, 0.929] | 0.9253 [0.895, 0.954] | -0.0284 [-0.049, -0.009] (p=0.0022) | 0.0049 |
+
+### What the intervals change
+
+- The nfcorpus nDCG@10 lead is real but small: the paired delta excludes 0
+  ([-0.024, -0.003], p = 0.0026) and d_z = -0.13. The nfcorpus MRR@10 gap is
+  not distinguishable from a tie ([-0.031, 0.002], p = 0.092), and a bootstrap
+  interval that straddles 0 in a paired test means exactly that.
+- On scifact, the nDCG@10 and MRR@10 gaps in the headline table are **not
+  statistically distinguishable from zero** at 95%: [-0.023, 0.005] and
+  [-0.029, 0.006], p = 0.23 and 0.21. "Lucene wins both collections" holds for
+  the point estimates and for scifact recall@100 ([-0.049, -0.009], p = 0.0022),
+  but 300 judged queries do not resolve the scifact nDCG@10/MRR@10 difference.
+- The marginal intervals in the Ours/Lucene columns are about +/-0.03 wide and
+  overlap heavily. That overlap is *not* a tie test: comparing two marginal
+  intervals has less power than the paired test, which is why the delta column,
+  not the overlap, is the evidence.
+- Effect sizes are small and consistently negative: d_z = -0.13 / -0.09 / -0.13
+  on nfcorpus and -0.07 / -0.07 / -0.16 on scifact. A significant p with
+  d_z = -0.07 says the direction is reliable, not that the gap matters in
+  practice; both numbers belong in a claim.
+
+### Multiplicity across the six tests
+
+Six tests appear above (three metrics x two collections). Holm-Bonferroni
+controls the family-wise error rate under any dependence; Benjamini-Hochberg
+controls the false discovery rate. Adjusted values, same row order:
+
+| Collection | Metric | p | Holm | BH |
+| --- | --- | --- | --- | --- |
+| nfcorpus | nDCG@10 | 0.0026 | 0.0110 | 0.0052 |
+| nfcorpus | MRR@10 | 0.092 | 0.275 | 0.138 |
+| nfcorpus | recall@100 | 0.0016 | 0.0096 | 0.0052 |
+| scifact | nDCG@10 | 0.23 | 0.42 | 0.23 |
+| scifact | MRR@10 | 0.21 | 0.42 | 0.23 |
+| scifact | recall@100 | 0.0022 | 0.0110 | 0.0052 |
+
+The three deltas whose interval excludes zero survive Holm correction
+(0.0096-0.011); the other three do not. Any claim that spans more than one
+metric or collection should quote the corrected value, not the raw one.
+
+### Note on the artifact sizes above
+
+The regenerated run files are larger than the sizes in the Artifacts table:
+nfcorpus 1,643,103 lines / 66.5 MB (recorded there: 1,556,507 lines / 62.9 MB)
+and scifact 1,104,905 lines (recorded: 1,090,660). Every scored metric matches to
+four decimals, so the numbers in this document stand, but the Artifacts table's
+sizes are stale and should be refreshed the next time the runs are regenerated.

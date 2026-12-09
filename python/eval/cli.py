@@ -8,7 +8,11 @@ Usage::
         --metrics ndcg@10,mrr@10,recall@100
 
 Prints one ``metric@k<TAB>value`` line per metric, then a query count
-line. With ``-v`` it also prints every judged query's scores.
+line. With ``-v`` it also prints every judged query's scores. With
+``--significance --baseline B`` it adds a paired bootstrap confidence
+interval, a bootstrap p-value and a sign-flip permutation p-value per metric;
+with ``--significance`` alone it adds a query-bootstrap interval around each
+mean.
 """
 
 from __future__ import annotations
@@ -18,6 +22,57 @@ import sys
 
 from eval.io import load_beir_qrels, load_qrels, load_trec_qrels, load_trec_run
 from eval.metrics import evaluate
+from eval.significance import (
+    bootstrap_ci,
+    effect_size,
+    format_ci_table,
+    format_comparison_table,
+    paired_bootstrap,
+    per_query_deltas,
+    per_query_scores,
+    permutation_test,
+)
+
+
+def _comparison_rows(
+    run: dict[str, dict[str, float]],
+    baseline: dict[str, dict[str, float]],
+    qrels: dict[str, dict[str, int]],
+    metrics: list[str],
+    resamples: int,
+    seed: int,
+) -> list[dict[str, float | int | str]]:
+    """One paired-bootstrap row per metric, with permutation p and effect size."""
+    rows: list[dict[str, float | int | str]] = []
+    for spec in metrics:
+        result = paired_bootstrap(run, baseline, qrels, spec, n_resamples=resamples, seed=seed)
+        row: dict[str, float | int | str] = {**result}
+        row["metric"] = spec
+        row["p_permutation"] = permutation_test(
+            run, baseline, qrels, spec, n_permutations=resamples, seed=seed
+        )
+        deltas = per_query_deltas(run, baseline, qrels, spec)
+        row["effect_size"] = effect_size(deltas.values())
+        rows.append(row)
+    return rows
+
+
+def _single_system_rows(
+    run: dict[str, dict[str, float]],
+    qrels: dict[str, dict[str, int]],
+    metrics: list[str],
+    resamples: int,
+    seed: int,
+) -> list[dict[str, float | int | str]]:
+    """One query-bootstrap interval row per metric for a single run."""
+    rows: list[dict[str, float | int | str]] = []
+    for spec in metrics:
+        scores = per_query_scores(run, qrels, spec)
+        result = bootstrap_ci(scores.values(), n_resamples=resamples, seed=seed)
+        row: dict[str, float | int | str] = {**result}
+        row["metric"] = spec
+        rows.append(row)
+    return rows
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -38,8 +93,25 @@ def main(argv: list[str] | None = None) -> int:
         default="ndcg@10",
         help="comma-separated specs, e.g. ndcg@10,mrr@10,recall@100 (default: ndcg@10)",
     )
+    parser.add_argument(
+        "--baseline", help="TREC run file for the baseline system (with --significance)"
+    )
+    parser.add_argument(
+        "--significance",
+        action="store_true",
+        help="add bootstrap confidence intervals and a paired comparison",
+    )
+    parser.add_argument(
+        "--resamples",
+        type=int,
+        default=10_000,
+        help="bootstrap and permutation resamples (default: 10000)",
+    )
+    parser.add_argument("--seed", type=int, default=42, help="RNG seed (default: 42)")
     parser.add_argument("-v", "--verbose", action="store_true", help="print per-query scores")
     args = parser.parse_args(argv)
+    if args.baseline and not args.significance:
+        parser.error("--baseline needs --significance")
 
     run = load_trec_run(args.run)
     if args.qrels_format == "trec":
@@ -67,6 +139,28 @@ def main(argv: list[str] | None = None) -> int:
         f"queries judged: {result.judged_queries}, "
         f"skipped (run only, no qrels): {len(result.skipped_queries)}"
     )
+    if args.significance:
+        try:
+            if args.baseline:
+                baseline_run = load_trec_run(args.baseline)
+                rows = _comparison_rows(
+                    run, baseline_run, qrels, metrics, args.resamples, args.seed
+                )
+                table = format_comparison_table(rows)
+            else:
+                rows = _single_system_rows(run, qrels, metrics, args.resamples, args.seed)
+                table = format_ci_table(rows)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print()
+        print(
+            f"# {args.resamples} resamples, seed={args.seed}, 95% confidence; "
+            f"paired over {rows[0]['n_queries']} judged queries"
+        )
+        print(table)
+        if args.baseline:
+            sizes = ", ".join(f"{row['metric']} {float(row['effect_size']):.2f}" for row in rows)
+            print(f"# effect size (Cohen's d_z): {sizes}")
     return 0
 
 

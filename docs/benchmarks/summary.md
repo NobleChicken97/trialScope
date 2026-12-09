@@ -19,6 +19,20 @@ i5-10300H (4C/8T), 16GB host RAM, unless stated otherwise.
 | Reranker CV, scifact | +0.0339 ± 0.0266 (t = 2.85) | docs/logs/CP19-v2.md |
 | Reranker CV, nfcorpus | no gain | docs/logs/CP19-v2.md |
 | Reranker transfer, nfcorpus to scifact | -0.0979 (negative) | docs/logs/CP19-v2.md |
+| nDCG@10, nfcorpus, ours - Lucene (paired 95% CI) | -0.0126 [-0.024, -0.003], p=0.0026 | docs/benchmarks/ours-vs-lucene.md |
+| MRR@10, nfcorpus, ours - Lucene (paired 95% CI) | -0.0140 [-0.031, 0.002], p=0.09 (not significant) | docs/benchmarks/ours-vs-lucene.md |
+| nDCG@10, scifact, ours - Lucene (paired 95% CI) | -0.0088 [-0.023, 0.005], p=0.23 (not significant) | docs/benchmarks/ours-vs-lucene.md |
+| recall@100, scifact, ours - Lucene (paired 95% CI) | -0.0284 [-0.049, -0.009], p=0.0022 | docs/benchmarks/ours-vs-lucene.md |
+
+Every retrieval number in this file is a mean over judged queries, and a
+comparison must carry a query-level interval and a paired test. The tooling is
+`python/eval/significance.py`, driven by
+`python -m eval.cli --run A --baseline B --qrels Q --metrics ndcg@10 --significance`:
+paired bootstrap over queries, a sign-flip permutation test, and
+Holm-Bonferroni / Benjamini-Hochberg correction for multiple comparisons. The
+first measured intervals are in "Confidence intervals and paired tests" in
+[ours-vs-lucene.md](ours-vs-lucene.md#confidence-intervals-and-paired-tests-wave-1-item-g2).
+A gap without an interval is not a result.
 
 ## Index and corpus
 

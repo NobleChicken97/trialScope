@@ -61,6 +61,9 @@ from eval.metrics import Qrels, Run, evaluate, parse_metric
 
 DEFAULT_RESAMPLES = 10_000
 DEFAULT_SEED = 42
+# Below this relative sd the paired deltas are indistinguishable from constant
+# (floating-point noise), so Cohen's d_z is reported as 0 or infinite.
+_ZERO_SD_TOLERANCE = 1e-12
 
 
 def _as_array(values: Iterable[float]) -> np.ndarray:
@@ -291,7 +294,9 @@ def effect_size(deltas: Iterable[float]) -> float:
         raise ValueError("effect_size needs at least two paired deltas")
     mean = float(data.mean())
     sd = float(data.std(ddof=1))
-    if sd == 0.0:
+    # Identical deltas leave a rounding-level sd (0.2 is not exactly
+    # representable), so treat sd as 0 below a tolerance relative to the mean.
+    if sd <= _ZERO_SD_TOLERANCE * max(1.0, abs(mean)):
         return 0.0 if mean == 0.0 else math.copysign(math.inf, mean)
     return mean / sd
 
