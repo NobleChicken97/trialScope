@@ -571,9 +571,7 @@ _BIOMARKER_GENE_FIRST = re.compile(
     r"(?P<variant>" + _VARIANT_ALTERNATION + r")(?![\w-])"
 )
 #: `RANBP2-ALK fusion`, `EZR-ROS1 fusion`.
-_BIOMARKER_FUSION = re.compile(
-    r"(?i)(?<![\w-])(?P<fusion>[A-Z0-9]+-[A-Z0-9]+)\s+fusion\b"
-)
+_BIOMARKER_FUSION = re.compile(r"(?i)(?<![\w-])(?P<fusion>[A-Z0-9]+-[A-Z0-9]+)\s+fusion\b")
 #: `exon 19 deletion`, `exon 9 502_503 duplication`: a variant anchored to exon.
 _BIOMARKER_EXON = re.compile(
     r"(?i)\bexon\s+\d{1,2}(?:\s+\d{1,3}(?:_\d{1,3})?)?\s+"
@@ -716,16 +714,10 @@ def find_biomarkers(text: str) -> list[str]:
     a modifier.
     """
     found: list[tuple[int, str]] = [
-        (match.start(), match.group(0).strip())
-        for match in _BIOMARKER_GENE_FIRST.finditer(text)
+        (match.start(), match.group(0).strip()) for match in _BIOMARKER_GENE_FIRST.finditer(text)
     ]
-    found += [
-        (match.start(), match.group(0).strip())
-        for match in _BIOMARKER_FUSION.finditer(text)
-    ]
-    found += [
-        (match.start(), match.group(0).strip()) for match in _BIOMARKER_EXON.finditer(text)
-    ]
+    found += [(match.start(), match.group(0).strip()) for match in _BIOMARKER_FUSION.finditer(text)]
+    found += [(match.start(), match.group(0).strip()) for match in _BIOMARKER_EXON.finditer(text)]
     found.sort()
     return _dedupe_names(name for _, name in found)
 

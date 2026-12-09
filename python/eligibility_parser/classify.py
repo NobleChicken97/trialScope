@@ -83,17 +83,18 @@ _AGE_SENTENCE_BAN = re.compile(
     r"|interval\s+of|relativ\w*|family\s+history|guardian|legal\s+representative|\bconsent\b"
     r"|postmenopausal|post-menopausal|childbearing|amenorrheic|duration|previously|survival"
     r"|follow[- ]?up|dosing|no\s+evidence|disease[- ]free|\bmenses\b|lansky|karnofsky|\becog\b"
-    r"|ml/min|mg/dl|g/dl|mmol/l|iu/l|\bkg\b)")
+    r"|ml/min|mg/dl|g/dl|mmol/l|iu/l|\bkg\b)"
+)
+
+
 def _sentence_at(text: str, start: int, end: int) -> str:
     """The sentence (or ``;``-delimited clause) around a span."""
     left = max(text.rfind(".", 0, start), text.rfind(";", 0, start))
-    rights = [
-        position
-        for position in (text.find(".", end), text.find(";", end))
-        if position != -1
-    ]
+    rights = [position for position in (text.find(".", end), text.find(";", end)) if position != -1]
     right = min(rights) if rights else len(text)
     return text[left + 1 : right]
+
+
 def is_age_criterion(text: str) -> bool:
     """Whether ``text`` carries an explicit, patient-age construction.
     A bare number plus ``years`` inside a non-age sentence (a duration, a
@@ -106,6 +107,7 @@ def is_age_criterion(text: str) -> bool:
             if not _AGE_SENTENCE_BAN.search(_sentence_at(cleaned, match.start(), match.end())):
                 return True
     return False
+
 
 _PREGNANCY = _compile(
     r"\bpregnan(?:t|cy)\b",
