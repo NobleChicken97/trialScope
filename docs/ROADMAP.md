@@ -184,3 +184,18 @@ latency budgets, or the shortfall is documented with numbers.
 - Re-run the claim audit when a headline number changes.
 - Research the next wave's items before starting it (the catalogue is a living
   document; append new candidates rather than replacing them).
+
+### Concurrency rule (learned the hard way, 2026-12-09)
+
+Heavy data jobs must not overlap on the same path. Two independent jobs
+(`trec_to_beir.py` re-converting the corpus and a benchmark reading it) collided
+and produced a truncated-file parse error that looked like corruption. Before
+launching a job that writes `data/judged/**`, `data/parsed/**` or
+`data/indexes/**`, check `pgrep -af` for another writer and wait. Code work in
+different crates can run in parallel; data work cannot.
+
+Also: never use `terraform -target` on this stack when the target depends on a
+module that carries a replace-on-change resource - it can replace the instance
+(as it did on 2026-12-09, docs/logs/CP12-SECURITY-APPLIED.md). Plan the full
+graph and read the destroy list.
+
