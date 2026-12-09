@@ -19,9 +19,16 @@ The safety and privacy policy is in docs/safety.md.
 
 ## Evaluation
 
-- **No TREC Clinical Trials collection.** Access was not obtained, so
-  eligibility matching is evaluated on self-labeled data only, never on the
-  official patient-to-trial judgments.
+- **TREC Clinical Trials collections: obtainable, not yet evaluated.** The
+  previous note said access was not obtained. That was wrong: ir_datasets
+  hosts the collections with qrels -
+  `clinicaltrials/2021/trec-ct-2021`, `clinicaltrials/2021/trec-ct-2022`,
+  `clinicaltrials/2019/trec-pm-2019`, `clinicaltrials/2017/trec-pm-2018` and
+  `clinicaltrials/2017/trec-pm-2017` (verified at
+  https://ir-datasets.com/clinicaltrials.html). The trec-pm sets are
+  patient-to-trial matching with eligibility judgments, which is exactly the
+  missing evidence for eligibility matching. Status: acquisition is planned;
+  until it lands, matching is still evaluated only on self-labeled data.
 - BEIR coverage is partial: only nfcorpus and scifact are on disk; trec-covid
   was not fetched.
 - The Lucene baseline is Anserini 2.4.0 directly, not Pyserini (a documented
