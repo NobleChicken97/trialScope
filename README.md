@@ -48,11 +48,16 @@ The pipeline enforces pre-registered gates on relevance, eligibility, latency an
 
 ## Documentation
 
+- [docs/ROADMAP.md](docs/ROADMAP.md) - ordered work programme (8 waves, dependency-ordered)
+- [docs/research/EXPANSION-CATALOG.md](docs/research/EXPANSION-CATALOG.md) - 36 researched candidate additions with verification methods
+- [docs/research/AUDIT.md](docs/research/AUDIT.md) - claim-by-claim audit and ranked technical debt
+- [docs/benchmarks/summary.md](docs/benchmarks/summary.md) - every headline number with its source
 - [docs/PRD.md](docs/PRD.md) - what to build (product requirements, v1.1)
 - [docs/PLAN.md](docs/PLAN.md) - how the work is organized
 - [docs/checkpoints.md](docs/checkpoints.md) - checkpoint map and pre-registered gates
 - [docs/safety.md](docs/safety.md) - safety, privacy, legal and ethics policy
 - [docs/adr/](docs/adr/) - architecture decision records
+- [docs/CI.md](docs/CI.md) - what each CI job proves and how to reproduce it locally
 
 ## License
 
