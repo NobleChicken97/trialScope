@@ -51,6 +51,26 @@ a corpus at real scale. Both were believed blocked; both are not.
 **Gate 0:** full-registry index serves under the memory budget; TREC numbers
 exist for our engine and Lucene on the same data.
 
+## Wave 0.5 - Credibility sprint (added after the independent audit)
+
+*Why:* [research/AUDIT.md](research/AUDIT.md) found that the claims a skeptical
+reviewer checks first are the weakest points. These come before any new feature,
+because adding features on top of a duplicated scorer and a decorative gate
+multiplies the problem instead of fixing it.
+
+| # | Item | Audit debt | Verification | Exit |
+|---|---|---|---|---|
+| 0.5.1 | Deploy parser v2 rules; bump `PARSER_VERSION` to 2.0.0; regenerate the rules store | #1 | new manifest, deployed endpoint returns v2 confidences and `labs` | Live match uses v2 |
+| 0.5.2 | One scorer, not two: move a segment-backed index into the engine, delete the server's duplicate, add an HTTP-level relevance test | #4 | offline nDCG equals HTTP nDCG on the judged fixture | One ranking implementation |
+| 0.5.3 | Make the gates real: commit a small parsed store so size/smoke/eligibility gates run, fail-closed eligibility | #3 | CI run shows zero SKIPs on the gate steps | No decorative gates |
+| 0.5.4 | Close the origin: 8080 restricted to the CloudFront prefix list, `/metrics` behind the admin token, security headers, token from SSM | #2 | port scan from outside fails; headers present | API not open to the world |
+| 0.5.5 | Artifact durability: S3 versioning + lifecycle, store SHA-256 and full config in the index manifest, restore drill | #6 | restore from S3 alone succeeds | Reproducible from artifacts |
+| 0.5.6 | Truth pass on docs: regenerate limitations/about from measurements, fix ADR 015/017, the Cargo SIMD comment, prometheus note, compose default | #7 | `claims_check.py` plus a manual re-read | No contradicted statement |
+| 0.5.7 | Operational edges: SIGTERM handling, preload the concept dictionary, explicit body limit, generic 500s, dedupe fix | #10 | tests for each | Batch closed |
+
+**Gate 0.5:** the audit's D-graded areas (eligibility evidence, infrastructure)
+are at least C, and no gate step skips in CI.
+
 ## Wave 1 - Statistical rigour
 
 *Why before optimising:* you cannot claim an improvement without confidence
