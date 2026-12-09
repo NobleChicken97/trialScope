@@ -1,6 +1,7 @@
 # ADR 017: Release gate thresholds
 
-- Status: Accepted (CP20)
+- Status: Accepted (CP20); the workflow runs on GitHub (run history, including the
+  latest green run: https://github.com/NobleChicken97/trialScope/actions)
 - Related: PRD v1.1 section 15.5 and D12, `docs/checkpoints.md` (pre-registered gates),
   `docs/logs/CP20.md`, `docs/benchmarks/ci-fixture.md`, `fixtures/judged/`,
   `scripts/eval_gate.py`, `.github/workflows/ci.yml`
@@ -34,6 +35,10 @@ Adopt the v1 gate table as the contract (`docs/checkpoints.md`):
 Numbers may be raised freely; lowering one requires a note in `docs/checkpoints.md`
 stating old value, new value and reason.
 
+The storage row above is the v1 value; it was superseded on 2026-12-09 by a 40GB
+total cap and a 38GB CI threshold (`docs/checkpoints.md`, storage decision
+2026-12-09). The other rows are current.
+
 ## Evidence
 
 The CI fixture is a deterministic trim of the BEIR collections: 300 documents per
@@ -66,10 +71,14 @@ b=0.4) is nDCG@10 0.3452 (nfcorpus) and 0.9324 (scifact).
   is red.
 - The eligibility gate currently SKIPs: thresholds are committed but no eligibility
   run exists on the fixture yet.
-- The size gate SKIPs in CI unless the parsed store is present; the storage check always
-  runs. Locally the storage check fails (17.07GB vs 15GB, 15.86GB of it virtual disks) -
-  a recorded exception, not a changed cap.
-- The workflow has not run on GitHub (no remote in this environment); it is validated
-  locally with js-yaml and every step's command was exercised locally.
+- The size gate SKIPs in CI unless the parsed store is present. The local storage
+  ledger measured 19.48GB on 2026-12-09; `scripts/disk_check.sh` still compares against
+  the old 15GB threshold, while the recorded cap is 40GB total / 38GB CI
+  (`docs/checkpoints.md`, storage decision 2026-12-09). Aligning the script is a
+  follow-up; the ledger is no longer a blocking exception.
+- The workflow runs on every push and pull request, and nightly at 03:17 UTC
+  (`.github/workflows/ci.yml`, `docs/CI.md`). The run history is at
+  https://github.com/NobleChicken97/trialScope/actions. `README.md` records run
+  47625558081 failing on `demo/harmful-change` by design while `main` stays green.
 - The matching false-exclusion gate has no labeled data to run on yet, so it is a
   declared target.

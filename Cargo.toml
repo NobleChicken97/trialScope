@@ -20,9 +20,12 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT"
 
-# unsafe_code is warn, not deny: the engine keeps SIMD behind a small isolated
-# module with SAFETY comments (PRD section 13 requires Miri where applicable).
-# Every other crate should stay entirely safe; document any exception.
+# unsafe_code is warn, not deny: the indexer maps segment files with mmap/madvise
+# and a test-only counting allocator wraps the system allocator; each isolated
+# block carries a SAFETY comment (PRD section 13 requires Miri where applicable).
+# There is no SIMD module: the BitPacked posting codec uses the SIMD-BP128 block
+# layout but is scalar code. Every other crate should stay entirely safe;
+# document any exception.
 [workspace.lints.rust]
 unsafe_code = "warn"
 missing_docs = "warn"

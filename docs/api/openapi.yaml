@@ -29,7 +29,8 @@ info:
     - **Rate limiting.** A token bucket per client IP allows 20 requests/s
       with a burst of 40 by default (`BROWS_PRIV_RATE_LIMIT_RPS` /
       `BROWS_PRIV_RATE_LIMIT_BURST`). A limited request answers `429` with a
-      `Retry-After` header. `GET /healthz` and `GET /metrics` are exempt.
+      `Retry-After` header. `GET /healthz` and `GET /metrics` are exempt from
+      limiting; `/healthz` is open and `/metrics` requires the admin token.
     - **Timeout.** Every request runs under a 5 s timeout and answers `504`
       when it expires; `POST /admin/reload` gets 120 s because it reopens the
       whole index.
@@ -88,8 +89,16 @@ paths:
       summary: Prometheus metrics scrape
       description: |
         Operational endpoint: serves the per-instance metrics registry in
-        Prometheus text exposition format 0.0.4. Unauthenticated by design (it
-        is meant for a private-network scrape) and exempt from rate limiting.
+        Prometheus text exposition format 0.0.4.
+
+        Guarded like `POST /admin/reload`: when `BROWS_PRIV_ADMIN_TOKEN` is
+        configured the scrape must present it, and when no token is configured
+        the route answers `404` rather than `401`, so an unconfigured
+        deployment does not advertise the endpoint at all. Exempt from rate
+        limiting, so an authenticated scrape is never `429`.
+      security:
+        - AdminBearer: []
+        - AdminTokenHeader: []
       parameters:
         - $ref: '#/components/parameters/RequestIdHeader'
       responses:
@@ -99,6 +108,19 @@ paths:
             text/plain; version=0.0.4:
               schema:
                 $ref: '#/components/schemas/MetricsResponse'
+        '401':
+          description: Missing or wrong admin token (a token is configured).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: admin token required
+                safety: Informational and educational project. Not a medical device and not medical advice.
+        '404':
+          description: |
+            No admin token is configured on this server, so the endpoint is
+            hidden. The response body is empty.
 
   /api/v1/search:
     get:

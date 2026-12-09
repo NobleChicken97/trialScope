@@ -22,22 +22,23 @@ tree evaluator with parity tests.
 
 ## Measured numbers
 
-Measured 2026-12-06 in WSL2 Ubuntu on Windows. TBD means not measured yet.
+Measured 2026-12-06 in WSL2 Ubuntu on Windows unless stated. The table follows
+docs/benchmarks/summary.md, where every number carries its source.
 
 | What | Measured |
 |---|---|
-| Corpus | 9,000 ClinicalTrials.gov studies (v2 API sample), snapshot 2026-12-06 |
-| Judged collections | BEIR nfcorpus (3,633 docs, 323 judged queries), scifact (5,183 docs, 300) |
+| Corpus | 9,000 ClinicalTrials.gov studies from a 10,000-request v2 API sample, snapshot 2026-12-06; the full registry is 614,857 studies and is not built |
+| Judged collections | BEIR nfcorpus (3,633 docs, 323 queries) and scifact (5,183 docs, 300); TREC trec-ct-2021 on disk (75 queries, 35,832 judgments), not yet evaluated |
 | Lucene baseline (Anserini 2.4.0, BM25 k1=0.9 b=0.4) | nDCG@10 0.3218 nfcorpus / 0.6789 scifact |
-| Ours (BM25, Porter) | nDCG@10 0.3091 / 0.6701 |
-| Reranker v2 (5-fold topic CV) | nfcorpus no gain / scifact +0.0339 +/- 0.0266 (paired t=2.85); cross-collection transfer negative both ways |
+| Ours (plain BM25, Porter) | nDCG@10 0.3091 / 0.6701 |
+| Reranker v2 (5-fold topic CV) | nfcorpus no gain (+0.00004 +/- 0.0104) / scifact +0.0339 +/- 0.0266 (paired t=2.85); cross-collection transfer negative both ways (-0.0979 nfcorpus to scifact, -0.0190 scifact to nfcorpus) |
 | Warm search | p50 0.3-4.1 ms across queries, p95 max 8.0 ms (single queries, CP8); open-loop cached p95 0.58 ms at 100 rps |
-| Server memory | 102 MB RSS at 9k trials, 469 MB at 100k (full-registry extrapolation ~2.8 GB) |
+| Server memory | 102 MB RSS at 9k trials, 469 MB at 100k (full-registry extrapolation ~2.8 GB linear, ~1.45 GB power fit) |
 | Index size | 21.2 MB with positions / 17.4 MB without (+21.3%) |
-| Eligibility parser | 133,879 criteria from 8,984 trials; 39.8% unstructured at v1; v2 kind macro F1 0.778/0.789 on LLM-proxy labels (not hand labels); calibrated ECE 0.013-0.022 |
+| Eligibility parser | 133,879 criteria from 8,984 trials; 11.8% unstructured at parser v2 (39.8% at v1); v2 kind macro F1 0.778/0.789 on LLM-proxy labels (not hand labels); calibrated ECE 0.013-0.022 (in-sample fit) |
 
-Full tables and caveats: docs/benchmarks/ours-vs-lucene.md and
-docs/benchmarks/lucene-baseline.md.
+Full tables and caveats: docs/benchmarks/ours-vs-lucene.md,
+docs/benchmarks/lucene-baseline.md and docs/logs/CP19-v2.md.
 
 ## Safety
 
@@ -54,13 +55,21 @@ uses public data and its own code only.
 
 ## What I would do next
 
-- Unblock the full-registry snapshot (compact the WSL/Docker virtual disks) and
-  re-measure at registry scale.
-- Obtain the TREC Clinical Trials collections to evaluate matching on official
-  judgments.
-- Finish the eligibility evaluation: hand-labeled criteria, criterion-type F1,
-  slot precision and recall, negation accuracy, and the exclusion tradeoff
-  curve.
-- Tune per-field BM25F weights and measure pre- versus post-filter integration.
-- Measure cross-collection transfer for the reranker.
-- Publish the accessibility audit and the demo video (staging is deployed).
+- Build and serve the full registry. The 40GB cap removed the disk block
+  (docs/checkpoints.md); the measured blocker is memory, ~2.8 GB linear or
+  ~1.45 GB by power fit at 614,857 studies (docs/logs/CP23-registry-scale.md),
+  so the work is the memory budget and index reader (Roadmap 0.2 and 4.1).
+- Evaluate retrieval on trec-ct-2021, which is on disk with 75 queries and
+  35,832 judgments; fetch the trec-pm collections and build the matching
+  harness before claiming patient-to-trial evidence (Roadmap 0.3 and Gate 3).
+- Replace the LLM-proxy eligibility numbers with a hand-labelled gold set, then
+  measure the false-exclusion tradeoff on judged profiles (Roadmap 1.3, 1.4 and
+  3.1-3.4; docs/logs/CP14-16-parser-v2.md).
+- Collapse the two ranking implementations: one segment-backed scorer for
+  offline and HTTP, with an nDCG check over `/api/v1/search` (Roadmap 0.5.2;
+  docs/research/AUDIT.md section 4, item 4).
+- Tune BM25F field weights and k1/b, and test hybrid or dense retrieval only
+  after the harness reports confidence intervals (Roadmap Waves 1-2).
+- Close the remaining credibility-sprint items: gates that do not skip, an
+  origin that is not open, and artifacts that can be restored (Roadmap
+  0.5.3-0.5.5).
