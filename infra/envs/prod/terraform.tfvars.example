@@ -3,5 +3,6 @@
 
 budget_alert_emails = ["you@example.com"]
 
-# Narrow this once the API is behind CloudFront.
-# api_ingress_cidrs = ["0.0.0.0/0"]
+# Optional: reach the API origin on 8080 directly while debugging. Use your own
+# /32, and clear it afterwards so only CloudFront can reach the origin.
+# operator_debug_cidr = "203.0.113.7/32"

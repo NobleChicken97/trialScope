@@ -43,6 +43,11 @@ const SAFETY_PATHS: &[&str] = &[
 /// Paths that answer plain text and therefore carry no safety field.
 const TEXT_PATHS: &[&str] = &["/healthz", "/metrics"];
 
+/// Path+method pairs that must document a security requirement: the two routes
+/// guarded by `BROWS_PRIV_ADMIN_TOKEN`. `/metrics` answers 404 with no token
+/// configured, but it is still documented as authenticated.
+const AUTHENTICATED_ROUTES: &[(&str, &str)] = &[("/metrics", "get"), ("/admin/reload", "post")];
+
 /// `info.title` of the spec.
 const EXPECTED_TITLE: &str = "browsPriv API";
 
@@ -86,6 +91,8 @@ struct Spec {
     schema_properties: BTreeMap<String, BTreeSet<String>>,
     /// (path, method) -> schema referenced by its 200 response body.
     success_schemas: BTreeMap<(String, String), String>,
+    /// Path+method pairs that document at least one security requirement.
+    secured_routes: BTreeSet<(String, String)>,
 }
 
 impl Spec {
@@ -141,6 +148,15 @@ impl Spec {
                 .insert(key.to_string());
         } else if scope == ["components", "schemas"] {
             self.schemas.insert(key.to_string());
+        } else if scope.len() == 4
+            && scope[0] == "paths"
+            && scope[3] == "security"
+            && METHODS.contains(&scope[2])
+        {
+            // `- AdminBearer: []` under `get: security:` marks the route as
+            // authenticated.
+            self.secured_routes
+                .insert((scope[1].to_string(), scope[2].to_string()));
         } else if scope.len() == 4
             && scope[0] == "components"
             && scope[1] == "schemas"
@@ -315,6 +331,18 @@ fn spec_matches_the_router() {
     for path in TEXT_PATHS {
         assert_safety(&spec, path, false);
     }
+
+    // The token-guarded routes must document the requirement, and nothing else
+    // may claim one: losing a `security:` block fails here instead of shipping
+    // a route whose authentication silently disappeared from the spec.
+    let expected_secured: BTreeSet<(String, String)> = AUTHENTICATED_ROUTES
+        .iter()
+        .map(|(path, method)| ((*path).to_string(), (*method).to_string()))
+        .collect();
+    assert_eq!(
+        spec.secured_routes, expected_secured,
+        "documented security requirements differ from the authenticated routes"
+    );
 
     // `expand` is a process-wide `--expand` flag, not a search parameter.
     assert!(

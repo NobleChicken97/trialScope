@@ -49,3 +49,30 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "artifacts" {
     bucket_key_enabled = true
   }
 }
+
+# Versioning is the cheap undo for a bad publish: the index and rules store are
+# the product, and a mistyped `aws s3 sync --delete` used to be unrecoverable.
+# Noncurrent versions expire after 30 days so the bucket does not grow without
+# bound (a full publish is ~50-100 MB, so 30 days of history is small).
+resource "aws_s3_bucket_versioning" "artifacts" {
+  bucket = aws_s3_bucket.artifacts.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "artifacts" {
+  bucket = aws_s3_bucket.artifacts.id
+
+  rule {
+    id     = "expire-noncurrent-versions"
+    status = "Enabled"
+
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = 30
+    }
+  }
+}

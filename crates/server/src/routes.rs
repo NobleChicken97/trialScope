@@ -425,10 +425,24 @@ async fn healthz() -> &'static str {
 
 /// Prometheus scrape endpoint, text exposition format 0.0.4.
 ///
-/// Unauthenticated by design: it is meant for a private network scrape (the
-/// deployed instance has no public load balancer in front of it), see
-/// [`crate::metrics`].
-async fn metrics_handler(State(shared): State<Arc<ServerState>>) -> Response {
+/// Guarded like `POST /admin/reload`: when `BROWS_PRIV_ADMIN_TOKEN` is set the
+/// scrape must present it (`Authorization: Bearer <token>`, or `X-Admin-Token`).
+/// With no token configured the route answers `404` rather than `401`, so an
+/// unconfigured deployment does not advertise an operational surface at all.
+async fn metrics_handler(State(shared): State<Arc<ServerState>>, headers: HeaderMap) -> Response {
+    let Some(expected) = shared.admin_token() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !token_matches(expected, presented_token(&headers)) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(ErrorResponse {
+                error: "admin token required".to_owned(),
+                safety: SAFETY_STATEMENT,
+            }),
+        )
+            .into_response();
+    }
     (
         [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
         shared.metrics().render(),
@@ -934,6 +948,26 @@ mod tests {
     /// Wraps a loaded index as the shared server state the router serves.
     fn server(state: Arc<AppState>) -> Arc<ServerState> {
         Arc::new(ServerState::new(state, None, None))
+    }
+
+    /// Same, with the admin token set: `/metrics` becomes scrapeable.
+    fn server_with_token(state: Arc<AppState>) -> Arc<ServerState> {
+        Arc::new(ServerState::new(
+            state,
+            None,
+            Some(TEST_ADMIN_TOKEN.to_owned()),
+        ))
+    }
+
+    /// Scrapes `/metrics` with the fixture admin token.
+    async fn scrape(app: &Router) -> (StatusCode, HeaderMap, String) {
+        let authorization = format!("Bearer {TEST_ADMIN_TOKEN}");
+        get_response(
+            app,
+            "/metrics",
+            Some(("authorization", authorization.as_str())),
+        )
+        .await
     }
 
     async fn get(app: &Router, uri: &str) -> (StatusCode, String) {
@@ -1770,9 +1804,9 @@ mod tests {
     #[tokio::test]
     async fn metrics_endpoint_serves_the_exposition_format() {
         let (_dir, state) = test_state();
-        let app = router(server(Arc::clone(&state)));
+        let app = router(server_with_token(Arc::clone(&state)));
 
-        let (status, headers, body) = get_response(&app, "/metrics", None).await;
+        let (status, headers, body) = scrape(&app).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             headers.get("content-type").expect("content-type"),
@@ -1803,10 +1837,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn metrics_is_hidden_when_no_admin_token_is_configured() {
+        let (_dir, state) = test_state();
+        let app = router(server(Arc::clone(&state)));
+
+        // 404, not 401: with no token there is nothing to authenticate against,
+        // so the deployment does not advertise that the endpoint exists.
+        let (status, _, body) = get_response(&app, "/metrics", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.is_empty(), "{body}");
+
+        // Liveness stays open: it is the CloudFront-facing probe.
+        assert_eq!(get_response(&app, "/healthz", None).await.0, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn metrics_requires_the_admin_token_when_one_is_configured() {
+        let (_dir, state) = test_state();
+        let app = router(server_with_token(Arc::clone(&state)));
+
+        for header in [
+            None,
+            Some(("authorization", "Bearer wrong")),
+            Some(("authorization", "token-no-scheme")),
+            Some(("x-admin-token", "wrong")),
+        ] {
+            let (status, _, body) = get_response(&app, "/metrics", header).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{header:?}");
+            let value: serde_json::Value = serde_json::from_str(&body).expect("401 JSON");
+            assert_eq!(value["error"].as_str(), Some("admin token required"));
+            assert_eq!(value["safety"].as_str(), Some(crate::SAFETY_STATEMENT));
+        }
+
+        // The same two presentations /admin/reload accepts work here.
+        assert_eq!(scrape(&app).await.0, StatusCode::OK);
+        assert_eq!(
+            get_response(&app, "/metrics", Some(("x-admin-token", TEST_ADMIN_TOKEN)))
+                .await
+                .0,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
     async fn rate_limiter_allows_the_burst_then_returns_429() {
         let (_dir, state) = test_state();
         let app = router_with_config(
-            server(state),
+            server_with_token(state),
             ServerConfig {
                 limiter: Arc::new(RateLimiter::new(0.001, 1)),
                 ..ServerConfig::default()
@@ -1829,9 +1906,10 @@ mod tests {
         );
         assert_eq!(value["safety"], crate::SAFETY_STATEMENT);
 
-        // Probes and the metrics scrape stay available under load.
+        // Probes stay available under load, and the scrape is exempt from the
+        // limiter: a token-authenticated scrape must never answer 429.
         assert_eq!(get_response(&app, "/healthz", None).await.0, StatusCode::OK);
-        assert_eq!(get_response(&app, "/metrics", None).await.0, StatusCode::OK);
+        assert_eq!(scrape(&app).await.0, StatusCode::OK);
     }
 
     #[tokio::test]
@@ -1904,14 +1982,14 @@ mod tests {
     #[tokio::test]
     async fn search_metrics_count_queries_and_cache_outcomes() {
         let (_dir, state) = test_state();
-        let app = router(server(Arc::clone(&state)));
+        let app = router(server_with_token(Arc::clone(&state)));
 
         for _ in 0..2 {
             let (status, _) = get(&app, "/api/v1/search?q=breast%20cancer").await;
             assert_eq!(status, StatusCode::OK);
         }
 
-        let (status, _, body) = get_response(&app, "/metrics", None).await;
+        let (status, _, body) = scrape(&app).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("search_queries_total 2"), "{body}");
         assert!(body.contains("cache_misses_total 1"), "{body}");

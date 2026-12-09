@@ -10,12 +10,12 @@
 //! The registry is per [`crate::state::AppState`] instance, not global, so
 //! tests assert on their own registry without cross-test interference.
 //!
-//! `/metrics` is intentionally unauthenticated. The deployed instance is a
-//! single-node server reachable only through the project's own edge (the
-//! static frontend on S3/CloudFront with the API behind it, no public load
-//! balancer), so the endpoint is assumed to sit on a private network and is
-//! not exposed to the public internet. If that assumption ever stops holding,
-//! put it behind the admin token or a network policy before exposing it.
+//! `/metrics` is not public. When `BROWS_PRIV_ADMIN_TOKEN` is configured the
+//! scrape must present it (the same credential as `POST /admin/reload`); when it
+//! is not configured the route answers `404` instead of serving, so an
+//! unconfigured deployment does not advertise the endpoint. The origin port is
+//! in addition reachable only from `CloudFront`'s origin-facing prefix list,
+//! not from the public internet (see `infra/modules/compute`).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

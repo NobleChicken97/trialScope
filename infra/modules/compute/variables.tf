@@ -24,10 +24,20 @@ variable "public_subnet_cidr" {
   default     = "10.42.1.0/24"
 }
 
-variable "api_ingress_cidrs" {
-  description = "CIDRs allowed to reach port 8080. Tighten to the CloudFront origin-facing prefix list once the API is behind CloudFront."
-  type        = list(string)
-  default     = ["0.0.0.0/0"]
+variable "operator_debug_cidr" {
+  description = <<-EOT
+    Optional single CIDR allowed to reach port 8080 directly, bypassing
+    CloudFront, for debugging the API origin. Empty (the default) keeps the
+    origin reachable only from CloudFront's origin-facing prefix list. Set it
+    to your own /32 while debugging, then clear it and re-apply.
+  EOT
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.operator_debug_cidr == "" || can(cidrnetmask(var.operator_debug_cidr))
+    error_message = "operator_debug_cidr must be empty or an IPv4 CIDR such as 203.0.113.7/32."
+  }
 }
 
 variable "root_volume_gb" {

@@ -23,6 +23,62 @@ data "aws_cloudfront_origin_request_policy" "all_viewer" {
   name = "Managed-AllViewer"
 }
 
+# Security response headers for the static site.
+#
+# The CSP is written against what the current Vite build actually emits: one
+# external module script and one external stylesheet from `/assets`, no inline
+# <script>, no external font or image URL, and every API call same-origin under
+# `/api`. `style-src` keeps `'unsafe-inline'` because React writes `style="..."`
+# attributes; `script-src 'self'` is strict. `frame-ancestors 'none'` is the
+# modern replacement for `X-Frame-Options: DENY`.
+#
+# HSTS is sent on the CloudFront domain only (there is no custom domain yet);
+# include_subdomains is harmless there and correct once a domain is attached.
+resource "aws_cloudfront_response_headers_policy" "site" {
+  name    = "${var.name_prefix}-security-headers"
+  comment = "HSTS, nosniff, referrer policy and a conservative CSP for the static site."
+
+  security_headers_config {
+    strict_transport_security {
+      access_control_max_age_sec = 31536000
+      include_subdomains         = true
+      preload                    = false
+      override                   = true
+    }
+
+    content_type_options {
+      override = true
+    }
+
+    referrer_policy {
+      referrer_policy = "strict-origin-when-cross-origin"
+      override        = true
+    }
+
+    content_security_policy {
+      content_security_policy = local.content_security_policy
+      override                = true
+    }
+  }
+}
+
+locals {
+  # One CSP for the whole document. Keep it in step with the Vite build: a new
+  # inline script, an external font, or a third-party API call needs a change
+  # here, and the browser console will say so first.
+  content_security_policy = join("; ", [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "connect-src 'self'",
+    "frame-ancestors 'none'",
+    "form-action 'self'",
+  ])
+}
+
 resource "aws_cloudfront_distribution" "site" {
   enabled             = true
   is_ipv6_enabled     = true
@@ -51,12 +107,13 @@ resource "aws_cloudfront_distribution" "site" {
   }
 
   default_cache_behavior {
-    allowed_methods        = ["GET", "HEAD", "OPTIONS"]
-    cached_methods         = ["GET", "HEAD"]
-    target_origin_id       = "s3-site"
-    viewer_protocol_policy = "redirect-to-https"
-    compress               = true
-    cache_policy_id        = data.aws_cloudfront_cache_policy.optimized.id
+    allowed_methods            = ["GET", "HEAD", "OPTIONS"]
+    cached_methods             = ["GET", "HEAD"]
+    target_origin_id           = "s3-site"
+    viewer_protocol_policy     = "redirect-to-https"
+    compress                   = true
+    cache_policy_id            = data.aws_cloudfront_cache_policy.optimized.id
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.site.id
   }
 
   dynamic "ordered_cache_behavior" {

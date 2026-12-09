@@ -9,11 +9,15 @@ deployed yet; CP12 owns the first deploy.
 ```
 infra/
   modules/
-    storage/    S3 buckets: static site + published index artifacts (private, SSE)
+    storage/    S3 buckets: static site + published index artifacts (private, SSE,
+                versioned artifacts with a 30-day noncurrent lifecycle)
     compute/    one t3.micro-class EC2 instance, VPC with IGW only (no NAT/ALB/EKS),
-                security group (8080 in, 80/443 out), SSM-only IAM, no SSH
-    cdn/        CloudFront + OAC for the static site, S3 bucket policy
+                security group (8080 in from the CloudFront origin prefix list,
+                80/443 out), SSM-only IAM, no SSH
+    cdn/        CloudFront + OAC for the static site, S3 bucket policy, security
+                response headers (HSTS, nosniff, referrer policy, CSP)
     monitoring/ CloudWatch log group (7-day retention) + monthly budget alarm
+    alarms/     status-check, CPU and CloudFront 5xx alarms + optional SNS topic
   envs/
     staging/    disposable stack, 5 USD budget
     prod/       persistent stack, 10 USD budget

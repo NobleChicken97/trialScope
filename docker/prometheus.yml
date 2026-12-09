@@ -1,10 +1,23 @@
 # Prometheus scrape configuration for the local browsPriv stack.
 #
 # Prometheus scrapes itself so the UI and the /-/healthy endpoint have data.
-# The Rust server does not expose /metrics yet: Prometheus metrics (request
-# rate, stage latencies, cache hit rate, index version, RSS, errors,
-# rate-limit hits) are part of the CP21 observability work in PRD 15.6, so the
-# server job stays commented until that endpoint exists.
+# The server exposes GET /metrics in Prometheus text format, but since
+# CP12-SECURITY that endpoint is guarded like POST /admin/reload: when
+# BROWS_PRIV_ADMIN_TOKEN is set the scrape must present the same token, and
+# when no token is set the route answers 404 instead of serving metrics.
+#
+# The token is read from Prometheus's own environment (`${VAR}` expansion in
+# this file), never written here. Bring the stack up with it exported:
+#
+#   BROWS_PRIV_ADMIN_TOKEN=... docker compose up
+#
+# A missing/empty variable expands to an empty credential, so the scrape then
+# answers 401 (token configured) or 404 (no token configured) - see the target's
+# scrape health in the Prometheus UI rather than assuming it works.
+#
+# The deployed staging instance runs no Prometheus: it is a single t3.micro, and
+# the scrape there is a curl call carrying the token, run from an SSM-run cron
+# (see docs/logs/CP12-SECURITY.md). This file is the local-development path.
 
 global:
   scrape_interval: 15s
@@ -15,7 +28,10 @@ scrape_configs:
     static_configs:
       - targets: ["localhost:9090"]
 
-  # Uncomment once crates/server serves GET /metrics (CP21).
-  # - job_name: browspriv-server
-  #   static_configs:
-  #     - targets: ["server:8080"]
+  - job_name: browspriv-server
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["server:8080"]
+    authorization:
+      type: Bearer
+      credentials: ${BROWS_PRIV_ADMIN_TOKEN}

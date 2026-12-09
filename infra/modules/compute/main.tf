@@ -64,8 +64,24 @@ resource "aws_route_table_association" "public" {
   route_table_id = aws_route_table.public.id
 }
 
-# --- Security group: 8080 in, 80/443 out, nothing else ----------------------
+# --- Security group: 8080 in from CloudFront only, 80/443 out, nothing else --
+#
+# The API speaks plain HTTP on 8080 and CloudFront terminates TLS for the
+# browser. Ingress is therefore limited to the AWS-managed prefix list that
+# holds CloudFront's origin-facing addresses - the ranges CloudFront connects
+# FROM when it fetches from a custom origin. A port scan from the internet
+# sees a closed port; CloudFront still reaches the API.
+# https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/LocationsOfEdgeServers.html
+# For a direct check of the origin, set var.operator_debug_cidr to your own /32
+# temporarily (it creates one extra rule), then clear it and re-apply.
 
+data "aws_ec2_managed_prefix_list" "cloudfront_origin" {
+  name = "com.amazonaws.global.cloudfront.origin-facing"
+}
+
+# The description is left as the original string on purpose: changing it forces
+# the provider to replace the security group, and that is churn without benefit
+# on a live instance. The rule descriptions below carry the detail.
 resource "aws_security_group" "server" {
   name        = "${var.name_prefix}-server"
   description = "API on 8080; no SSH."
@@ -74,11 +90,20 @@ resource "aws_security_group" "server" {
   tags = { Name = "${var.name_prefix}-server" }
 }
 
-resource "aws_vpc_security_group_ingress_rule" "api" {
-  for_each = toset(var.api_ingress_cidrs)
+resource "aws_vpc_security_group_ingress_rule" "cloudfront_api" {
+  security_group_id = aws_security_group.server.id
+  description       = "HTTP API from CloudFront origin-facing addresses"
+  prefix_list_id    = data.aws_ec2_managed_prefix_list.cloudfront_origin.id
+  from_port         = 8080
+  to_port           = 8080
+  ip_protocol       = "tcp"
+}
+
+resource "aws_vpc_security_group_ingress_rule" "operator_debug" {
+  for_each = toset(var.operator_debug_cidr == "" ? [] : [var.operator_debug_cidr])
 
   security_group_id = aws_security_group.server.id
-  description       = "HTTP API"
+  description       = "Temporary operator debug access to the API"
   cidr_ipv4         = each.value
   from_port         = 8080
   to_port           = 8080
