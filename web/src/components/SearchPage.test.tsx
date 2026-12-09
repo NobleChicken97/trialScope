@@ -355,7 +355,7 @@ describe('SearchPage', () => {
     expect(exportCall).toBeDefined()
     expect(new URL(exportCall as string).searchParams.get('q')).toBe('diabetes')
     await waitFor(() =>
-      expect(downloads).toEqual(['browspriv-diabetes-csv.csv']),
+      expect(downloads).toEqual(['trialscope-diabetes-csv.csv']),
     )
   })
 })

@@ -1,0 +1,330 @@
+/* ==========================================================================
+   TrialScope design tokens
+   --------------------------------------------------------------------------
+   Theme model
+   - Dark is the default. The first :root block carries the dark palette.
+   - :root[data-theme='light'] is the explicit light theme, applied by the
+     ThemeToggle (persisted in localStorage) or the early script in index.html.
+   - The @media (prefers-color-scheme: light) block mirrors the light palette
+     for a first visit (or no-JS) while no explicit data-theme='dark' is set.
+     The two light blocks must stay identical; tokens.test.ts enforces parity.
+
+   Radius contract (one scale, applied consistently)
+   - Cards, sheets and full-bleed surfaces: 0. The reference aesthetic is a
+     flat editorial sheet, so cards have square corners and rely on hairline
+     rules instead of rounding.
+   - Controls (buttons, inputs, menus, selects): 4px. A small radius keeps
+     controls recognisable as interactive without softening the page.
+   - Pills (status badges, tags, the nav CTA): 999px.
+   Do not introduce other radii; new components choose one of the three.
+
+   Contrast
+   Every text/background pairing below is verified at WCAG AA (4.5:1) in both
+   themes by web/src/styles/tokens.test.ts. If a value changes, that test is
+   the gate: do not guess.
+
+   Naming
+   --color-* are the semantic roles components should use. The compatibility
+   aliases at the end (--bg, --surface, --ink ...) keep the pre-foundation
+   component CSS rendering in the new palette; migrate them page by page in
+   the redesign.
+   ========================================================================== */
+
+/* Raw palette: theme-independent. Components should use --color-* roles. */
+:root {
+  /* Ink ramp: near-black canvas to strong hairline. */
+  --ink-950: #0a0a0c;
+  --ink-900: #101014;
+  --ink-800: #16161c;
+  --ink-700: #26262e;
+  --ink-600: #3c3c46;
+
+  /* Paper ramp: warm off-white for light theme surfaces and dark-theme text. */
+  --paper: #f4f1e9;
+  --paper-200: #edeae1;
+  --paper-100: #f5f2ea;
+  --white: #ffffff;
+
+  /* Magenta accent ramp. 500 is the hot brand fill; 600 is the light-theme
+     text-safe accent; 300 is the dark-theme text-safe accent. */
+  --magenta-500: #ff2d78;
+  --magenta-600: #c2185b;
+  --magenta-700: #8e1143;
+  --magenta-300: #ff8ab8;
+  --magenta-100: #ffb3d0;
+}
+
+/* Dark theme (default). */
+:root {
+  color-scheme: dark;
+
+  --color-bg: var(--ink-950);
+  --color-surface: var(--ink-900);
+  --color-surface-2: var(--ink-800);
+  --color-surface-3: #1e1e25;
+
+  --color-text: var(--paper);
+  --color-text-muted: #a7a49c;
+  --color-text-subtle: #8b8880;
+  --color-text-inverse: var(--ink-950);
+
+  --color-border: var(--ink-700);
+  --color-border-strong: var(--ink-600);
+
+  --color-accent: var(--magenta-500);
+  --color-accent-hover: #ff5c96;
+  --color-accent-text: var(--magenta-300);
+  --color-accent-text-hover: var(--magenta-100);
+  --color-accent-soft: #2a1220;
+  --color-accent-soft-border: #5a2338;
+  --color-on-accent: var(--ink-950);
+  --color-on-accent-hover: var(--ink-950);
+
+  --color-focus: var(--magenta-500);
+  --color-selection: var(--magenta-500);
+  --color-selection-text: var(--ink-950);
+  --color-scrim: rgba(4, 4, 6, 0.72);
+
+  --color-success: #4ade80;
+  --color-success-surface: #10231a;
+  --color-success-border: #1f5a38;
+
+  --color-warn: #f5b544;
+  --color-warn-surface: #241a0a;
+  --color-warn-border: #6b4a12;
+
+  --color-danger: #ff6b6b;
+  --color-danger-surface: #2a1214;
+  --color-danger-border: #6e2529;
+
+  /* Shadows are tinted with the brand magenta, never neutral grey. */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.6);
+  --shadow-md:
+    0 1px 2px rgba(0, 0, 0, 0.5), 0 12px 32px -16px rgba(255, 45, 120, 0.18);
+  --shadow-lg:
+    0 2px 6px rgba(0, 0, 0, 0.55),
+    0 32px 64px -32px rgba(255, 45, 120, 0.25);
+  --shadow-accent:
+    0 0 0 1px rgba(255, 45, 120, 0.4),
+    0 8px 32px -8px rgba(255, 45, 120, 0.45);
+}
+
+/* Light theme, explicit (persisted toggle or the early index.html script). */
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  --color-bg: var(--paper);
+  --color-surface: var(--white);
+  --color-surface-2: var(--paper-200);
+  --color-surface-3: var(--paper-100);
+
+  --color-text: var(--ink-950);
+  --color-text-muted: #55534e;
+  --color-text-subtle: #6b6862;
+  --color-text-inverse: var(--white);
+
+  --color-border: #dad5c8;
+  --color-border-strong: #b4ae9f;
+
+  --color-accent: var(--magenta-500);
+  --color-accent-hover: var(--magenta-600);
+  --color-accent-text: var(--magenta-600);
+  --color-accent-text-hover: var(--magenta-700);
+  --color-accent-soft: #fbe7ef;
+  --color-accent-soft-border: #efc3d5;
+  --color-on-accent: var(--ink-950);
+  --color-on-accent-hover: var(--white);
+
+  --color-focus: var(--magenta-600);
+  --color-selection: var(--magenta-500);
+  --color-selection-text: var(--ink-950);
+  --color-scrim: rgba(10, 10, 12, 0.45);
+
+  --color-success: #1b7a43;
+  --color-success-surface: #e9f5ed;
+  --color-success-border: #9bcdae;
+
+  --color-warn: #8a5a00;
+  --color-warn-surface: #fbf1d9;
+  --color-warn-border: #e0c285;
+
+  --color-danger: #b3261e;
+  --color-danger-surface: #fbeae8;
+  --color-danger-border: #e8a9a4;
+
+  --shadow-sm: 0 1px 2px rgba(10, 10, 12, 0.08);
+  --shadow-md:
+    0 1px 3px rgba(10, 10, 12, 0.08),
+    0 12px 32px -20px rgba(10, 10, 12, 0.24);
+  --shadow-lg:
+    0 2px 6px rgba(10, 10, 12, 0.1),
+    0 32px 64px -32px rgba(194, 24, 91, 0.22);
+  --shadow-accent:
+    0 0 0 1px rgba(194, 24, 91, 0.16),
+    0 12px 32px -12px rgba(194, 24, 91, 0.28);
+}
+
+/* Light theme by OS preference, until an explicit data-theme is set.
+   Keep in sync with the block above; the token test checks parity. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) {
+    color-scheme: light;
+
+    --color-bg: var(--paper);
+    --color-surface: var(--white);
+    --color-surface-2: var(--paper-200);
+    --color-surface-3: var(--paper-100);
+
+    --color-text: var(--ink-950);
+    --color-text-muted: #55534e;
+    --color-text-subtle: #6b6862;
+    --color-text-inverse: var(--white);
+
+    --color-border: #dad5c8;
+    --color-border-strong: #b4ae9f;
+
+    --color-accent: var(--magenta-500);
+    --color-accent-hover: var(--magenta-600);
+    --color-accent-text: var(--magenta-600);
+    --color-accent-text-hover: var(--magenta-700);
+    --color-accent-soft: #fbe7ef;
+    --color-accent-soft-border: #efc3d5;
+    --color-on-accent: var(--ink-950);
+    --color-on-accent-hover: var(--white);
+
+    --color-focus: var(--magenta-600);
+    --color-selection: var(--magenta-500);
+    --color-selection-text: var(--ink-950);
+    --color-scrim: rgba(10, 10, 12, 0.45);
+
+    --color-success: #1b7a43;
+    --color-success-surface: #e9f5ed;
+    --color-success-border: #9bcdae;
+
+    --color-warn: #8a5a00;
+    --color-warn-surface: #fbf1d9;
+    --color-warn-border: #e0c285;
+
+    --color-danger: #b3261e;
+    --color-danger-surface: #fbeae8;
+    --color-danger-border: #e8a9a4;
+
+    --shadow-sm: 0 1px 2px rgba(10, 10, 12, 0.08);
+    --shadow-md:
+      0 1px 3px rgba(10, 10, 12, 0.08),
+      0 12px 32px -20px rgba(10, 10, 12, 0.24);
+    --shadow-lg:
+      0 2px 6px rgba(10, 10, 12, 0.1),
+      0 32px 64px -32px rgba(194, 24, 91, 0.22);
+    --shadow-accent:
+      0 0 0 1px rgba(194, 24, 91, 0.16),
+      0 12px 32px -12px rgba(194, 24, 91, 0.28);
+  }
+}
+
+/* Typography, spacing, radii, borders, layering and motion are theme-neutral. */
+:root {
+  --font-display:
+    'Archivo Variable', 'Archivo', 'Helvetica Neue', Arial, sans-serif;
+  --font-body:
+    'Archivo Variable', 'Archivo', 'Helvetica Neue', Arial, sans-serif;
+  --font-mono:
+    'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular,
+    Consolas, 'Liberation Mono', monospace;
+
+  --font-features-display: 'kern' 1, 'liga' 1, 'calt' 1;
+  --font-features-mono: 'liga' 0, 'calt' 0, 'zero' 1, 'tnum' 1;
+
+  --text-display-1: clamp(3.25rem, 9vw, 8rem);
+  --text-display-2: clamp(2.5rem, 6vw, 5rem);
+  --text-display-3: clamp(1.9rem, 4vw, 3.25rem);
+  --text-display-4: clamp(1.5rem, 2.6vw, 2.125rem);
+  --text-heading: 1.25rem;
+  --text-body: 1rem;
+  --text-small: 0.875rem;
+  --text-mono-label: 0.6875rem;
+
+  --leading-display: 0.94;
+  --leading-heading: 1.15;
+  --leading-body: 1.6;
+  --leading-mono: 1.4;
+
+  --tracking-display: -0.04em;
+  --tracking-heading: -0.02em;
+  --tracking-label: 0.12em;
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+  --weight-black: 800;
+
+  --space-0: 0;
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-7: 2rem;
+  --space-8: 2.5rem;
+  --space-9: 3rem;
+  --space-10: 4rem;
+  --space-11: 5rem;
+  --space-12: 6rem;
+
+  --radius-card: 0;
+  --radius-control: 4px;
+  --radius-pill: 999px;
+
+  --border-width: 1px;
+  --border-hairline: var(--border-width) solid var(--color-border);
+  --border-hairline-strong: var(--border-width) solid var(--color-border-strong);
+
+  --z-base: 0;
+  --z-raised: 10;
+  --z-sticky: 100;
+  --z-nav: 200;
+  --z-dropdown: 300;
+  --z-overlay: 400;
+  --z-modal: 500;
+  --z-toast: 600;
+  --z-skip-link: 700;
+
+  --duration-fast: 120ms;
+  --duration-base: 200ms;
+  --duration-slow: 320ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+
+  --layout-max: 72rem;
+  --layout-gutter: clamp(1rem, 4vw, 2.5rem);
+  --measure: 68ch;
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 3px;
+}
+
+/* --------------------------------------------------------------------------
+   Compatibility aliases for the pre-foundation component CSS.
+   Deprecated: new work uses --color-* directly. --accent intentionally maps
+   to the text-safe accent so links and outlined buttons stay AA in both
+   themes; --accent-strong is its hover.
+   -------------------------------------------------------------------------- */
+:root {
+  --bg: var(--color-bg);
+  --surface: var(--color-surface);
+  --surface-soft: var(--color-surface-2);
+  --surface-chip: var(--color-surface-3);
+  --ink: var(--color-text);
+  --muted: var(--color-text-muted);
+  --border: var(--color-border);
+  --accent: var(--color-accent-text);
+  --accent-strong: var(--color-accent-text-hover);
+  --accent-soft: var(--color-accent-soft);
+  --focus: var(--color-focus);
+  --danger: var(--color-danger);
+  --danger-soft: var(--color-danger-surface);
+  --radius: var(--radius-card);
+  --shadow: var(--shadow-md);
+  --on-accent: var(--color-text-inverse);
+}

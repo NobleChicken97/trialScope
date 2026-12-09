@@ -152,7 +152,7 @@ describe('App', () => {
 
     await user.click(within(nav).getByRole('link', { name: 'About' }))
     expect(
-      await screen.findByRole('heading', { name: /about browspriv/i }),
+      await screen.findByRole('heading', { name: /about trialscope/i }),
     ).toBeInTheDocument()
 
     await user.click(within(nav).getByRole('link', { name: 'Search' }))
@@ -170,7 +170,7 @@ describe('App', () => {
     await user.click(within(nav).getByRole('link', { name: 'Match' }))
     await screen.findByRole('heading', { name: /match a profile to trials/i })
     await user.click(within(nav).getByRole('link', { name: 'About' }))
-    await screen.findByRole('heading', { name: /about browspriv/i })
+    await screen.findByRole('heading', { name: /about trialscope/i })
 
     window.history.back()
     expect(
@@ -179,7 +179,7 @@ describe('App', () => {
 
     window.history.forward()
     expect(
-      await screen.findByRole('heading', { name: /about browspriv/i }),
+      await screen.findByRole('heading', { name: /about trialscope/i }),
     ).toBeInTheDocument()
   })
 })

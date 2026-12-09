@@ -2,7 +2,7 @@
  * Download helpers for result exports.
  *
  * The search endpoint serves JSON, CSV and TREC bodies; the browser should
- * save them under a browsPriv file name, so the client fetches the body and
+ * save them under a TrialScope file name, so the client fetches the body and
  * starts the download itself instead of relying on Content-Disposition.
  */
 import type { SearchFormat } from '../api'
@@ -18,7 +18,7 @@ const EXTENSIONS: Record<SearchFormat, string> = {
 const SLUG_LIMIT = 40
 
 /**
- * File name for an export: `browspriv-<q>-<format>.<ext>`.
+ * File name for an export: `trialscope-<q>-<format>.<ext>`.
  *
  * The query is folded to lowercase ASCII words joined by hyphens (everything
  * else collapses into one separator), so the name is safe on every platform
@@ -31,7 +31,7 @@ export function exportFilename(query: string, format: SearchFormat): string {
     .replace(/^-+|-+$/g, '')
     .slice(0, SLUG_LIMIT)
     .replace(/-+$/, '')
-  return `browspriv-${slug === '' ? 'search' : slug}-${format}.${EXTENSIONS[format]}`
+  return `trialscope-${slug === '' ? 'search' : slug}-${format}.${EXTENSIONS[format]}`
 }
 
 /** Starts a browser download of `blob` saved as `filename`. */

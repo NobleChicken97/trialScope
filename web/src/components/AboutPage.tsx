@@ -87,19 +87,19 @@ const BENCHMARK_ROWS: readonly BenchmarkRow[] = [
 ]
 
 /**
- * About page: what browsPriv is, its safety and independence statements,
+ * About page: what TrialScope is, its safety and independence statements,
  * data attribution, a limitations summary and links (PRD section 7.8,
  * docs/about.md, docs/safety.md).
  */
 export function AboutPage() {
   return (
     <section className="about-page" aria-labelledby="about-heading">
-      <h1 id="about-heading">About browsPriv</h1>
+      <h1 id="about-heading">About TrialScope</h1>
 
       <section aria-labelledby="about-what">
         <h2 id="about-what">What this is</h2>
         <p>
-          browsPriv is a from-scratch search and eligibility-matching engine
+          TrialScope is a from-scratch search and eligibility-matching engine
           over the public ClinicalTrials.gov registry. It builds its own
           inverted index, ranks with BM25F-style scoring, parses each trial's
           free-text inclusion and exclusion criteria into structured rules, and
@@ -162,7 +162,7 @@ export function AboutPage() {
             Informational and educational project. Not a medical device and not
             medical advice.
           </strong>{' '}
-          browsPriv does not diagnose, advise on treatment or recommend
+          TrialScope does not diagnose, advise on treatment or recommend
           treatments. Matching always keeps the uncertainty: a trial may be
           eligible based on the information provided. The official registry
           entry and the trial contact are the authority for any trial, and a
@@ -173,7 +173,7 @@ export function AboutPage() {
       <section aria-labelledby="about-independence">
         <h2 id="about-independence">Independence</h2>
         <p>
-          browsPriv is an independent personal project, built with public data
+          TrialScope is an independent personal project, built with public data
           and its own code. It is not affiliated with any company or sponsor.
         </p>
       </section>
@@ -184,7 +184,7 @@ export function AboutPage() {
           Trial data comes from{' '}
           <a href="https://clinicaltrials.gov/">ClinicalTrials.gov</a>, a
           service of the U.S. National Library of Medicine at the National
-          Institutes of Health. browsPriv is not endorsed by or affiliated with
+          Institutes of Health. TrialScope is not endorsed by or affiliated with
           ClinicalTrials.gov or NLM. The registry entry is the authority for
           every trial shown here.
         </p>

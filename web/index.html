@@ -4,11 +4,29 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
     <meta
       name="description"
-      content="browsPriv searches public ClinicalTrials.gov records. Informational and educational project; not a medical device and not medical advice."
+      content="TrialScope searches public ClinicalTrials.gov records. Informational and educational project; not a medical device and not medical advice."
     />
-    <title>browsPriv - Clinical Trial Search</title>
+    <title>TrialScope - Clinical Trial Search</title>
+    <script>
+      // Resolve the palette before first paint: saved choice, then OS
+      // preference, then the TrialScope dark default.
+      ;(function () {
+        try {
+          var stored = localStorage.getItem('trialscope-theme')
+          var light =
+            stored === 'light' ||
+            (stored !== 'dark' &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: light)').matches)
+          document.documentElement.dataset.theme = light ? 'light' : 'dark'
+        } catch (error) {
+          document.documentElement.dataset.theme = 'dark'
+        }
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

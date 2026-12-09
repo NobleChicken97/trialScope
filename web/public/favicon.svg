@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="7" fill="#0b57a4" />
-  <text x="16" y="23" font-family="system-ui, sans-serif" font-size="18" font-weight="700" fill="#ffffff" text-anchor="middle">b</text>
+  <rect width="32" height="32" rx="4" fill="#0a0a0c" />
+  <path d="M8 9h16v3.2H18V24h-4V12.2H8z" fill="#f4f1e9" />
+  <rect x="22" y="22" width="4" height="4" fill="#ff2d78" />
 </svg>

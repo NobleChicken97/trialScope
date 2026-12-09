@@ -26,7 +26,7 @@
 }
 
 .nct-id {
-  font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
+  font-family: var(--font-mono);
   background: var(--surface-chip);
   border-radius: 6px;
   padding: 0.05rem 0.4rem;
@@ -341,34 +341,34 @@
 .brand-block {
   display: flex;
   align-items: baseline;
-  gap: 0.75rem;
+  gap: var(--space-3);
   flex-wrap: wrap;
 }
 
 .app-nav {
   display: flex;
-  gap: 0.35rem;
+  gap: var(--space-1);
   flex-wrap: wrap;
-  margin-left: auto;
 }
 
 .nav-link {
-  color: var(--ink);
+  color: var(--color-text);
   text-decoration: none;
   padding: 0.35rem 0.75rem;
-  border-radius: 999px;
-  font-weight: 600;
+  border-radius: var(--radius-pill);
+  font-weight: var(--weight-semibold);
+  font-size: var(--text-small);
   border: 1px solid transparent;
 }
 
 .nav-link:hover {
-  background: var(--accent-soft);
-  color: var(--accent-strong);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text-hover);
 }
 
 .nav-link[aria-current='page'] {
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--color-accent-text);
+  color: var(--color-text-inverse);
 }
 
 /* Match mode: content warning */
@@ -720,7 +720,7 @@
 }
 
 .criterion-id {
-  font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
+  font-family: var(--font-mono);
   font-weight: 700;
 }
 

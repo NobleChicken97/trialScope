@@ -75,7 +75,7 @@ function Arrow({ d, dashed = false }: ArrowProps) {
 }
 
 const DIAGRAM_LABEL =
-  'browsPriv architecture: ClinicalTrials.gov trials flow through ingest ' +
+  'TrialScope architecture: ClinicalTrials.gov trials flow through ingest ' +
   'and a document store to the NLP and eligibility parser, then through ' +
   'the index builder to the query server (BM25F, WAND/BMW, reranker) and ' +
   'the web UI. Offline, an evaluation harness scores the engine on BEIR ' +
@@ -91,7 +91,7 @@ export function ArchitectureDiagram() {
         viewBox="0 0 960 500"
         xmlns="http://www.w3.org/2000/svg"
       >
-        <title>browsPriv architecture</title>
+        <title>TrialScope architecture</title>
         <defs>
           <marker
             id="arch-arrowhead"

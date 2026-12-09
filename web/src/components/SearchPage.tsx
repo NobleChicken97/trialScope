@@ -171,7 +171,7 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
     return window.location.href
   }
 
-  /** Fetches one export format and saves it under a browsPriv file name. */
+  /** Fetches one export format and saves it under a TrialScope file name. */
   async function exportResults(format: SearchFormat) {
     if (effectiveQuery === '' || exporting !== null) return
     setExporting(format)

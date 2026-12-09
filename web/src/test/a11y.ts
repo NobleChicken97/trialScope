@@ -23,7 +23,7 @@ export async function expectNoA11yViolations(container: Element) {
     document.documentElement.lang = 'en'
   }
   if (document.title === '') {
-    document.title = 'browsPriv'
+    document.title = 'TrialScope'
   }
   const results = await axe(container)
   expect(formatViolations(results.violations)).toEqual([])

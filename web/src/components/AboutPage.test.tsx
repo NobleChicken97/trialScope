@@ -51,7 +51,7 @@ describe('AboutPage', () => {
     render(<AboutPage />)
 
     expect(
-      screen.getByRole('img', { name: /browsPriv architecture/i }),
+      screen.getByRole('img', { name: /TrialScope architecture/i }),
     ).toBeInTheDocument()
   })
 

@@ -1,5 +1,5 @@
 /**
- * Typed client for the browsPriv public API v1.
+ * Typed client for the TrialScope public API v1.
  *
  * Contract (crates/server/src/routes.rs):
  * - GET /api/v1/search?q=&k=&age_years=&sex=

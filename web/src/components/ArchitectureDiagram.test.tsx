@@ -12,7 +12,7 @@ describe('ArchitectureDiagram', () => {
     expect(svg).toHaveAttribute('role', 'img')
     expect(svg).toHaveAccessibleName(/ClinicalTrials\.gov/)
     expect(svg!.querySelector('title')?.textContent).toBe(
-      'browsPriv architecture',
+      'TrialScope architecture',
     )
 
     for (const label of [

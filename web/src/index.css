@@ -1,103 +1,13 @@
-:root {
-  color-scheme: light;
-  --bg: #f5f8fc;
-  --surface: #ffffff;
-  --ink: #17212f;
-  --muted: #49586c;
-  --border: #c8d3e0;
-  --accent: #0b57a4;
-  --accent-strong: #08427d;
-  --accent-soft: #e7f0fa;
-  --focus: #9a3412;
-  --danger: #a11d1d;
-  --danger-soft: #fdecec;
-  --radius: 10px;
-  --shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 4px 16px rgba(15, 23, 42, 0.06);
-  /* Text on an accent-colored surface (buttons, active nav link). */
-  --on-accent: #ffffff;
-  /* Tinted surfaces for chips, table heads and stat tiles. */
-  --surface-soft: #f2f6fb;
-  --surface-chip: #eef2f7;
 
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue',
-    Arial, sans-serif;
-  line-height: 1.55;
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-}
-
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
-
-body {
-  margin: 0;
-  min-width: 320px;
-  background: var(--bg);
-  color: var(--ink);
-}
-
-h1,
-h2,
-h3,
-h4 {
-  line-height: 1.25;
-  margin: 0 0 0.5rem;
-}
-
-p {
-  margin: 0 0 0.5rem;
-}
-
-a {
-  color: var(--accent);
-}
-
-a:hover {
-  color: var(--accent-strong);
-}
-
-:focus-visible {
-  outline: 3px solid var(--focus);
-  outline-offset: 2px;
-}
-
-button,
-input,
-select {
-  font: inherit;
-}
-
-button {
-  background: var(--accent);
-  color: var(--on-accent);
-  border: 1px solid var(--accent);
-  border-radius: 8px;
-  padding: 0.55rem 0.9rem;
-  font-weight: 600;
-}
-
-button:hover:not(:disabled) {
-  background: var(--accent-strong);
-}
-
-button:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-code,
-pre {
-  font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
-}
+/* TrialScope page and component styles.
+   Element-level globals live in styles/base.css and the design tokens in
+   styles/tokens.css. This file keeps the existing page structure until the
+   graphical redesign replaces it page by page. */
 
 .app-shell {
-  max-width: 1000px;
+  max-width: var(--layout-max);
   margin: 0 auto;
-  padding: 1.25rem clamp(1rem, 3vw, 2rem) 3rem;
+  padding: var(--space-5) var(--layout-gutter) var(--space-9);
 }
 
 .skip-link {
@@ -109,46 +19,91 @@ pre {
 .skip-link:focus {
   left: 1rem;
   top: 1rem;
-  z-index: 100;
+  z-index: var(--z-skip-link);
   background: var(--surface);
-  color: var(--accent);
+  color: var(--color-accent-text);
   padding: 0.5rem 0.75rem;
-  border-radius: 8px;
-  border: 2px solid var(--accent);
+  border-radius: var(--radius-control);
+  border: 2px solid var(--color-accent-text);
 }
 
 .app-header {
   display: flex;
-  align-items: baseline;
-  gap: 0.75rem;
+  align-items: center;
+  gap: var(--space-4);
   flex-wrap: wrap;
-  padding: 0.5rem 0;
+  padding: var(--space-2) 0 var(--space-4);
+  border-bottom: var(--border-hairline);
 }
 
 .brand {
-  font-size: 1.55rem;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  color: var(--accent);
+  font-family: var(--font-display);
+  font-size: clamp(1.5rem, 2.2vw, 1.9rem);
+  font-weight: var(--weight-bold);
+  line-height: 1;
+  letter-spacing: var(--tracking-display);
+  color: var(--color-text);
   margin: 0;
 }
 
+/* Decorative brand mark; not read as content. */
+.brand::after {
+  content: '';
+  display: inline-block;
+  width: 0.26em;
+  height: 0.26em;
+  margin-left: 0.14em;
+  background: var(--color-accent);
+}
+
 .tagline {
-  color: var(--muted);
+  color: var(--color-text-muted);
+  font-size: var(--text-small);
   margin: 0;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+/* Quiet mono pill; the only global control in the header. */
+.theme-toggle {
+  background: transparent;
+  color: var(--color-text);
+  border: var(--border-hairline);
+  border-radius: var(--radius-pill);
+  padding: 0.35rem 0.75rem;
+  min-height: 2rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  font-weight: var(--weight-medium);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  font-feature-settings: var(--font-features-mono);
+}
+
+.theme-toggle:hover:not(:disabled) {
+  background: var(--color-surface-2);
+  border-color: var(--color-border-strong);
+  color: var(--color-text);
 }
 
 .safety-banner {
   display: flex;
-  gap: 0.75rem;
+  gap: var(--space-3);
   align-items: flex-start;
-  background: #fff8e6;
-  border: 1px solid #e8c98a;
-  border-left: 6px solid #b45309;
-  color: #3f2d07;
-  padding: 0.75rem 1rem;
-  border-radius: var(--radius);
-  margin: 0.75rem 0 1.25rem;
+  background: var(--color-warn-surface);
+  border: var(--border-hairline);
+  border-color: var(--color-warn-border);
+  border-left: 4px solid var(--color-warn);
+  color: var(--color-text);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-card);
+  margin: var(--space-3) 0 var(--space-5);
 }
 
 .safety-banner p {
@@ -160,11 +115,11 @@ pre {
   width: 1.5rem;
   height: 1.5rem;
   border-radius: 50%;
-  background: #b45309;
-  color: #ffffff;
+  background: var(--color-warn);
+  color: var(--color-bg);
   display: grid;
   place-items: center;
-  font-weight: 800;
+  font-weight: var(--weight-black);
 }
 
 .search-section h1 {
@@ -187,7 +142,7 @@ pre {
   min-width: 0;
   padding: 0.65rem 0.8rem;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   color: var(--ink);
 }
@@ -220,7 +175,7 @@ pre {
   background: var(--surface);
   color: var(--ink);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   box-shadow: var(--shadow);
   max-height: 16rem;
   overflow-y: auto;
@@ -231,7 +186,7 @@ pre {
   align-items: center;
   gap: 0.5rem;
   padding: 0.4rem 0.55rem;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   cursor: pointer;
 }
 
@@ -291,7 +246,7 @@ pre {
   width: 100%;
   padding: 0.45rem 0.5rem;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   color: var(--ink);
 }
@@ -366,7 +321,7 @@ pre {
   padding: 0.4rem 0.55rem;
   background: var(--surface-chip);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   overflow-wrap: anywhere;
 }
 
@@ -455,44 +410,6 @@ pre {
   }
 }
 
-/*
- * Dark mode follows the operating system preference and reuses the same
- * variable names, so every component that styles through var() adapts.
- * Pastel status chips and highlighted snippets keep their own light
- * background and dark text: they stay legible on either theme.
- */
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --bg: #0d1523;
-    --surface: #151f2e;
-    --ink: #e7eef7;
-    --muted: #a4b3c5;
-    --border: #34455c;
-    --accent: #82b6ef;
-    --accent-strong: #b4d3f5;
-    --accent-soft: #1b2b3e;
-    --focus: #fbbf24;
-    --danger: #f29b9b;
-    --danger-soft: #3a1a1a;
-    --on-accent: #0a1a2b;
-    --surface-soft: #1c2938;
-    --surface-chip: #243243;
-    --shadow:
-      0 1px 2px rgba(0, 0, 0, 0.5), 0 4px 16px rgba(0, 0, 0, 0.45);
-  }
+/* Theme switching lives in styles/tokens.css; components use var(--color-*)
+   and the compatibility aliases, so no per-theme overrides belong here. */
 
-  .safety-banner {
-    background: #2b230f;
-    border-color: #6b5a24;
-    border-left-color: #d97706;
-    color: #f3e2b5;
-  }
-
-  .content-warning {
-    background: #2e1616;
-    border-color: #6b2b2b;
-    border-left-color: #dc2626;
-    color: #f0c9c9;
-  }
-}
