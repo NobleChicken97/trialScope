@@ -173,7 +173,7 @@ case $cargo_target in
 esac
 add_row 'toolchains/build' 2 "$cargo_target;$REPO_ROOT/.venv"
 
-add_row 'wsl+docker vdisks' 2 "$VDISK_CSV"
+add_row 'wsl+docker vdisks' 20 "$VDISK_CSV"
 
 # --- report -----------------------------------------------------------------
 
