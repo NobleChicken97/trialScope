@@ -1,7 +1,7 @@
 //! Alternative posting-list codecs, measured against the default `VByte` codec.
 //!
 //! The segment format stores posting lists with the variable-byte codec of
-//! [`crate::postings`]. This module adds three alternatives so the compression
+//! [`browspriv_engine::postings`]. This module adds three alternatives so the compression
 //! progression of PRD section 7.3 can be measured on real posting lists
 //! without changing the on-disk format:
 //!
@@ -23,7 +23,7 @@
 //! Every decoder is total: malformed input is rejected with a
 //! [`DecodeError`], never a panic. All multi-byte values are little-endian.
 
-use crate::postings::{
+use browspriv_engine::postings::{
     DecodeError, POSTINGS_PER_BLOCK, decode_postings, doc_delta, encode_postings, read_u32,
     read_u64, write_u32, write_u64,
 };
@@ -637,7 +637,7 @@ mod tests {
         encode_stream_vbyte, low_mask, pack_bits, read_bits, stream_vbyte_decode,
         stream_vbyte_encode, write_bits,
     };
-    use crate::postings::{DecodeError, POSTINGS_PER_BLOCK, write_u32, write_u64};
+    use browspriv_engine::postings::{DecodeError, POSTINGS_PER_BLOCK, write_u32, write_u64};
 
     /// Deterministic pseudo-random generator (64-bit LCG, MMIX constants).
     struct Lcg(u64);

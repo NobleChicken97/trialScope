@@ -6,5 +6,13 @@ version.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[dependencies]
+# `SegmentReader` maps an immutable segment data file read-only: segment bytes
+# stay reclaimable file-backed page cache instead of heap, and opening a
+# segment does not read 1.5 GiB into memory. The version is pinned to the one
+# the indexer has always used; the mmap API and platform behaviour are part of
+# the reader's contract.
+memmap2 = "=0.9.12"
+
 [lints]
 workspace = true

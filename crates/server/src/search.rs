@@ -28,7 +28,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Instant;
 
+use browspriv_engine::planning::{self, DropReason, TermPlan, TermPolicy};
 use browspriv_engine::query::{Clause, Field as QueryField};
 use browspriv_engine::{ConceptDictionary, EXACT_WEIGHT, InMemoryIndex, rerank};
 use browspriv_indexer::SegmentError;
@@ -407,6 +409,141 @@ pub enum FilterMode {
 pub const POST_FILTER_POOL: usize = 1000;
 
 /// Ranking output before result payloads are built.
+/// Environment variable that turns per-query stage timings on.
+///
+/// Off by default. When set to `1` (or `on`/`true`/`yes`), every search emits
+/// one structured JSON line with the time spent in each retrieval stage. The
+/// line never contains query text or profile text (see `docs/privacy.md`).
+const STAGE_TIMINGS_ENV: &str = "BROWS_PRIV_STAGE_TIMINGS";
+
+/// Environment variable that turns the query planner off (`on`/`off`).
+///
+/// The planner is on by default; `off` exists to measure the baseline without
+/// changing the binary (stage-0 A/B measurement).
+const QUERY_PLANNER_ENV: &str = "BROWS_PRIV_QUERY_PLANNER";
+
+/// Environment variable overriding [`browspriv_engine::planning::DEFAULT_MAX_DF_FRACTION`].
+const MAX_DF_FRACTION_ENV: &str = "BROWS_PRIV_MAX_DF_FRACTION";
+
+/// Whether stage timings are enabled for this process.
+fn stage_timings_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var(STAGE_TIMINGS_ENV).is_ok_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "on" | "true" | "yes"
+            )
+        })
+    })
+}
+
+/// Query planner policy for this process.
+fn planner_policy() -> TermPolicy {
+    static POLICY: OnceLock<TermPolicy> = OnceLock::new();
+    *POLICY.get_or_init(|| {
+        let mut policy = TermPolicy::default();
+        if std::env::var(QUERY_PLANNER_ENV)
+            .is_ok_and(|value| value.trim().eq_ignore_ascii_case("off"))
+        {
+            policy = TermPolicy::NONE;
+        }
+        if let Some(fraction) = std::env::var(MAX_DF_FRACTION_ENV)
+            .ok()
+            .and_then(|value| value.trim().parse::<f32>().ok())
+        {
+            policy.max_df_fraction = fraction;
+        }
+        policy
+    })
+}
+
+/// Milliseconds-to-nanoseconds conversion for one elapsed stage.
+fn elapsed_ns(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// Per-query stage timings and posting counters.
+///
+/// Only emitted when [`STAGE_TIMINGS_ENV`] is set, but the [`Instant`] calls
+/// are cheap enough to run unconditionally. The counters carry no term text:
+/// the emitted line is aggregate-only.
+#[derive(Debug, Default)]
+struct StageTimings {
+    /// Whether the line is emitted at the end of the request.
+    enabled: bool,
+    /// Query parsing.
+    parse_ns: u64,
+    /// Query planning (dictionary lookups, no posting decode).
+    plan_ns: u64,
+    /// Expanding clauses into term specs and phrases.
+    expand_ns: u64,
+    /// Decoding posting lists from the segments.
+    decode_ns: u64,
+    /// Merging per-segment posting lists.
+    merge_ns: u64,
+    /// Union-bitmap inserts, document-frequency count and upper bounds.
+    df_ns: u64,
+    /// The WAND top-k loop, including pre-filters.
+    score_ns: u64,
+    /// Post-filter pass over the ranked pool.
+    post_filter_ns: u64,
+    /// Snippet generation and result assembly.
+    snippet_ns: u64,
+    /// Postings decoded from the segments, across fields and segments.
+    postings: u64,
+    /// Distinct term cursors scored.
+    terms: u64,
+    /// Phrase cursors scored.
+    phrases: u64,
+    /// Distinct terms dropped as stopwords.
+    dropped_stopwords: u64,
+    /// Distinct terms dropped by the document-frequency cap.
+    dropped_high_df: u64,
+    /// Whether the never-empty fallback kept every planned term.
+    planner_fallback: bool,
+    /// Whole-request wall time, set just before emission.
+    total_ns: u64,
+}
+
+impl StageTimings {
+    /// Timings for one request, enabled according to the environment.
+    fn new() -> Self {
+        Self {
+            enabled: stage_timings_enabled(),
+            ..Self::default()
+        }
+    }
+
+    /// Emits the single structured line; a no-op when timings are disabled.
+    fn emit(&self, k: usize, hits: usize) {
+        if !self.enabled {
+            return;
+        }
+        let event = crate::logging::LogEvent::info("search_stage_timings")
+            .field_u64("k", u64::try_from(k).unwrap_or(u64::MAX))
+            .field_u64("hits", u64::try_from(hits).unwrap_or(u64::MAX))
+            .field_u64("parse_us", self.parse_ns / 1_000)
+            .field_u64("plan_us", self.plan_ns / 1_000)
+            .field_u64("expand_us", self.expand_ns / 1_000)
+            .field_u64("decode_us", self.decode_ns / 1_000)
+            .field_u64("merge_us", self.merge_ns / 1_000)
+            .field_u64("df_us", self.df_ns / 1_000)
+            .field_u64("score_us", self.score_ns / 1_000)
+            .field_u64("post_filter_us", self.post_filter_ns / 1_000)
+            .field_u64("snippet_us", self.snippet_ns / 1_000)
+            .field_u64("total_us", self.total_ns / 1_000)
+            .field_u64("postings", self.postings)
+            .field_u64("terms", self.terms)
+            .field_u64("phrases", self.phrases)
+            .field_u64("dropped_stopwords", self.dropped_stopwords)
+            .field_u64("dropped_high_df", self.dropped_high_df)
+            .field_u64("planner_fallback", u64::from(self.planner_fallback));
+        eprintln!("{}", event.to_json());
+    }
+}
+
+/// A query's retrieval result plus its stage timings.
 struct Ranked {
     /// Candidate documents, best first.
     candidates: Vec<(u32, f32)>,
@@ -414,6 +551,8 @@ struct Ranked {
     explanations: HashMap<u32, Vec<TermExplanation>>,
     /// Best (highest-priority) matched field per document.
     matched_fields: HashMap<u32, Field>,
+    /// Stage timings and posting counters for this retrieval.
+    timings: StageTimings,
 }
 
 /// Runs `query` against the on-disk index and returns at most `k` results.
@@ -471,7 +610,10 @@ pub fn search_with_options(
     attribute_filter: Option<(AttributeFilter, FilterMode)>,
     options: SearchOptions,
 ) -> Result<Vec<SearchResult>, SearchError> {
+    let started = Instant::now();
+    let parse_start = Instant::now();
     let parsed = browspriv_engine::parse_query(query);
+    let parse_ns = elapsed_ns(parse_start);
     let rerank_model = if options.rerank {
         state.reranker.as_deref()
     } else {
@@ -486,6 +628,7 @@ pub fn search_with_options(
         candidates,
         mut explanations,
         matched_fields,
+        mut timings,
     } = rank_candidates(
         state,
         &parsed,
@@ -495,6 +638,7 @@ pub fn search_with_options(
         &state.ranking,
         expand_dictionary_with(options.expand),
     )?;
+    timings.parse_ns = parse_ns;
 
     let (candidates, reranked) = match rerank_model {
         Some(model) => {
@@ -507,6 +651,7 @@ pub fn search_with_options(
         ),
     };
 
+    let snippet_start = Instant::now();
     let snippet_terms = snippet_terms(&parsed);
     let mut results = Vec::with_capacity(candidates.len());
     for (doc_id, score) in candidates {
@@ -531,6 +676,10 @@ pub fn search_with_options(
             explanation,
         });
     }
+    timings.snippet_ns = elapsed_ns(snippet_start);
+    timings.total_ns = elapsed_ns(started);
+    let hits = results.len();
+    timings.emit(k, hits);
     Ok(results)
 }
 
@@ -780,21 +929,98 @@ fn rank_candidates(
             candidates: Vec::new(),
             explanations: HashMap::new(),
             matched_fields: HashMap::new(),
+            timings: StageTimings::new(),
         });
     }
+    let mut timings = StageTimings::new();
+    let plan_start = Instant::now();
+    let plan = plan_query_terms(state, parsed, &mut timings);
+    timings.plan_ns = elapsed_ns(plan_start);
+
     let mut specs: Vec<TermSpec> = Vec::new();
     let mut phrases: Vec<PhraseSpec> = Vec::new();
     let mut filters: Vec<MetaFilter> = Vec::new();
 
+    let expand_start = Instant::now();
+    expand_clauses(
+        parsed,
+        &plan,
+        expansion,
+        &mut specs,
+        &mut phrases,
+        &mut filters,
+    );
+    timings.expand_ns = elapsed_ns(expand_start);
+
+    let pre_filter = match attribute_filter {
+        Some((filter, FilterMode::Pre)) => Some(filter),
+        _ => None,
+    };
+    // The post-filter mode ranks the best `post_pool` documents before
+    // filtering, so its bounded set is that much larger.
+    let capacity = match attribute_filter {
+        Some((_, FilterMode::Post)) => post_pool.max(k),
+        _ => k,
+    };
+
+    let mut retriever = Retriever::new(state, ranking, timings);
+    for spec in &specs {
+        retriever.add_spec(spec)?;
+    }
+    for phrase in &phrases {
+        retriever.add_phrase(phrase)?;
+    }
+    let score_start = Instant::now();
+    let top = retriever.run(pre_filter, &filters, capacity);
+    retriever.timings.score_ns = elapsed_ns(score_start);
+    let mut hits = top.into_sorted();
+    let mut timings = std::mem::take(&mut retriever.timings);
+
+    let post_filter_start = Instant::now();
+    if let Some((filter, FilterMode::Post)) = attribute_filter {
+        hits.retain(|hit| filter.matches(&state.attributes, hit.doc_id));
+    }
+    timings.post_filter_ns = elapsed_ns(post_filter_start);
+    hits.truncate(k);
+
+    let mut candidates = Vec::with_capacity(hits.len());
+    let mut explanations = HashMap::new();
+    let mut matched_fields = HashMap::new();
+    for hit in hits {
+        candidates.push((hit.doc_id, hit.score));
+        let _ = explanations.insert(hit.doc_id, hit.explanation);
+        let _ = matched_fields.insert(hit.doc_id, hit.matched_field);
+    }
+
+    Ok(Ranked {
+        candidates,
+        explanations,
+        matched_fields,
+        timings,
+    })
+}
+
+/// Expands the parsed query into term specs, phrases and metadata filters.
+///
+/// Plain terms are filtered through `plan`; a single-word phrase is treated as
+/// a required term and is never planned, so an exact phrase keeps its meaning.
+fn expand_clauses(
+    parsed: &browspriv_engine::Query,
+    plan: &TermPlan,
+    expansion: Option<&ConceptDictionary>,
+    specs: &mut Vec<TermSpec>,
+    phrases: &mut Vec<PhraseSpec>,
+    filters: &mut Vec<MetaFilter>,
+) {
     for clause in &parsed.clauses {
         match clause {
             Clause::Term { term, negated } => {
-                expand_term(term, &ALL_FIELDS, false, *negated, &mut specs);
+                expand_term_planned(term, &ALL_FIELDS, false, *negated, plan, specs);
             }
             Clause::Phrase { terms, negated, .. } => {
                 let terms = normalize_phrase(terms);
                 if terms.len() == 1 {
-                    expand_term(&terms[0], &ALL_FIELDS, true, *negated, &mut specs);
+                    expand_term(&terms[0], &ALL_FIELDS, true, *negated, specs);
                 } else if !terms.is_empty() {
                     phrases.push(PhraseSpec {
                         terms,
@@ -808,13 +1034,13 @@ fn rank_candidates(
                 negated,
             } => match field {
                 QueryField::Condition => {
-                    expand_term(value, &CONDITION_FIELDS, true, *negated, &mut specs);
+                    expand_term(value, &CONDITION_FIELDS, true, *negated, specs);
                 }
                 QueryField::Intervention => {
-                    expand_term(value, &INTERVENTION_FIELDS, true, *negated, &mut specs);
+                    expand_term(value, &INTERVENTION_FIELDS, true, *negated, specs);
                 }
                 QueryField::Title => {
-                    expand_term(value, &TITLE_FIELDS, true, *negated, &mut specs);
+                    expand_term(value, &TITLE_FIELDS, true, *negated, specs);
                 }
                 QueryField::Status => filters.push(MetaFilter::Status {
                     wanted: value.clone(),
@@ -831,50 +1057,60 @@ fn rank_candidates(
             },
         }
     }
-
     if let Some(dictionary) = expansion {
-        add_expansion_specs(dictionary, parsed, &mut specs);
+        add_expansion_specs(dictionary, parsed, specs);
     }
+}
 
-    let pre_filter = match attribute_filter {
-        Some((filter, FilterMode::Pre)) => Some(filter),
-        _ => None,
-    };
-    // The post-filter mode ranks the best `post_pool` documents before
-    // filtering, so its bounded set is that much larger.
-    let capacity = match attribute_filter {
-        Some((_, FilterMode::Post)) => post_pool.max(k),
-        _ => k,
-    };
-
-    let mut retriever = Retriever::new(state, ranking);
-    for spec in &specs {
-        retriever.add_spec(spec)?;
+/// Plans the plain free-text terms of `parsed`.
+///
+/// Only [`Clause::Term`] contributes candidates: negated terms must keep
+/// excluding documents, field filters and phrases are already selective, and
+/// concept expansions are weighted alternatives rather than query terms.
+/// Candidates are the exact tokens [`expand_term`] would score, so the
+/// planner's stopword rule sees the same strings as retrieval.
+fn plan_query_terms(
+    state: &AppState,
+    parsed: &browspriv_engine::Query,
+    timings: &mut StageTimings,
+) -> TermPlan {
+    let mut candidates: Vec<String> = Vec::new();
+    for clause in &parsed.clauses {
+        if let Clause::Term {
+            term,
+            negated: false,
+        } = clause
+        {
+            for_each_token(term, |token| candidates.push(token.to_owned()));
+        }
     }
-    for phrase in &phrases {
-        retriever.add_phrase(phrase)?;
-    }
-    let mut hits = retriever.run(pre_filter, &filters, capacity).into_sorted();
+    let document_count = u32::try_from(state.document_count()).unwrap_or(u32::MAX);
+    let plan = planning::plan_terms(
+        &candidates,
+        document_count,
+        FIELD_COUNT,
+        planner_policy(),
+        |term| term_posting_volume(state, term),
+    );
+    timings.dropped_stopwords =
+        u64::try_from(plan.dropped_count(DropReason::Stopword)).unwrap_or(u64::MAX);
+    timings.dropped_high_df =
+        u64::try_from(plan.dropped_count(DropReason::HighDocumentFrequency)).unwrap_or(u64::MAX);
+    timings.planner_fallback = plan.fallback;
+    plan
+}
 
-    if let Some((filter, FilterMode::Post)) = attribute_filter {
-        hits.retain(|hit| filter.matches(&state.attributes, hit.doc_id));
+/// Total postings of `term` over every field and segment, read from the
+/// dictionaries without decoding a posting list.
+fn term_posting_volume(state: &AppState, term: &str) -> u64 {
+    let mut volume = 0_u64;
+    for field in ALL_FIELDS {
+        let key = field.term_key(term);
+        for segment in &state.segments {
+            volume += u64::from(segment.doc_freq(&key));
+        }
     }
-    hits.truncate(k);
-
-    let mut candidates = Vec::with_capacity(hits.len());
-    let mut explanations = HashMap::new();
-    let mut matched_fields = HashMap::new();
-    for hit in hits {
-        candidates.push((hit.doc_id, hit.score));
-        let _ = explanations.insert(hit.doc_id, hit.explanation);
-        let _ = matched_fields.insert(hit.doc_id, hit.matched_field);
-    }
-
-    Ok(Ranked {
-        candidates,
-        explanations,
-        matched_fields,
-    })
+    volume
 }
 
 /// Relative slack when comparing a pruning bound with the threshold.
@@ -1322,17 +1558,26 @@ fn note_matched(matched: &mut Option<Field>, field: Field) {
 }
 
 /// Merged posting list of one term key over every segment.
-fn merged_field_postings(state: &AppState, term_key: &str) -> Result<Vec<(u32, u32)>, SearchError> {
+fn merged_field_postings(
+    state: &AppState,
+    term_key: &str,
+    timings: &mut StageTimings,
+) -> Result<Vec<(u32, u32)>, SearchError> {
     let mut merged: Vec<(u32, u32)> = Vec::new();
     for segment in &state.segments {
+        let decode_start = Instant::now();
         let postings = segment.postings(term_key)?;
+        timings.decode_ns += elapsed_ns(decode_start);
+        timings.postings += u64::try_from(postings.len()).unwrap_or(u64::MAX);
         if postings.is_empty() {
             continue;
         }
         if merged.is_empty() {
             merged = postings;
         } else {
+            let merge_start = Instant::now();
             merged = merge_postings(&merged, &postings);
+            timings.merge_ns += elapsed_ns(merge_start);
         }
     }
     Ok(merged)
@@ -1388,11 +1633,13 @@ struct Retriever<'a> {
     document_count: usize,
     /// Next cursor position in query order.
     next_index: usize,
+    /// Stage timings and posting counters accumulated while adding cursors.
+    timings: StageTimings,
 }
 
 impl<'a> Retriever<'a> {
     /// An empty retrieval over `state` with `ranking` weights.
-    fn new(state: &'a AppState, ranking: &'a RankingConfig) -> Self {
+    fn new(state: &'a AppState, ranking: &'a RankingConfig, timings: StageTimings) -> Self {
         let document_count = state.document_count();
         Self {
             state,
@@ -1404,6 +1651,7 @@ impl<'a> Retriever<'a> {
             scratch: DocBitmap::new(document_count),
             document_count,
             next_index: 0,
+            timings,
         }
     }
 
@@ -1414,23 +1662,29 @@ impl<'a> Retriever<'a> {
         for field in spec.fields {
             let slot = usize::from(field.id());
             let key = field.term_key(&spec.term);
-            fields[slot] = merged_field_postings(self.state, &key)?;
+            fields[slot] = merged_field_postings(self.state, &key, &mut self.timings)?;
+            let df_start = Instant::now();
             for &(doc, _) in &fields[slot] {
                 self.scratch.insert(doc);
             }
+            self.timings.df_ns += elapsed_ns(df_start);
         }
 
         if spec.negated {
+            let df_start = Instant::now();
             for doc in self.scratch.docs() {
                 self.excluded.insert(doc);
             }
+            self.timings.df_ns += elapsed_ns(df_start);
             return Ok(());
         }
+        let df_start = Instant::now();
         if spec.required {
             self.required_sets.push(self.scratch.clone());
         }
         let document_frequency = self.scratch.count();
         if document_frequency == 0 || !self.seen_terms.insert(spec.term.clone()) {
+            self.timings.df_ns += elapsed_ns(df_start);
             return Ok(());
         }
 
@@ -1450,12 +1704,16 @@ impl<'a> Retriever<'a> {
         cursor.upper_bound = cursor.term_upper_bound(self.state, self.ranking, idf);
         self.cursors.push(cursor);
         self.next_index += 1;
+        self.timings.terms += 1;
+        self.timings.df_ns += elapsed_ns(df_start);
         Ok(())
     }
 
     /// Adds one quoted phrase.
     fn add_phrase(&mut self, phrase: &PhraseSpec) -> Result<(), SearchError> {
+        let phrase_start = Instant::now();
         let hits = exact_phrase_matches(self.state, &phrase.terms)?;
+        self.timings.decode_ns += elapsed_ns(phrase_start);
         if phrase.negated {
             for &doc in hits.keys() {
                 self.excluded.insert(doc);
@@ -1475,10 +1733,12 @@ impl<'a> Retriever<'a> {
         #[allow(clippy::cast_precision_loss)] // 9k documents stay exact in f32.
         let document_count = self.document_count as f32;
         let mut idf_sum = 0.0_f32;
+        let idf_start = Instant::now();
         for term in &phrase.terms {
             let frequencies = merged_frequencies(self.state, term, &ALL_FIELDS)?;
             idf_sum += inverse_document_frequency(document_count, frequencies.len());
         }
+        self.timings.decode_ns += elapsed_ns(idf_start);
 
         let mut cursor = TermCursor {
             term_index: self.next_index,
@@ -1503,6 +1763,7 @@ impl<'a> Retriever<'a> {
             .fold(0.0_f32, f32::max);
         self.cursors.push(cursor);
         self.next_index += 1;
+        self.timings.phrases += 1;
         Ok(())
     }
 
@@ -1515,7 +1776,7 @@ impl<'a> Retriever<'a> {
     /// fully scored. Filters run before the top-k offer, so the threshold only
     /// ever reflects documents that could be returned.
     fn run(
-        mut self,
+        &mut self,
         pre_filter: Option<AttributeFilter>,
         filters: &[MetaFilter],
         capacity: usize,
@@ -1635,6 +1896,30 @@ fn merged_frequencies(
         }
     }
     Ok(frequencies)
+}
+
+/// Expands `text` with the index analyzer into term specs, skipping terms the
+/// query plan dropped.
+fn expand_term_planned(
+    text: &str,
+    fields: &'static [Field],
+    required: bool,
+    negated: bool,
+    plan: &TermPlan,
+    specs: &mut Vec<TermSpec>,
+) {
+    for_each_token(text, |term| {
+        if !negated && plan.skips(term) {
+            return;
+        }
+        specs.push(TermSpec {
+            term: term.to_owned(),
+            fields,
+            required,
+            negated,
+            weight: 1.0,
+        });
+    });
 }
 
 /// Expands `text` with the index analyzer into term specs.
@@ -2083,6 +2368,28 @@ mod tests {
         for pair in first.windows(2) {
             assert!(pair[0].score >= pair[1].score);
         }
+    }
+
+    #[test]
+    fn stopwords_do_not_change_the_ranking() {
+        let (_dir, state) = test_state();
+        let plain = rank(&state, "breast cancer", 10, None).expect("rank");
+        let planned = rank(&state, "the breast cancer of", 10, None).expect("rank");
+        assert_eq!(plain, planned);
+    }
+
+    #[test]
+    fn a_stopword_only_query_still_retrieves() {
+        let docs = vec![
+            json!({"nct_id": "NCT00000001", "brief_title": "the effect of care"}),
+            json!({"nct_id": "NCT00000002", "brief_title": "and control"}),
+        ];
+        let (_dir, state) = state_from_docs(&docs);
+        // Every term is a stopword: the never-empty rule keeps the query and
+        // the documents that contain those words are still reachable.
+        let results = search(&state, "the of", 10).expect("search");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].nct_id, "NCT00000001");
     }
 
     #[test]

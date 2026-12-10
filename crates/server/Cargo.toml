@@ -21,5 +21,11 @@ http-body-util = "0.1"
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 
+# `posix_fadvise(POSIX_FADV_DONTNEED)` is the only way to hand the record
+# sidecar's pages back to the kernel after startup. libc is already in the
+# dependency graph through memmap2; it is a direct dependency only on Unix.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [lints]
 workspace = true

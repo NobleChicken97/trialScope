@@ -17,6 +17,13 @@
 //! applies. An evaluator that splits `AMP-activated` differently or scores a
 //! repeated term twice would rank a different document set than the product
 //! (docs/logs/CP-PARITY.md).
+//!
+//! The query planner (`browspriv_engine::planning`) is applied by default:
+//! stopwords are dropped and, on collections of 1,000+ documents, terms
+//! whose mean per-field document frequency exceeds `--max-df-fraction`
+//! (default 0.5) are dropped. This is the same rule the server applies, so
+//! the two paths retrieve the same terms. `--no-planner` reproduces the
+//! pre-planner runs for comparison.
 
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -25,6 +32,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+use browspriv_engine::planning::{self, TermPolicy};
 use browspriv_engine::{
     AnalyzerConfig, Bm25, Bm25Params, Bm25f, InMemoryIndex, Stemmer, tokenize_with,
 };
@@ -47,6 +55,8 @@ struct Args {
     bm25f: bool,
     title_weight: f32,
     body_weight: f32,
+    planner: bool,
+    max_df_fraction: f32,
 }
 
 /// Parses the `--analysis` flag.
@@ -96,11 +106,17 @@ fn parse_args() -> Result<Args, String> {
     let mut bm25f = false;
     let mut title_weight = 1.0_f32;
     let mut body_weight = 1.0_f32;
+    let mut planner = true;
+    let mut max_df_fraction = planning::DEFAULT_MAX_DF_FRACTION;
 
     let mut it = env::args().skip(1);
     while let Some(flag) = it.next() {
         if flag == "--bm25f" {
             bm25f = true;
+            continue;
+        }
+        if flag == "--no-planner" {
+            planner = false;
             continue;
         }
         let value = it
@@ -124,6 +140,11 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|_| format!("invalid --hits: {value}"))?;
             }
             "--analysis" => analysis = parse_analysis(&value)?,
+            "--max-df-fraction" => {
+                max_df_fraction = value
+                    .parse()
+                    .map_err(|_| format!("invalid --max-df-fraction: {value}"))?;
+            }
             "--title-weight" => {
                 title_weight = value
                     .parse()
@@ -147,6 +168,11 @@ fn parse_args() -> Result<Args, String> {
     if hits == 0 {
         return Err("--hits must be positive".to_owned());
     }
+    if !(0.0..=1.0).contains(&max_df_fraction) {
+        return Err(format!(
+            "--max-df-fraction must be in [0, 1], got {max_df_fraction}"
+        ));
+    }
     for (flag, weight) in [
         ("--title-weight", title_weight),
         ("--body-weight", body_weight),
@@ -169,6 +195,8 @@ fn parse_args() -> Result<Args, String> {
         bm25f,
         title_weight,
         body_weight,
+        planner,
+        max_df_fraction,
     })
 }
 
@@ -224,6 +252,43 @@ fn distinct_terms(raw: &str, analysis: AnalyzerConfig) -> Vec<String> {
         .map(|token| token.term.into_owned())
         .filter(|term| seen.insert(term.clone()))
         .collect()
+}
+
+/// Applies the same query planner as the served search path.
+///
+/// The server plans plain query terms with
+/// [`browspriv_engine::planning::plan_terms`], reading each term's posting
+/// volume from the segment dictionaries. The evaluator supplies the same
+/// volume from the in-memory index (combined postings for BM25, per-field
+/// postings and two fields for the BM25F title/body layout), so a run scores
+/// exactly the terms a server query would retrieve.
+fn planned_terms(
+    index: &InMemoryIndex,
+    terms: &[String],
+    bm25f: bool,
+    policy: TermPolicy,
+) -> Vec<String> {
+    let field_count = if bm25f { 2 } else { 1 };
+    let volume = |term: &str| -> u64 {
+        if bm25f {
+            [TITLE_FIELD, BODY_FIELD]
+                .iter()
+                .map(|&field| {
+                    u64::try_from(index.field_postings(field, term).len()).unwrap_or(u64::MAX)
+                })
+                .sum()
+        } else {
+            u64::try_from(index.postings(term).len()).unwrap_or(u64::MAX)
+        }
+    };
+    planning::plan_terms(
+        terms,
+        u32::try_from(index.doc_count()).unwrap_or(u32::MAX),
+        field_count,
+        policy,
+        volume,
+    )
+    .terms
 }
 
 /// Indexes a BEIR `corpus.jsonl` file with `analysis` applied.
@@ -301,7 +366,7 @@ fn build_index(
 fn main() -> Result<(), Box<dyn Error>> {
     let args = parse_args().map_err(|message| {
         format!(
-            "{message}\nusage: beir_eval --corpus FILE --queries FILE --out FILE [--k1 F] [--b F] [--hits N] [--analysis none|stop|light|porter|stop+light|stop+porter] [--bm25f] [--title-weight F] [--body-weight F]"
+            "{message}\nusage: beir_eval --corpus FILE --queries FILE --out FILE [--k1 F] [--b F] [--hits N] [--analysis none|stop|light|porter|stop+light|stop+porter] [--bm25f] [--title-weight F] [--body-weight F] [--max-df-fraction F] [--no-planner]"
         )
     })?;
 
@@ -319,9 +384,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut out = BufWriter::new(File::create(&args.out)?);
     let mut run_lines = 0_usize;
     let mut empty_queries = 0_usize;
+    let policy = if args.planner {
+        TermPolicy {
+            drop_stopwords: true,
+            max_df_fraction: args.max_df_fraction,
+        }
+    } else {
+        TermPolicy::NONE
+    };
 
     for query in &queries {
         let terms = distinct_terms(&query.text, args.analysis);
+        let terms = planned_terms(&index, &terms, args.bm25f, policy);
         if terms.is_empty() {
             empty_queries += 1;
             continue;

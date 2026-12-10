@@ -201,7 +201,7 @@ pub fn encode_postings(postings: &[(u32, u32)]) -> Vec<u8> {
 /// # Examples
 ///
 /// ```
-/// use browspriv_indexer::postings::{decode_postings, encode_postings};
+/// use browspriv_engine::postings::{decode_postings, encode_postings};
 ///
 /// let postings = vec![(2, 1), (5, 4), (9, 2)];
 /// let bytes = encode_postings(&postings);
@@ -331,7 +331,18 @@ fn push_positions(out: &mut Vec<u8>, previous: Option<u32>, doc_id: u32, positio
 
 /// Returns the doc-id delta for `doc_id`, enforcing the encoder's
 /// preconditions.
-pub(crate) fn doc_delta(previous: Option<u32>, doc_id: u32) -> u32 {
+///
+/// The first posting stores `doc_id + 1` so a zero delta stays impossible;
+/// later postings store the difference from `previous`, which must be
+/// strictly smaller than `doc_id`. The alternative codecs in
+/// `browspriv-indexer` share this rule.
+///
+/// # Panics
+///
+/// Panics when the first doc id is `u32::MAX`, or when `doc_id` is not
+/// strictly greater than `previous`.
+#[must_use]
+pub fn doc_delta(previous: Option<u32>, doc_id: u32) -> u32 {
     match previous {
         None => doc_id
             .checked_add(1)

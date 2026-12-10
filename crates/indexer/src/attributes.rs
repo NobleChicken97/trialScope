@@ -21,7 +21,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::segment::crc32;
+use browspriv_engine::crc32;
 
 /// Magic number at the start of an attribute data file.
 pub const ATTRIBUTES_MAGIC: [u8; 4] = *b"BPAT";

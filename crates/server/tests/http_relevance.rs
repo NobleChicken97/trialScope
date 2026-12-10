@@ -38,6 +38,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use browspriv_engine::planning::{self, TermPolicy};
 use browspriv_engine::{AnalyzerConfig, Bm25Params, Bm25f, InMemoryIndex, tokenize_with};
 use browspriv_indexer::attributes::AttributesBuilder;
 use browspriv_indexer::builder::{IndexBuilder, IndexConfig};
@@ -327,6 +328,32 @@ async fn http_search(app: &Router, query: &str, k: usize) -> Vec<(String, f64)> 
         .collect()
 }
 
+/// Applies the served query planner to `terms`.
+///
+/// The server plans plain query terms with the engine's `plan_terms` using
+/// the segment dictionaries; this reference supplies the same quantities
+/// from the in-memory index. The judged fixtures have fewer than 1,000
+/// documents, so only the stopword rule is active and the field count does
+/// not affect the decision.
+fn planned_terms(index: &InMemoryIndex, terms: &[String], fields: &[u8]) -> Vec<String> {
+    let volume = |term: &str| -> u64 {
+        fields
+            .iter()
+            .map(|&field| {
+                u64::try_from(index.field_postings(field, term).len()).unwrap_or(u64::MAX)
+            })
+            .sum()
+    };
+    planning::plan_terms(
+        terms,
+        u32::try_from(index.doc_count()).unwrap_or(u32::MAX),
+        fields.len(),
+        TermPolicy::default(),
+        volume,
+    )
+    .terms
+}
+
 /// Builds the `beir_eval` reference: `InMemoryIndex::add_document_fields`
 /// tokenizes with `engine::tokenize`, the evaluator's analyzer, and the
 /// query terms are deduplicated the way `beir_eval` and the served
@@ -357,6 +384,7 @@ fn offline_reference(
                 .map(|token| token.term.into_owned())
                 .filter(|term| seen.insert(term.clone()))
                 .collect();
+            let terms = planned_terms(&index, &terms, &[0, 2]);
             scorer
                 .search(&terms, k)
                 .into_iter()
@@ -407,6 +435,7 @@ fn analyzer_aligned_reference(
                     terms.push(token.to_owned());
                 }
             });
+            let terms = planned_terms(&index, &terms, &[0, 2]);
             scorer
                 .search(&terms, k)
                 .into_iter()

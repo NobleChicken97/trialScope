@@ -18,8 +18,11 @@
 //! ([`query`]), the in-memory inverted index with token positions and phrase
 //! matching ([`index`]), the BM25 scorer with phrase scoring ([`bm25`]), the
 //! field-weighted BM25F scorer ([`bm25f`]), the dynamic pruning retrievers
-//! ([`pruning`]) and the reranker model parser, scorer and feature assembly
-//! ([`rerank`]), all re-exported at the crate root.
+//! ([`pruning`]), the query planner ([`planning`]), the immutable segment
+//! format definition and checksum ([`segment`]), the posting-list codec
+//! ([`postings`]), the memory-mapped segment reader ([`segment_reader`]) and
+//! the reranker model parser, scorer and feature assembly ([`rerank`]), all
+//! re-exported at the crate root.
 
 // Test code uses concise assertion styles that the pedantic lint set flags;
 // production code keeps the strict set.
@@ -37,9 +40,13 @@ pub mod bm25;
 pub mod bm25f;
 pub mod concepts;
 pub mod index;
+pub mod planning;
+pub mod postings;
 pub mod pruning;
 pub mod query;
 pub mod rerank;
+pub mod segment;
+pub mod segment_reader;
 pub mod tokenizer;
 
 #[cfg(test)]
@@ -94,4 +101,18 @@ pub use query::{Clause, Field, Query, parse as parse_query};
 pub use concepts::{
     ConceptDictionary, ConceptError, ConceptMatch, Concepts, EXACT_WEIGHT, EXPANDED_WEIGHT,
     ExpandedTerm,
+};
+
+/// Read-only access to one immutable, memory-mapped segment file.
+///
+/// See [`segment_reader`] for the open-time validation and the posting and
+/// block-metadata accessors.
+pub use segment_reader::{SegmentReader, TermEntry};
+
+/// The segment format version this build writes and the oldest it reads.
+///
+/// See [`segment`] for the byte layout, the checksum and the manifest.
+pub use segment::{
+    FORMAT_VERSION, OLDEST_READ_VERSION, SegmentError, SegmentManifest, SegmentMeta,
+    SegmentSummary, crc32,
 };

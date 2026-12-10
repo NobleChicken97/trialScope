@@ -167,6 +167,40 @@ impl Drop for Sidecar {
     }
 }
 
+impl Sidecar {
+    /// Hands the decompressed pages back to the kernel after startup.
+    ///
+    /// The sidecar is read with one positioned read per trial detail or
+    /// snippet, so its pages are not needed until a request asks for a
+    /// record; keeping 4 GiB of them resident on an 8 GiB host evicts the
+    /// posting pages the search path needs. The file is flushed first because
+    /// Linux does not discard dirty pages. Best effort: the advice is a
+    /// performance hint, record contents and the [`Mode`] contract are
+    /// unchanged, and a failure only means the pages stay cached.
+    fn release_pages(&self) {
+        let _ = self.data.sync_data();
+        release_file_pages(&self.data);
+    }
+}
+
+/// Advises the kernel that the file's page cache is no longer needed.
+#[cfg(unix)]
+fn release_file_pages(file: &File) {
+    use std::os::fd::AsRawFd;
+
+    // SAFETY: `posix_fadvise` takes a valid file descriptor and integer
+    // advice; it cannot invalidate the descriptor or the file contents. The
+    // call only marks clean pages reclaimable, so a record read afterwards
+    // re-populates them from the still-open (unlinked) file.
+    #[allow(unsafe_code)]
+    let result = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    let _ = result;
+}
+
+/// Advises the kernel that the file's page cache is no longer needed.
+#[cfg(not(unix))]
+fn release_file_pages(_file: &File) {}
+
 /// Builds the record store while the caller streams the decompressed lines.
 ///
 /// The caller pushes every accepted (non-empty, valid JSON) record in document
@@ -232,6 +266,7 @@ impl RecordStoreBuilder {
         if let Some(sidecar) = &mut self.sidecar {
             sidecar.data.flush()?;
             sidecar.offsets.push(self.written);
+            sidecar.release_pages();
         }
         Ok(RecordStore {
             source: self.source,
