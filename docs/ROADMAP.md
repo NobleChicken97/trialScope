@@ -22,6 +22,30 @@ Companion documents: [checkpoints.md](checkpoints.md) (gates),
 | 1.1 significance tooling | **DONE** | 29 tests; nfcorpus delta -0.0126 [-0.024,-0.003], p=0.0026 |
 | 0.5.4 security hardening | in progress | Terraform plan pending approval |
 
+## Phase decision (court-ordered, 2026-12-11)
+
+A court trial on "which failing claim to fix next" returned a hung jury (3-3)
+whose substance was nonetheless clear: three jurors independently named serving
+scale as the only *executable* arm, and the judge refused the case until three
+things were named. All three are now named:
+
+- **Objective the phase serves:** make the published claims true. The README
+  states a 40 ms p95 target and a full-registry claim that measures 2,876 ms;
+  until those agree, every other number is undermined.
+- **Eligibility success bar** (so "fixed" is decidable): **F1 >= 0.15 on
+  TREC-PM 2019 with false exclusion <= 5%**. Current: 0.0755 with 0.41%. The
+  disease-gate variant reached 0.153 but lost 31.6% of eligible trials, so the
+  bar is deliberately between the two and keeps the safety constraint.
+- **The choice:** serving scale first. It has a known cause, a hard target, an
+  implementation already in the engine behind a 100,000-query differential, and
+  a 2-3 week scope. Eligibility is queued behind it with its bar defined.
+
+Plan of record: docs/research/SERVING-ARCHITECTURE.md (design (a): a
+PostingsSource trait implemented by InMemoryIndex and a new SegmentIndex, BM25F
+Block-Max WAND in the engine, exact global DfCache, server's duplicate retriever
+deleted). Gate: warm p95 <= 40 ms at 615k, served==evaluated parity green, the
+100k differential green, index format unchanged.
+
 ## Principles
 
 1. **Measure before claiming.** A wave that adds a capability is not done until
