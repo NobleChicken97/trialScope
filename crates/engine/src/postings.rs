@@ -228,6 +228,165 @@ pub fn decode_postings(mut input: &[u8]) -> Result<Vec<(u32, u32)>, DecodeError>
     Ok(postings)
 }
 
+/// Decodes one posting block whose first document id is known.
+///
+/// A block is a byte range of a posting list that starts at a block boundary
+/// (see [`BlockMeta`]): the first stored delta is the gap from the previous
+/// block's last document, so the decoder takes the document id from
+/// `first_doc_id` and ignores that first delta's value. That is what makes
+/// blocks independently addressable: a Block-Max WAND cursor never decodes the
+/// blocks before the one it needs.
+///
+/// `has_positions` selects the layout: position-aware blocks carry `tf`
+/// position varints per posting, which are read and discarded here.
+///
+/// # Errors
+///
+/// Same rules as [`decode_postings`]: a truncated stream, a zero doc-id delta,
+/// a doc id overflow or an over-long varint.
+///
+/// # Examples
+///
+/// ```
+/// use browspriv_engine::postings::{decode_block, encode_postings};
+///
+/// let bytes = encode_postings(&[(2, 1), (5, 4)]);
+/// // The first stored delta (3 = 2 + 1) names doc 2; the next delta (3)
+/// // continues from there to doc 5.
+/// assert_eq!(
+///     decode_block(&bytes, 2, false).expect("valid block"),
+///     vec![(2, 1), (5, 4)]
+/// );
+/// ```
+pub fn decode_block(
+    mut input: &[u8],
+    first_doc_id: u32,
+    has_positions: bool,
+) -> Result<Vec<(u32, u32)>, DecodeError> {
+    let mut postings = Vec::new();
+    let mut previous: Option<u32> = Some(first_doc_id);
+    let mut first = true;
+    while !input.is_empty() {
+        let delta = read_u32(&mut input)?;
+        let tf = read_u32(&mut input)?;
+        if delta == 0 {
+            return Err(DecodeError::ZeroDelta);
+        }
+        let doc_id = if first {
+            first_doc_id
+        } else {
+            previous
+                .unwrap_or(first_doc_id)
+                .checked_add(delta)
+                .ok_or(DecodeError::DocIdOverflow)?
+        };
+        if has_positions {
+            for _ in 0..tf {
+                let _position = read_u32(&mut input)?;
+            }
+        }
+        postings.push((doc_id, tf));
+        previous = Some(doc_id);
+        first = false;
+        if postings.len() == POSTINGS_PER_BLOCK {
+            break;
+        }
+    }
+    Ok(postings)
+}
+
+/// Decodes one position-aware posting block whose first document id is known.
+///
+/// See [`decode_block`] for the block-addressing contract. Each posting's
+/// positions are decoded exactly as [`decode_postings_with_positions`] does:
+/// the first is absolute, every later one a strictly increasing delta.
+///
+/// # Errors
+///
+/// Same rules as [`decode_postings_with_positions`].
+pub fn decode_block_with_positions(
+    mut input: &[u8],
+    first_doc_id: u32,
+) -> Result<Vec<(u32, Vec<u32>)>, DecodeError> {
+    let mut postings = Vec::new();
+    let mut previous: Option<u32> = Some(first_doc_id);
+    let mut first = true;
+    while !input.is_empty() {
+        let delta = read_u32(&mut input)?;
+        let tf = read_u32(&mut input)?;
+        if delta == 0 {
+            return Err(DecodeError::ZeroDelta);
+        }
+        let doc_id = if first {
+            first_doc_id
+        } else {
+            previous
+                .unwrap_or(first_doc_id)
+                .checked_add(delta)
+                .ok_or(DecodeError::DocIdOverflow)?
+        };
+        let capacity = usize::try_from(tf).unwrap_or(usize::MAX).min(input.len());
+        let mut positions = Vec::with_capacity(capacity);
+        let mut previous_position: Option<u32> = None;
+        for _ in 0..tf {
+            let position_delta = read_u32(&mut input)?;
+            let position = match previous_position {
+                None => position_delta,
+                Some(prev) => {
+                    if position_delta == 0 {
+                        return Err(DecodeError::ZeroPositionDelta);
+                    }
+                    prev.checked_add(position_delta)
+                        .ok_or(DecodeError::PositionOverflow)?
+                }
+            };
+            positions.push(position);
+            previous_position = Some(position);
+        }
+        postings.push((doc_id, positions));
+        previous = Some(doc_id);
+        first = false;
+        if postings.len() == POSTINGS_PER_BLOCK {
+            break;
+        }
+    }
+    Ok(postings)
+}
+
+/// Decodes only the document ids of a posting list.
+///
+/// Term frequencies are read (the layout needs them to know how many position
+/// varints follow) and discarded; positions are skipped varint by varint. The
+/// result is what the exact global-document-frequency scan needs, without
+/// allocating a vector of positions per posting.
+///
+/// # Errors
+///
+/// Same rules as [`decode_postings`].
+pub fn decode_doc_ids(mut input: &[u8], has_positions: bool) -> Result<Vec<u32>, DecodeError> {
+    let mut doc_ids = Vec::new();
+    let mut previous: Option<u32> = None;
+    while !input.is_empty() {
+        let delta = read_u32(&mut input)?;
+        let tf = read_u32(&mut input)?;
+        if delta == 0 {
+            return Err(DecodeError::ZeroDelta);
+        }
+        let doc_id = match previous {
+            None => delta - 1,
+            Some(prev) => prev.checked_add(delta).ok_or(DecodeError::DocIdOverflow)?,
+        };
+        if has_positions {
+            for _ in 0..tf {
+                let _position = read_u32(&mut input)?;
+            }
+        }
+        doc_ids.push(doc_id);
+        previous = Some(doc_id);
+    }
+    Ok(doc_ids)
+}
+
 /// Encodes a position-aware posting list in format v2.
 ///
 /// Each `(doc_id, positions)` pair is stored as a doc-id delta, the term

@@ -6,6 +6,11 @@
 //! reach that result while fully scoring fewer documents, which the
 //! [`PruningStats`] counters expose to the tests.
 //!
+//! The retrievers are generic over the [`PostingsSource`]: the default source
+//! is the [`InMemoryIndex`] reference implementation, and the same pivot logic
+//! runs over the segment-backed [`crate::segment_index::SegmentIndex`] through
+//! the served [`crate::bm25f_retriever`].
+//!
 //! # Upper bounds
 //!
 //! For one occurrence of a query term `t`, let `c(t, d)` be its contribution
@@ -45,12 +50,14 @@
 //! remaining terms only when the partial score plus their bounds can still
 //! reach the threshold.
 //!
-//! `BlockMaxWand` adds a block-level bound to the same pivot logic: postings
-//! are grouped in blocks of [`BLOCK_SIZE`], each block records the maximum
-//! contribution it contains, and a pivot document whose block-level bound
-//! cannot reach the threshold is skipped by jumping every cursor at it past
-//! its block. Block maxima never exceed a term's overall maximum, so the bound
-//! is tighter than WAND's and prunes at least as much.
+//! `BlockMaxWand` adds a block-level bound to the same pivot logic: a cursor
+//! reports the documents its current block covers and an upper bound for that
+//! range (the segment source computes it from the block statistics already on
+//! disk; the in-memory source from the postings in the block). A pivot
+//! document whose block-level bound cannot reach the threshold is skipped by
+//! jumping every cursor at it past its block. Block maxima never exceed a
+//! term's overall maximum, so the bound is tighter than WAND's and it prunes
+//! at least as much.
 //!
 //! Contributions for a document are summed in query-term order, the same
 //! order the exhaustive scorer accumulates them, so scores agree beyond the
@@ -61,6 +68,7 @@ use std::collections::BinaryHeap;
 
 use crate::bm25::{Bm25, Bm25Params, RankKey, ScoredDoc};
 use crate::index::InMemoryIndex;
+use crate::source::{PostingsSource, TermCursor};
 
 /// Relative slack used when comparing an upper bound with the threshold.
 ///
@@ -80,95 +88,62 @@ pub struct PruningStats {
     pub docs_scored: usize,
 }
 
-/// Number of postings per block, mirroring the segment block layout.
+/// One query-term occurrence: a source cursor plus its query position.
 ///
-/// The indexer writes one block index entry per 128 postings of a term's
-/// posting list (`browspriv_indexer::POSTINGS_PER_BLOCK`), and a segment-backed
-/// Block-Max WAND reads those entries. The engine crate does not depend on the
-/// indexer, so the constant is repeated here; both are documented as the same
-/// layout.
-const BLOCK_SIZE: usize = 128;
-
-/// One query-term occurrence: its posting contributions and a position.
-///
-/// [`Bm25::score_term`] yields `(doc_id, contribution)` pairs sorted by
-/// document ID, so a cursor is a sorted iterator with a known upper bound and
-/// a block index over its postings.
-struct TermCursor {
+/// The cursor owns no posting vector: [`InMemoryIndex`] points at its slices
+/// and the segment source decodes one block at a time, so the wrapper only
+/// adds what the pivot logic needs.
+struct PruneCursor<C: TermCursor> {
     /// Position of the term in the query, used to sum contributions in the
     /// same order as the exhaustive scorer.
     term_index: usize,
-    /// `(doc_id, contribution)` pairs, sorted by document ID.
-    postings: Vec<(u32, f32)>,
-    /// Current position in `postings`.
-    position: usize,
+    /// The source's posting cursor.
+    cursor: C,
     /// Maximum contribution over the whole posting list.
     upper_bound: f32,
-    /// Maximum contribution per [`BLOCK_SIZE`]-posting block.
-    block_max: Vec<f32>,
 }
 
-impl TermCursor {
-    /// Wraps a term's contributions; `None` for a term absent from the
-    /// index.
-    fn new(term_index: usize, postings: Vec<(u32, f32)>) -> Option<Self> {
-        if postings.is_empty() {
-            return None;
-        }
-        let upper_bound = postings
-            .iter()
-            .map(|&(_, contribution)| contribution)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let block_max = postings
-            .chunks(BLOCK_SIZE)
-            .map(|block| {
-                block
-                    .iter()
-                    .map(|&(_, contribution)| contribution)
-                    .fold(f32::NEG_INFINITY, f32::max)
-            })
-            .collect();
-        Some(Self {
+impl<C: TermCursor> PruneCursor<C> {
+    /// Wraps a source cursor, reading its term upper bound once.
+    fn new(term_index: usize, cursor: C) -> Self {
+        let upper_bound = cursor.upper_bound();
+        Self {
             term_index,
-            postings,
-            position: 0,
+            cursor,
             upper_bound,
-            block_max,
-        })
+        }
     }
 
     fn is_exhausted(&self) -> bool {
-        self.position >= self.postings.len()
+        self.cursor.doc_id().is_none()
     }
 
     fn doc_id(&self) -> u32 {
-        self.postings[self.position].0
+        self.cursor.doc_id().unwrap_or(u32::MAX)
     }
 
     fn contribution(&self) -> f32 {
-        self.postings[self.position].1
+        self.cursor.contribution().0
     }
 
     fn advance(&mut self) {
-        self.position += 1;
+        self.cursor.advance();
     }
 
     /// Moves to the first posting with `doc_id >= target`.
     fn advance_to(&mut self, target: u32) {
-        let remaining = &self.postings[self.position..];
-        self.position += remaining.partition_point(|&(doc_id, _)| doc_id < target);
+        self.cursor.advance_to(target);
     }
 
     /// Upper bound on the contribution of any posting in the cursor's current
     /// block.
     fn block_bound(&self) -> f32 {
-        self.block_max[self.position / BLOCK_SIZE]
+        self.cursor.block_bound()
     }
 
     /// Doc id of the last posting in the cursor's current block.
     fn block_end(&self) -> u32 {
-        let end = ((self.position / BLOCK_SIZE + 1) * BLOCK_SIZE).min(self.postings.len());
-        self.postings[end - 1].0
+        self.cursor.block_end()
     }
 }
 
@@ -242,12 +217,21 @@ fn below_threshold(bound: f64, threshold: f32) -> bool {
     bound < f64::from(threshold) - slack
 }
 
-/// Builds one cursor per query-term occurrence that exists in the index.
-fn term_cursors(bm25: &Bm25<'_>, query_terms: &[String]) -> Vec<TermCursor> {
+/// Builds one cursor per query-term occurrence that exists in the source.
+fn term_cursors<'a, S: PostingsSource>(
+    source: &'a S,
+    params: Bm25Params,
+    query_terms: &[String],
+) -> Vec<PruneCursor<S::Cursor<'a>>> {
+    let bm25 = Bm25::new(source, params);
     query_terms
         .iter()
         .enumerate()
-        .filter_map(|(term_index, term)| TermCursor::new(term_index, bm25.score_term(term)))
+        .filter_map(|(term_index, term)| {
+            let idf = bm25.idf(term);
+            let cursor = source.bm25_cursor(term, idf, params)?;
+            Some(PruneCursor::new(term_index, cursor))
+        })
         .collect()
 }
 
@@ -261,7 +245,7 @@ fn canonical_score(mut contributions: Vec<(usize, f32)>) -> f32 {
 }
 
 /// Advances every cursor positioned at `doc_id`.
-fn advance_at(cursors: &mut [TermCursor], doc_id: u32) {
+fn advance_at<C: TermCursor>(cursors: &mut [PruneCursor<C>], doc_id: u32) {
     for cursor in cursors {
         if !cursor.is_exhausted() && cursor.doc_id() == doc_id {
             cursor.advance();
@@ -277,15 +261,15 @@ fn advance_at(cursors: &mut [TermCursor], doc_id: u32) {
 /// straight to the pivot. When the pivot is the smallest current document,
 /// that document is scored and every cursor at it advances.
 #[derive(Debug, Clone, Copy)]
-pub struct Wand<'a> {
-    index: &'a InMemoryIndex,
+pub struct Wand<'a, S: PostingsSource = InMemoryIndex> {
+    index: &'a S,
     params: Bm25Params,
 }
 
-impl<'a> Wand<'a> {
+impl<'a, S: PostingsSource> Wand<'a, S> {
     /// Creates a WAND retriever.
     #[must_use]
-    pub const fn new(index: &'a InMemoryIndex, params: Bm25Params) -> Self {
+    pub const fn new(index: &'a S, params: Bm25Params) -> Self {
         Self { index, params }
     }
 
@@ -319,8 +303,7 @@ impl<'a> Wand<'a> {
         query_terms: &[String],
         k: usize,
     ) -> (Vec<ScoredDoc>, PruningStats) {
-        let bm25 = Bm25::new(self.index, self.params);
-        let mut cursors = term_cursors(&bm25, query_terms);
+        let mut cursors = term_cursors(self.index, self.params, query_terms);
         let mut top = TopK::new(k);
         let mut stats = PruningStats::default();
         if k == 0 || cursors.is_empty() {
@@ -351,7 +334,7 @@ impl<'a> Wand<'a> {
             let first = cursors
                 .iter()
                 .find(|cursor| !cursor.is_exhausted())
-                .map(TermCursor::doc_id);
+                .map(PruneCursor::doc_id);
             if first == Some(pivot) {
                 let contributions = cursors
                     .iter()
@@ -381,15 +364,15 @@ impl<'a> Wand<'a> {
 /// partial score plus their bounds can reach the threshold. The split is
 /// recomputed whenever the threshold rises.
 #[derive(Debug, Clone, Copy)]
-pub struct MaxScore<'a> {
-    index: &'a InMemoryIndex,
+pub struct MaxScore<'a, S: PostingsSource = InMemoryIndex> {
+    index: &'a S,
     params: Bm25Params,
 }
 
-impl<'a> MaxScore<'a> {
+impl<'a, S: PostingsSource> MaxScore<'a, S> {
     /// Creates a `MaxScore` retriever.
     #[must_use]
-    pub const fn new(index: &'a InMemoryIndex, params: Bm25Params) -> Self {
+    pub const fn new(index: &'a S, params: Bm25Params) -> Self {
         Self { index, params }
     }
 
@@ -406,8 +389,7 @@ impl<'a> MaxScore<'a> {
         query_terms: &[String],
         k: usize,
     ) -> (Vec<ScoredDoc>, PruningStats) {
-        let bm25 = Bm25::new(self.index, self.params);
-        let mut cursors = term_cursors(&bm25, query_terms);
+        let mut cursors = term_cursors(self.index, self.params, query_terms);
         let mut top = TopK::new(k);
         let mut stats = PruningStats::default();
         if k == 0 || cursors.is_empty() {
@@ -428,7 +410,7 @@ impl<'a> MaxScore<'a> {
         while let Some(candidate) = cursors
             .iter()
             .filter(|cursor| !cursor.is_exhausted())
-            .map(TermCursor::doc_id)
+            .map(PruneCursor::doc_id)
             .min()
         {
             let threshold = top.threshold();
@@ -479,20 +461,20 @@ impl<'a> MaxScore<'a> {
 ///
 /// The pivot logic of [`Wand`] plus a block-level bound: when the pivot is the
 /// smallest current document, the contribution of every cursor at it is
-/// bounded by the maximum of its current [`BLOCK_SIZE`]-posting block instead
-/// of by the maximum of the whole posting list. When that tighter bound cannot
-/// reach the threshold, the document is not scored: the cursors at it either
-/// jump past the earliest block boundary or just drop the document.
+/// bounded by the maximum of its current block instead of by the maximum of
+/// the whole posting list. When that tighter bound cannot reach the threshold,
+/// the document is not scored: the cursors at it either jump past the earliest
+/// block boundary or just drop the document.
 #[derive(Debug, Clone, Copy)]
-pub struct BlockMaxWand<'a> {
-    index: &'a InMemoryIndex,
+pub struct BlockMaxWand<'a, S: PostingsSource = InMemoryIndex> {
+    index: &'a S,
     params: Bm25Params,
 }
 
-impl<'a> BlockMaxWand<'a> {
+impl<'a, S: PostingsSource> BlockMaxWand<'a, S> {
     /// Creates a Block-Max WAND retriever.
     #[must_use]
-    pub const fn new(index: &'a InMemoryIndex, params: Bm25Params) -> Self {
+    pub const fn new(index: &'a S, params: Bm25Params) -> Self {
         Self { index, params }
     }
 
@@ -509,8 +491,7 @@ impl<'a> BlockMaxWand<'a> {
         query_terms: &[String],
         k: usize,
     ) -> (Vec<ScoredDoc>, PruningStats) {
-        let bm25 = Bm25::new(self.index, self.params);
-        let mut cursors = term_cursors(&bm25, query_terms);
+        let mut cursors = term_cursors(self.index, self.params, query_terms);
         let mut top = TopK::new(k);
         let mut stats = PruningStats::default();
         if k == 0 || cursors.is_empty() {
@@ -543,7 +524,7 @@ impl<'a> BlockMaxWand<'a> {
             let first = cursors
                 .iter()
                 .find(|cursor| !cursor.is_exhausted())
-                .map(TermCursor::doc_id);
+                .map(PruneCursor::doc_id);
             if first != Some(pivot) {
                 for cursor in &mut cursors {
                     if !cursor.is_exhausted() && cursor.doc_id() < pivot {
@@ -580,7 +561,7 @@ impl<'a> BlockMaxWand<'a> {
                     let target = cursors
                         .iter()
                         .filter(|cursor| !cursor.is_exhausted() && cursor.doc_id() == pivot)
-                        .map(TermCursor::block_end)
+                        .map(PruneCursor::block_end)
                         .min()
                         .map_or(pivot, |end| end.saturating_add(1));
                     for cursor in &mut cursors {

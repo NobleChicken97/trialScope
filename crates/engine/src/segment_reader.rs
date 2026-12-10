@@ -693,7 +693,15 @@ impl SegmentReader {
     }
 
     /// Bounds-checked byte slice of `entry`'s posting list inside the mapping.
-    fn posting_slice(&self, entry: &TermEntry) -> Result<&[u8], SegmentError> {
+    ///
+    /// A block cursor decodes one `byte_offset` range of this slice at a time
+    /// instead of the whole list.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SegmentError::Corrupt`] when the dictionary range is outside
+    /// the posting section.
+    pub fn posting_slice(&self, entry: &TermEntry) -> Result<&[u8], SegmentError> {
         let start = to_usize(entry.posting_offset)?;
         let len = to_usize(entry.posting_len)?;
         let offset = self
@@ -750,6 +758,125 @@ impl SegmentReader {
             return BlockIndex::default();
         };
         BlockIndex::from_blocks(blocks.to_vec())
+    }
+
+    /// Block metadata of `term` as a borrowed slice (no copy), or an empty
+    /// slice when the term is absent.
+    ///
+    /// This is what the segment Block-Max WAND cursor reads: the raw
+    /// `max_tf` / `min_doc_len` statistics become a query-time block bound
+    /// without touching the postings.
+    #[must_use]
+    pub fn blocks_for_term(&self, term: &str) -> &[BlockMeta] {
+        let Some(index) = self.term_index(term) else {
+            return &[];
+        };
+        self.blocks
+            .get(self.block_starts[index]..self.block_starts[index + 1])
+            .unwrap_or(&[])
+    }
+
+    /// Decodes one [`POSTINGS_PER_BLOCK`]-posting block of `term` into
+    /// `(doc_id, tf)` pairs.
+    ///
+    /// The block is addressed by its byte offset (stored in the block
+    /// metadata), and its first document id is taken from
+    /// [`BlockMeta::first_doc_id`]; the first stored delta is the gap from the
+    /// previous block and is therefore ignored. That is what makes blocks
+    /// independently addressable without decoding the preceding ones.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SegmentError`] when the term is absent, the block index is
+    /// out of range, or the block bytes are malformed.
+    pub fn decode_block(
+        &self,
+        entry: &TermEntry,
+        block: usize,
+    ) -> Result<Vec<(u32, u32)>, SegmentError> {
+        let bytes = self.posting_slice(entry)?;
+        let blocks = self.blocks_for_entry(entry);
+        let Some(meta) = blocks.get(block) else {
+            return Err(SegmentError::Corrupt("block index is out of range"));
+        };
+        let end = blocks
+            .get(block + 1)
+            .map_or(bytes.len(), |next| next.byte_offset);
+        let slice = bytes
+            .get(meta.byte_offset..end)
+            .ok_or(SegmentError::Corrupt(
+                "posting block is outside the section",
+            ))?;
+        crate::postings::decode_block(slice, meta.first_doc_id, entry.has_positions)
+            .map_err(SegmentError::from)
+    }
+
+    /// Decodes one posting block of `term` including token positions.
+    ///
+    /// Terms stored without positions yield one `(doc_id, Vec::new())` pair
+    /// per posting; callers checking phrase adjacency must verify
+    /// [`TermEntry::has_positions`] first.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`decode_block`](Self::decode_block).
+    pub fn decode_block_with_positions(
+        &self,
+        entry: &TermEntry,
+        block: usize,
+    ) -> Result<Vec<(u32, Vec<u32>)>, SegmentError> {
+        let bytes = self.posting_slice(entry)?;
+        let blocks = self.blocks_for_entry(entry);
+        let Some(meta) = blocks.get(block) else {
+            return Err(SegmentError::Corrupt("block index is out of range"));
+        };
+        let end = blocks
+            .get(block + 1)
+            .map_or(bytes.len(), |next| next.byte_offset);
+        let slice = bytes
+            .get(meta.byte_offset..end)
+            .ok_or(SegmentError::Corrupt(
+                "posting block is outside the section",
+            ))?;
+        crate::postings::decode_block_with_positions(slice, meta.first_doc_id)
+            .map_err(SegmentError::from)
+    }
+
+    /// Decodes only the document ids of `term`, skipping term frequencies and
+    /// positions.
+    ///
+    /// Used by the document-frequency union scan, which never needs the
+    /// statistics: skipping the position varints is what makes an exact global
+    /// df pass cheap enough to run once per term.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SegmentError::Decode`] when the posting bytes are malformed
+    /// and [`SegmentError::Corrupt`] when the decoded count disagrees with the
+    /// dictionary.
+    pub fn posting_doc_ids(&self, term: &str) -> Result<Vec<u32>, SegmentError> {
+        let Some(entry) = self.term(term) else {
+            return Ok(Vec::new());
+        };
+        let slice = self.posting_slice(entry)?;
+        let doc_ids = crate::postings::decode_doc_ids(slice, entry.has_positions)
+            .map_err(SegmentError::from)?;
+        let count = u32::try_from(doc_ids.len())
+            .map_err(|_| SegmentError::Corrupt("posting list is longer than u32::MAX"))?;
+        if count != entry.doc_freq {
+            return Err(SegmentError::Corrupt(
+                "document frequency does not match the posting list",
+            ));
+        }
+        Ok(doc_ids)
+    }
+
+    /// Block metadata belonging to `entry`.
+    ///
+    /// Looks the entry up by its term bytes; the cursor calls this once per
+    /// segment and then decodes blocks by index.
+    fn blocks_for_entry(&self, entry: &TermEntry) -> &[BlockMeta] {
+        self.blocks_for_term(&entry.term)
     }
 }
 

@@ -41,6 +41,7 @@ use std::collections::{BTreeMap, BinaryHeap};
 
 use crate::index::InMemoryIndex;
 use crate::query::Query;
+use crate::source::{PostingsSource, TermCursor};
 
 /// BM25 free parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -76,17 +77,22 @@ pub struct ScoredDoc {
     pub score: f32,
 }
 
-/// BM25 scorer over an [`InMemoryIndex`].
+/// BM25 scorer over any [`PostingsSource`].
+///
+/// The default source is the [`InMemoryIndex`] reference implementation, so
+/// existing call sites (`Bm25::new(&index, params)`) keep compiling; the
+/// generic parameter is what lets the same scorer run over the segment-backed
+/// [`crate::segment_index::SegmentIndex`].
 #[derive(Debug, Clone, Copy)]
-pub struct Bm25<'a> {
-    index: &'a InMemoryIndex,
+pub struct Bm25<'a, S: PostingsSource = InMemoryIndex> {
+    index: &'a S,
     params: Bm25Params,
 }
 
-impl<'a> Bm25<'a> {
+impl<'a, S: PostingsSource> Bm25<'a, S> {
     /// Creates a scorer with explicit parameters.
     #[must_use]
-    pub const fn new(index: &'a InMemoryIndex, params: Bm25Params) -> Self {
+    pub const fn new(index: &'a S, params: Bm25Params) -> Self {
         Self { index, params }
     }
 
@@ -99,16 +105,11 @@ impl<'a> Bm25<'a> {
     /// Inverse document frequency of `term`; `0.0` for terms not in the
     /// index.
     #[must_use]
-    #[allow(clippy::cast_precision_loss)] // Document counts stay far below 2^24; f32 is the scoring type.
     pub fn idf(&self, term: &str) -> f32 {
-        let doc_count = self.index.doc_count();
-        let df = self.index.document_frequency(term);
-        if df == 0 || doc_count == 0 {
-            return 0.0;
-        }
-        let n = doc_count as f32;
-        let df = df as f32;
-        (1.0 + (n - df + 0.5) / (df + 0.5)).ln()
+        crate::scoring::inverse_document_frequency(
+            self.index.doc_count(),
+            self.index.document_frequency(term),
+        )
     }
 
     /// Scores every document containing `term`.
@@ -117,30 +118,18 @@ impl<'a> Bm25<'a> {
     /// per-term contributions are what an explanation view displays and what
     /// [`search`](Self::search) sums.
     #[must_use]
-    #[allow(clippy::cast_precision_loss)] // Term frequencies and lengths stay far below 2^24; f32 is the scoring type.
     pub fn score_term(&self, term: &str) -> Vec<(u32, f32)> {
-        let postings = self.index.postings(term);
-        if postings.is_empty() {
-            return Vec::new();
-        }
         let idf = self.idf(term);
-        let average_length = self.index.average_document_length();
-        let Bm25Params { k1, b } = self.params;
-
-        postings
-            .iter()
-            .filter_map(|posting| {
-                let length = self.index.doc_length(posting.doc_id)?;
-                let tf = posting.tf as f32;
-                let length_norm = if average_length > 0.0 {
-                    1.0 - b + b * (length as f32 / average_length)
-                } else {
-                    1.0
-                };
-                let contribution = idf * tf * (k1 + 1.0) / (tf + k1 * length_norm);
-                Some((posting.doc_id, contribution))
-            })
-            .collect()
+        let Some(mut cursor) = self.index.bm25_cursor(term, idf, self.params) else {
+            return Vec::new();
+        };
+        let mut scores = Vec::new();
+        while let Some(doc_id) = cursor.doc_id() {
+            let (contribution, _) = cursor.contribution();
+            scores.push((doc_id, contribution));
+            cursor.advance();
+        }
+        scores
     }
 
     /// Upper bound on the BM25 contribution of one posting block.
@@ -160,22 +149,61 @@ impl<'a> Bm25<'a> {
     /// Returns `None` when either statistic is unknown (`0`): a caller must
     /// then fall back to the term's own maximum.
     #[must_use]
-    #[allow(clippy::cast_precision_loss)] // Term frequencies and lengths stay far below 2^24.
     pub fn block_max_score(&self, idf: f32, max_tf: u32, min_doc_len: u32) -> Option<f32> {
         if max_tf == 0 || min_doc_len == 0 {
             return None;
         }
         let average_length = self.index.average_document_length();
         let Bm25Params { k1, b } = self.params;
-        let tf = max_tf as f32;
-        let length_norm = if average_length > 0.0 {
-            1.0 - b + b * (min_doc_len as f32 / average_length)
-        } else {
-            1.0
-        };
-        Some(idf * tf * (k1 + 1.0) / (tf + k1 * length_norm))
+        Some(crate::scoring::block_contribution(
+            1.0,
+            idf,
+            max_tf,
+            min_doc_len,
+            k1,
+            b,
+            average_length,
+        ))
     }
 
+    /// Returns the `k` highest-scoring documents for `query_terms`.
+    ///
+    /// Ordering is deterministic: score descending, then document ID
+    /// ascending. Repeated query terms are scored once per occurrence.
+    /// Selection uses a bounded min-heap, so memory beyond the accumulated
+    /// scores is `O(k)`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use browspriv_engine::bm25::{Bm25, Bm25Params};
+    /// use browspriv_engine::index::InMemoryIndex;
+    ///
+    /// let mut index = InMemoryIndex::new();
+    /// index.add_document(1, "asthma inhaler");
+    /// index.add_document(2, "asthma control study");
+    ///
+    /// let query = vec!["asthma".to_string()];
+    /// let results = Bm25::new(&index, Bm25Params::default()).search(&query, 2);
+    /// assert_eq!(results.len(), 2);
+    /// assert!(results[0].score >= results[1].score);
+    /// ```
+    #[must_use]
+    pub fn search(&self, query_terms: &[String], k: usize) -> Vec<ScoredDoc> {
+        if k == 0 || query_terms.is_empty() {
+            return Vec::new();
+        }
+        let mut scores: BTreeMap<u32, f32> = BTreeMap::new();
+        for term in query_terms {
+            for (doc_id, contribution) in self.score_term(term) {
+                *scores.entry(doc_id).or_insert(0.0) += contribution;
+            }
+        }
+        top_k(&scores, k)
+    }
+}
+
+impl Bm25<'_, InMemoryIndex> {
     /// Scores every document containing the phrase `terms` consecutively.
     ///
     /// The contribution is `pf * sum(idf(t))`: the number of exact phrase
@@ -226,33 +254,6 @@ impl<'a> Bm25<'a> {
             }
         }
         top_k(&scores, k)
-    }
-
-    /// Returns the `k` highest-scoring documents for `query_terms`.
-    ///
-    /// Ordering is deterministic: score descending, then document ID
-    /// ascending. Repeated query terms are scored once per occurrence.
-    /// Selection uses a bounded min-heap, so memory beyond the accumulated
-    /// scores is `O(k)`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use browspriv_engine::bm25::{Bm25, Bm25Params};
-    /// use browspriv_engine::index::InMemoryIndex;
-    ///
-    /// let mut index = InMemoryIndex::new();
-    /// index.add_document(1, "asthma inhaler");
-    /// index.add_document(2, "asthma control study");
-    ///
-    /// let query = vec!["asthma".to_string()];
-    /// let results = Bm25::new(&index, Bm25Params::default()).search(&query, 2);
-    /// assert_eq!(results.len(), 2);
-    /// assert!(results[0].score >= results[1].score);
-    /// ```
-    #[must_use]
-    pub fn search(&self, query_terms: &[String], k: usize) -> Vec<ScoredDoc> {
-        self.search_with_phrases(query_terms, &[], k)
     }
 
     /// Scores the positive free-text clauses of a parsed `query`.

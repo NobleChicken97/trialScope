@@ -1,8 +1,9 @@
-# CP-SERVING - stage 0 (timings, query planner, sidecar pages) and stage 1 (engine move)
+# CP-SERVING - stages 0-2 (timings/planner/sidecar, engine move, PostingsSource)
 
-Date: 2026-12-10. Scope: stages 0 and 1 of
-`docs/research/SERVING-ARCHITECTURE.md` only. Stage 2 (the `PostingsSource`
-trait, generic scorers, `DfCache`) was not started.
+Dates: 2026-12-10 (stages 0 and 1), 2026-12-11 (stage 2). Scope: stages 0,
+1 and 2 of `docs/research/SERVING-ARCHITECTURE.md`. Stage 2 (the
+`PostingsSource` trait, generic scorers, exact `DfCache`, segment block
+cursors and the server swap) is section 7.
 
 Environment: WSL2 Ubuntu, 8 vCPU, 7 GiB RAM (plus an 8 GiB swapfile present on
 the host; swap use was ~30 MB before the measured rounds), Rust 1.100.1. Every
@@ -276,3 +277,332 @@ Default behaviour when the new env vars are unset: timings off; planner **on**
 6. Snippet reads: after the sidecar release, up to 10 record reads cost
    3-25 ms depending on which pages are already re-cached; acceptable for
    now, batchable later.
+
+## 7. Stage 2 - one `PostingsSource`, block cursors, served Block-Max WAND
+
+Date: 2026-12-11. Scope: stage 2 of
+`docs/research/SERVING-ARCHITECTURE.md` (the trait, generic scorers, the exact
+document-frequency cache, the segment source and the server swap). Stage 3
+(segment differential as a separate checkpoint) is folded in here because the
+trait cannot be proven without it; stage 4's phrase cursor and stage 5's server
+swap ship with it, because the stage-0 measurement showed the phrase path and
+the server's duplicate retriever were part of the same tail.
+
+Environment unchanged: WSL2 Ubuntu, 8 vCPU, 7 GiB RAM, Rust 1.100.1, the same
+25-segment 1,151.1 MiB index from stage 1 (`data/indexes/full`).
+
+### 7.1 What ships
+
+New engine modules:
+
+- `crates/engine/src/source.rs` - `PostingsSource`, `TermCursor`,
+  `TermContribution`, `CursorStats`, `SourceError`, the exact `DfCache`, and
+  the `InMemoryIndex` implementation (cursors borrow the existing
+  `&[Posting]` slices, zero copy).
+- `crates/engine/src/segment_index.rs` - `SegmentIndex` over `&[SegmentReader]`
+  with contiguous document ranges, a block-at-a-time `SegmentTermCursor`, the
+  exact global-df union scan, the phrase scan and the startup prewarm.
+- `crates/engine/src/bm25f_retriever.rs` - the served BM25F retriever:
+  document-at-a-time Block-Max WAND over any source, required/negated sets, a
+  pre-filter closure, explanations and phase counters.
+- `crates/engine/src/scoring.rs` - `inverse_document_frequency`,
+  `length_norm`, `saturation`, `contribution`, `block_contribution`, the one
+  formula every path evaluates.
+
+Generic refactor: `Bm25`, `Bm25f`, `Wand`, `MaxScore` and `BlockMaxWand` are
+now generic over `S: PostingsSource` with `InMemoryIndex` as the default type
+parameter, so every existing call site (`beir_eval`, `rerank_eval`, the
+engine's own tests) compiles unchanged. The 100k differential runs through
+the generic pruning code, which is the proof the refactor is mechanical.
+
+Reader additions (no format change): `SegmentReader::blocks_for_term`,
+`posting_slice`, `decode_block`, `decode_block_with_positions`,
+`posting_doc_ids`; the codec gains `decode_block`,
+`decode_block_with_positions` and `decode_doc_ids`. Blocks are addressed by the
+byte offset and first document id already stored in `BlockMeta`, so a cursor
+decodes a block without reading the blocks before it.
+
+Deleted from `crates/server/src/search.rs`: `Retriever`, its `TermCursor`,
+`merged_field_postings`, `merge_postings`, `merged_frequencies`, `DocBitmap`,
+`HitKey`/`RankedHit`/`TopK`, `inverse_document_frequency`,
+`exact_phrase_matches`, `filler_token`. Kept: the planner, metadata and
+attribute filters, explanation mapping, snippets, the reranker, the query
+cache, the swap and the record sidecar. `search.rs` fell from 3,310 to 2,562
+lines while gaining the engine call and the new stage counters.
+
+### 7.2 Design
+
+#### 7.2.1 The seam
+
+```text
+PostingsSource::bm25f_cursor(term, fields, query_weight, idf, params, weights)
+        -> TermCursor { doc_id, advance, advance_to, contribution,
+                        upper_bound, block_bound, block_end,
+                        explain, matched_fields, stats, error }
+```
+
+The bound contract is stated in the trait: at any document `d`, `block_bound`
+dominates every document from `d` through `block_end`, and `upper_bound`
+dominates the whole list. Every pruning decision relies on it and nowhere else.
+
+`InMemoryIndex` implements the trait with borrowed slices; the segment source
+implements it by decoding one 128-posting block per field at a time. The same
+`Bm25f` scorer and the same pivot loop therefore run over both, which is what
+makes served and evaluated ranking one path.
+
+#### 7.2.2 Segments hold contiguous, ascending ranges
+
+The builder requires dense, increasing document ids and flushes in document
+order, so a term's postings across segments are globally sorted and disjoint: a
+cursor walks the current segment, then the next, with whole-segment skips. No
+k-way merge exists.
+
+One format detail surfaced here and is worth recording: the v3 header stores
+the **cumulative** document count at flush time, not the segment's own count.
+Segment `s` therefore covers `[segment[s-1].doc_count, segment[s].doc_count)`.
+`SegmentIndex::new` derives the ranges that way and validates that their total
+equals the store's field-length table; a mismatch now fails server startup.
+
+#### 7.2.3 Exact global document frequency
+
+The dictionary has per-field `doc_freq` only; IDF needs the union over fields.
+`DfCache` computes the exact union once per term: one streaming pass over the
+term's field lists, document ids into a reusable bitset, one `popcount`. The
+cache is bounded (65,536 terms, cleared as a whole when full), in memory, keyed
+by the `AppState` it lives in, and never logged or persisted, so a swap installs
+a fresh one.
+
+At startup the server prewarms the top 4,096 terms **per segment** by posting
+volume: 4,581 distinct terms covering 6,846,308 postings, 20.4-36.4 s depending
+on page-cache state. That is a one-time startup cost and it doubles as the
+index's page-cache warmup. Measured effect: every df lookup of the 10-query set
+was a cache hit (`df_scans 0`, `df_hits 44` across the 11 stage lines).
+
+The dictionary alone cannot produce this number: a union needs the document
+ids, so a "compute every term at open" variant would need ~8.5M string-keyed
+entries in memory (hundreds of MB, over the idle budget) or a new on-disk
+artifact. The lazy cache plus prewarm keeps the format untouched and the memory
+bounded; a sidecar remains a separate, explicit decision.
+
+#### 7.2.4 Block-Max WAND data is already on disk
+
+v3 stores, per 128-posting block of every field/term: `first_doc_id`,
+`byte_offset`, `max_tf`, `min_doc_len`. `BlockMeta` is unchanged. The cursor
+turns `max_tf`/`min_doc_len` into a query-time bound with the same formula
+BM25F scores with (`block_contribution`), per field, and sums the fields for a
+document. There is no format change, no new field, and `FORMAT_VERSION` is
+still 3.
+
+The term's global upper bound is computed over **every segment's** block
+metadata at cursor construction (one metadata walk per term and field, no
+posting decode). A first version used the current segment's blocks only; the
+differential caught it (section 7.4).
+
+The pivot uses term-level bounds; block-level bounds drive the block skip
+(`block_bound < threshold` for the pivot, `skip_bound < threshold` for the
+whole range that keeps the same blocks). This is WAND plus block skipping, not
+the full Block-Max WAND pivot of Ding & Suel; section 7.7 says why that matters
+for the long-query tail.
+
+#### 7.2.5 Phrases
+
+The synthetic `InMemoryIndex` per request is gone. A phrase is materialised
+once from field-local positions: for each position-storing field and segment,
+the phrase terms' position lists are intersected by document, the positions are
+interleaved in order, and consecutive runs are counted. Occurrences may
+overlap; the contribution stays `occurrences * sum(idf)`; the reported field is
+the first matching field in snippet-priority order. The phrase cursor is also
+its own required set (a document without the phrase is not at the cursor), so
+one positions pass serves both scoring and the requirement.
+
+`"breast cancer"` fell from **312.5 ms to 33.6-35.3 ms** (the stage-0 path
+built and tokenised synthetic text for every candidate document).
+
+#### 7.2.6 The server
+
+`rank_candidates` parses and plans, expands clauses into the engine's
+`QueryPlan`, builds a `SegmentIndex` from the request's `Arc<AppState>`
+snapshot, and calls `retrieve` with an `accept` closure that runs the metadata
+filters, the attribute pre-filter and the record-derived country filter. The
+engine applies required/negated sets before the top-k offer, so the threshold
+only reflects returnable documents, exactly as before. Post-filter mode keeps
+ranking `POST_FILTER_POOL = 1000` documents before filtering.
+
+Explanations map `TermContribution` to `TermExplanation` (field names from the
+indexer's `Field`), and the contributions still sum to the returned score.
+Stage timings keep their field names and gain `blocks`, `docs_scored`,
+`df_scans`, `df_hits`, `explain_us`; `merge_us` is structurally zero now.
+
+The WAND loop caches each cursor's current document once per iteration and
+orders cursor indices instead of re-reading `doc_id()` in every comparison.
+That change alone took the long class from 250/574/254 ms to 155/339/159 ms,
+about 1.65x.
+
+### 7.3 One relevance change, stated plainly
+
+A term that comes from a field filter (`condition:`, `intervention:`,
+`title:`) now gets the **global union** IDF, like every other term, instead of
+an IDF computed over the filter's fields only. The old `Retriever` built the
+document frequency from the field subset the spec named, which gave such terms
+a higher IDF than the offline evaluator (which always uses the combined
+postings). Free-text terms were unaffected (they already used all fields). This
+is a correction toward served == evaluated, not an optimisation; it changes
+scores for field-filter queries. No judged fixture uses field filters, so there
+is no nDCG evidence for it here, and the parity tests pin the free-text path
+only. It should be confirmed on the judged corpus before stage 6 tuning.
+
+### 7.4 Two bugs the segment differential found
+
+Both were caught by `crates/engine/tests/segment_parity.rs`, which compares the
+segment source against the in-memory reference on 2,000 random queries and
+checks every cursor bound against every posting it covers.
+
+1. **A per-segment term bound is not a bound.** The cursor's `upper_bound` was
+   computed from the first segment that held the term. Later segments can hold
+   a larger `max_tf` or a shorter document, so WAND skipped documents that
+   belonged in the top-k (`"beta"` ranked doc 18 over doc 21 at k=1). Fixed by
+   walking every segment's block metadata once per cursor. The differential
+   that reproduced it now passes; the identical mistake in another cursor
+   implementation would be caught the same way.
+2. **A stale posting after the last segment.** When a cursor jumped to a
+   document the term did not reach, `advance_to` could leave the last decoded
+   posting in place after the term disappeared from the remaining segments,
+   so the cursor never advanced again (an infinite loop on a multi-segment
+   fixture). Fixed by clearing the cursor's state when no later segment holds
+   the term; the loop guard that found it was removed with the fix.
+
+### 7.5 Correctness evidence
+
+| Check | Command | Result |
+|---|---|---|
+| Formatting | `cargo fmt --all -- --check` | pass |
+| Lints | `cargo clippy --workspace --all-targets -- -D warnings` | pass |
+| Workspace tests | `cargo test --workspace` | green: engine 161 (1 ignored), server 147, segment parity 4, HTTP relevance 2, all other binaries green |
+| Server parity | `cargo test -p browspriv-server --test http_relevance` | 2 passed: served == offline on nfcorpus and scifact, 0 differing queries, 0 score mismatches |
+| Engine reference parity | `cargo test -p browspriv-server --lib ranking_matches_the_engine_bm25f_reference` | pass (same order, scores within 1e-5) |
+| Engine differential | `cargo test --release -p browspriv-engine -- --ignored` | 100,000 randomized queries vs exhaustive: 0 mismatches (28.5 s) |
+| Segment differential | `cargo test -p browspriv-engine --test segment_parity` | 4 passed: cursor stream == stored postings, every bound dominates its postings, 2,000-query segment-vs-memory differential, exact union df (20, not the 40 per-field sum) |
+| Index format | `FORMAT_VERSION`, `POSTINGS_PER_BLOCK`, writer | still 3 and 128; no writer code changed in this stage; reader accessors only |
+| Swap | `swap::tests` inside the workspace run | 3 passed (concurrent readers across swap, failed reload keeps the old index, rollback) |
+| v2 read compatibility | server on `data/indexes/v2` (9k, format 2) + `data/parsed/v1` | 200 on a plain and a quoted query, 3 hits each, 2.1-4.8 ms |
+| Privacy | stage line and prewarm line content | counters only; a grep of a measured round's log for query terms (`breast`, `diabetes`, `melanoma`, `pembrolizumab`, ...) returns 0 matches |
+
+### 7.6 615k measurement
+
+Protocol identical to section 2: a fresh server per round, one warmup search
+(`cardiology`, not in the set), then 10 sequential distinct requests against an
+empty cache: 5 short searches (identical text to stage 0), 3 long
+natural-language searches, 2 match profiles. k=10, no reranker, planner on,
+record-sidecar pages released, Block-Max WAND on. The long query texts were
+never recorded (the privacy rule), so the three long queries here are new ones
+of the same shape: 13-18 tokens mixing stopwords with clinical terms.
+
+| Round | Server variant | all p50 | all p95 | search p50 | search p95 |
+|---|---|---:|---:|---:|---:|
+| stage-0 after 2 (2026-12-10 binary) | planner on | 79.0 | 1,369.6 | 79.0 | 854.0 |
+| 2c | stage 2, planner on | **33.8** | **936.7** | **33.8** | **339.4** |
+| 2d | stage 2, repeat | 35.1 | 911.2 | 35.1 | 338.4 |
+| 2e | stage 2, `BROWS_PRIV_MAX_DF_FRACTION=0.05` (measurement only) | 35.0 | 905.6 | 35.0 | 122.6 |
+
+The all-request p95 is the first match request in every round; its candidate
+search is 75-77 ms (round 2c/2d stage line), down from ~257 ms at stage 0, and
+the rest is the one-time concept dictionary plus eligibility evaluation, which
+stage 2 does not touch.
+
+#### Identical short queries
+
+| Query | stage-0 after 2 | 2c | 2d |
+|---|---:|---:|---:|
+| `diabetes` | 32.2 | 23.5 | 23.5 |
+| `melanoma` | 9.9 | 9.9 | 10.4 |
+| `asthma` | 15.9 | 12.1 | 13.5 |
+| `heart failure` | 78.3 | 34.0 | 34.9 |
+| `"breast cancer"` | 312.5 | 33.6 | 35.3 |
+| **p50 / p95 of the five** | 32.2 / 312.5 | 23.5 / 34.0 | 23.5 / 35.3 |
+
+All five short queries now meet the 40 ms gate, including the phrase query,
+which is 8.9-9.3x faster.
+
+#### Long natural-language class, by shape
+
+| Round | long 1 | long 2 | long 3 | postings decoded (long 1/2/3) |
+|---|---:|---:|---:|---:|
+| stage-0 after 2 | 853.3 | 380.0 | 420.7 | 3.85M / 2.11M / 1.51M |
+| 2c | 155.0 | 339.4 | 159.4 | 2.58M / 4.12M / 2.47M |
+| ns per posting, stage 0 / 2c | 222 / 60 | 180 / 82 | 279 / 64 | |
+
+Per posting touched the engine path is 2.5-3.5x cheaper; the class is still
+155-340 ms because the measured long queries decode 2.5-4.1M postings, and the
+pivot scores 61k-196k documents to fill k=10.
+
+#### Stage attribution (round 2c, ms; p50/p95 over the 10 lines)
+
+| Stage | p50 | p95 | Note |
+|---|---:|---:|---|
+| plan | 1.3 | 6.9 | 8 fields x 25 segments dictionary lookups per term |
+| expand | 0.0 | 0.0 | plan construction only |
+| df | 0.0 | 28.5 | required sets, cursor construction and first blocks; the phrase query is 28.5 ms of position scan |
+| decode | 3.1 | 47.4 | block decode, a subset of the score stage |
+| score | 27.9 | 310.7 | pivot loop, pre-filters and explanations (explain 0-1 ms, k<=10) |
+| snippet | 5.7 | 19.2 | record reads for <=10 results |
+| **total** | **33.8** | **339.4** | client time agrees within 1 ms |
+
+Totals over the 11 lines: 10.78M postings, 88.5k blocks, 571k documents
+scored, 0 df scans, 44 df cache hits.
+
+Memory and startup: startup 88-101 s including the 20-36 s prewarm (CP-SCALE
+measured 117.7 s at 98 segments); idle RSS 2.02 GiB, 2.16 GiB after the ten
+queries, VmHWM 2.22 GiB. CP-SCALE recorded 2.06 GiB idle and 2.28 GiB after ten
+queries, so the stage-2 process is flat to slightly lower; the plan's 1.9 GiB
+after-query target is missed by 0.26 GiB, the delta being resident index pages
+the prewarm touches plus the record mapping, not retained per-query structures.
+
+### 7.7 Verdict
+
+**The 40 ms warm p95 gate, measured with the CP-SERVING protocol over all ten
+requests, is not met: search p95 is 339.4 ms (round 2c), 338.4 ms on repeat
+(2d).** Two things are true at once:
+
+1. **The short-query class meets the gate.** Every short query, on identical
+   text, is at or below 35.3 ms (p95 34.0), and the phrase query is 9x faster
+   than stage 0. The cursor, the exact df cache and the block skip are doing
+   what stage 2 promised for that class.
+2. **One class is left: long natural-language queries.** They are 155-339 ms,
+   and the stage attribution puts 139-317 ms of that in the score stage:
+   61k-196k documents are scored per query at ~1.6-2.3 us each, because with
+   k=10 and 8-12 terms of middling-to-high document frequency the prefix of
+   term bounds reaches the low k-th score at the first cursor, so the pivot
+   degenerates to "score the lowest-document cursor's documents". Decode is
+   only 28-54 ms of the total; the cost is the number of fully scored
+   documents, not reading them.
+
+The measured lever confirms the diagnosis: lowering the planner's df cap to
+0.05 (round 2e, not a shipping change; it needs judged nDCG) removes the
+highest-frequency terms, cuts the long class to 50/123/98 ms and the decoded
+postings from 10.3M to 3.2M. Even then p95 is 122.6 ms, so planning alone does
+not close the gap.
+
+What would close it, in the order I would try:
+
+1. **Validate and ship an IDF/df floor in the planner** (stage 6's judgement
+   call): round 2e shows a 2.8-3.4x cut on the long class and no change on the
+   short queries.
+2. **True Block-Max WAND pivot selection**: accumulate block bounds in the
+   pivot scan, not only in the skip, so the pivot moves past the documents
+   whose blocks cannot reach the threshold. The format already carries the
+   data; this is the remaining algorithmic gap between "WAND + block skip" and
+   the literature's BMW.
+3. **A flatter per-document cursor**: one active block per term (merging
+   fields into a per-document tf vector) instead of per-field state, and a
+   cached `(doc, contribution)` per cursor. The loop already cut its
+   per-iteration overhead 1.65x; the remaining ~1.6-2.3 us/doc has the same
+   shape.
+4. Re-measure with the planner floor and (2)/(3) together; only then decide
+   whether 40 ms p95 is reachable for this query class or has to be restated
+   per class.
+
+The gate is not claimed. What stage 2 establishes is the structural part: one
+scoring path with two sources, an exact global IDF, block-at-a-time reads, no
+per-query posting materialisation, the duplicate retriever deleted, and parity
+(offline evaluator, HTTP judged corpus, 100k engine differential, 2k segment
+differential) green.

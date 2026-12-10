@@ -1,4 +1,4 @@
-//! BM25F scoring over the field-aware in-memory index.
+//! BM25F scoring over a field-aware posting source.
 //!
 //! BM25F extends BM25 to documents split into fields (for trials: title,
 //! summary, eligibility text, ...). A query term `t` scores document `D` as
@@ -24,6 +24,11 @@
 //! [`InMemoryIndex::add_document_fields`]. [`Bm25f::new`] takes one weight per
 //! field id, in id order; fields at or beyond the end of the weight vector
 //! score `0`.
+//!
+//! The scorer is generic over the [`PostingsSource`]: the default is the
+//! in-memory reference index, and the same code scores the segment-backed
+//! [`crate::segment_index::SegmentIndex`] — which is what makes served and
+//! evaluated ranking one scoring path.
 
 // The public names (`bm25f::Bm25f`) are part of the crate API, so the
 // module-name prefix is intentional.
@@ -33,24 +38,20 @@ use std::collections::BTreeMap;
 
 use crate::bm25::{Bm25Params, ScoredDoc, top_k};
 use crate::index::InMemoryIndex;
+use crate::source::{PostingsSource, TermCursor};
 
-/// BM25F scorer over an [`InMemoryIndex`] built with
-/// [`InMemoryIndex::add_document_fields`].
+/// BM25F scorer over any [`PostingsSource`].
 #[derive(Debug, Clone)]
-pub struct Bm25f<'a> {
-    index: &'a InMemoryIndex,
+pub struct Bm25f<'a, S: PostingsSource = InMemoryIndex> {
+    index: &'a S,
     params: Bm25Params,
     field_weights: Vec<f32>,
 }
 
-impl<'a> Bm25f<'a> {
+impl<'a, S: PostingsSource> Bm25f<'a, S> {
     /// Creates a scorer with explicit parameters and one weight per field id.
     #[must_use]
-    pub const fn new(
-        index: &'a InMemoryIndex,
-        params: Bm25Params,
-        field_weights: Vec<f32>,
-    ) -> Self {
+    pub const fn new(index: &'a S, params: Bm25Params, field_weights: Vec<f32>) -> Self {
         Self {
             index,
             params,
@@ -73,16 +74,11 @@ impl<'a> Bm25f<'a> {
     /// Inverse document frequency of `term` over the whole collection;
     /// `0.0` for terms not in the index.
     #[must_use]
-    #[allow(clippy::cast_precision_loss)] // Document counts stay far below 2^24; f32 is the scoring type.
     pub fn idf(&self, term: &str) -> f32 {
-        let doc_count = self.index.doc_count();
-        let df = self.index.document_frequency(term);
-        if df == 0 || doc_count == 0 {
-            return 0.0;
-        }
-        let n = doc_count as f32;
-        let df = df as f32;
-        (1.0 + (n - df + 0.5) / (df + 0.5)).ln()
+        crate::scoring::inverse_document_frequency(
+            self.index.doc_count(),
+            self.index.document_frequency(term),
+        )
     }
 
     /// Scores every document containing `term` in at least one weighted
@@ -90,43 +86,28 @@ impl<'a> Bm25f<'a> {
     ///
     /// Returns `(doc_id, contribution)` pairs sorted by document ID.
     #[must_use]
-    #[allow(clippy::cast_precision_loss)] // Term frequencies and lengths stay far below 2^24; f32 is the scoring type.
     pub fn score_term(&self, term: &str) -> Vec<(u32, f32)> {
-        if self.index.postings(term).is_empty() {
-            return Vec::new();
-        }
         let idf = self.idf(term);
-        let Bm25Params { k1, b } = self.params;
-        let mut scores: BTreeMap<u32, f32> = BTreeMap::new();
-
-        for (field, &weight) in self.field_weights.iter().enumerate() {
-            if weight == 0.0 {
-                continue;
-            }
-            let Ok(field) = u8::try_from(field) else {
-                break;
-            };
-            let postings = self.index.field_postings(field, term);
-            if postings.is_empty() {
-                continue;
-            }
-            let average_length = self.index.average_field_length(field);
-            for posting in postings {
-                let Some(length) = self.index.field_length(field, posting.doc_id) else {
-                    continue;
-                };
-                let tf = posting.tf as f32;
-                let length_norm = if average_length > 0.0 {
-                    1.0 - b + b * (length as f32 / average_length)
-                } else {
-                    1.0
-                };
-                let contribution = weight * idf * tf * (k1 + 1.0) / (tf + k1 * length_norm);
-                *scores.entry(posting.doc_id).or_insert(0.0) += contribution;
-            }
+        let fields: Vec<u8> = self
+            .field_weights
+            .iter()
+            .enumerate()
+            .filter(|&(_, weight)| *weight != 0.0)
+            .filter_map(|(field, _)| u8::try_from(field).ok())
+            .collect();
+        let Some(mut cursor) =
+            self.index
+                .bm25f_cursor(term, &fields, 1.0, idf, self.params, &self.field_weights)
+        else {
+            return Vec::new();
+        };
+        let mut scores = Vec::new();
+        while let Some(doc_id) = cursor.doc_id() {
+            let (contribution, _) = cursor.contribution();
+            scores.push((doc_id, contribution));
+            cursor.advance();
         }
-
-        scores.into_iter().collect()
+        scores
     }
 
     /// Returns the `k` highest-scoring documents for `query_terms`.

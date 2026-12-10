@@ -14,5 +14,14 @@ license.workspace = true
 # the reader's contract.
 memmap2 = "=0.9.12"
 
+[dev-dependencies]
+# The segment differential builds the same corpus into an on-disk index and
+# into an `InMemoryIndex` and compares the two sources. This is a dev-only
+# cycle (the indexer depends on the engine normally), which Cargo allows: a
+# dev-dependency is not part of the engine's build graph for dependents.
+browspriv-indexer = { path = "../indexer" }
+serde_json = "1"
+tempfile = "3"
+
 [lints]
 workspace = true

@@ -20,9 +20,12 @@
 //! field-weighted BM25F scorer ([`bm25f`]), the dynamic pruning retrievers
 //! ([`pruning`]), the query planner ([`planning`]), the immutable segment
 //! format definition and checksum ([`segment`]), the posting-list codec
-//! ([`postings`]), the memory-mapped segment reader ([`segment_reader`]) and
-//! the reranker model parser, scorer and feature assembly ([`rerank`]), all
-//! re-exported at the crate root.
+//! ([`postings`]), the memory-mapped segment reader ([`segment_reader`]), the
+//! posting-source abstraction with the exact document-frequency cache
+//! ([`source`]), the segment-backed source with block-at-a-time cursors
+//! ([`segment_index`]), the served BM25F Block-Max WAND retriever
+//! ([`bm25f_retriever`]) and the reranker model parser, scorer and feature
+//! assembly ([`rerank`]), all re-exported at the crate root.
 
 // Test code uses concise assertion styles that the pedantic lint set flags;
 // production code keeps the strict set.
@@ -38,6 +41,7 @@
 pub mod analysis;
 pub mod bm25;
 pub mod bm25f;
+pub mod bm25f_retriever;
 pub mod concepts;
 pub mod index;
 pub mod planning;
@@ -45,8 +49,11 @@ pub mod postings;
 pub mod pruning;
 pub mod query;
 pub mod rerank;
+pub mod scoring;
 pub mod segment;
+pub mod segment_index;
 pub mod segment_reader;
+pub mod source;
 pub mod tokenizer;
 
 #[cfg(test)]
@@ -108,6 +115,24 @@ pub use concepts::{
 /// See [`segment_reader`] for the open-time validation and the posting and
 /// block-metadata accessors.
 pub use segment_reader::{SegmentReader, TermEntry};
+
+pub use segment_index::{PrewarmStats, SegmentIndex};
+/// The posting-source seam shared by the in-memory and segment-backed indexes.
+///
+/// See [`source`] for the cursor contract and the exact document-frequency
+/// cache; [`segment_index`] for the block-at-a-time segment source.
+pub use source::{
+    CursorStats, DfCache, DfCacheStats, FIELD_SLOTS, PostingsSource, SourceError, TermContribution,
+    TermCursor,
+};
+
+/// The served BM25F Block-Max WAND retriever.
+///
+/// See [`bm25f_retriever`] for the query plan, the filter hook and the
+/// explanation output.
+pub use bm25f_retriever::{
+    PhraseQuery, QueryPlan, RankedDocument, RetrievalStats, RetrieverConfig, TermQuery, retrieve,
+};
 
 /// The segment format version this build writes and the oldest it reads.
 ///

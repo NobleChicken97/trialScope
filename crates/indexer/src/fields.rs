@@ -10,6 +10,11 @@ use serde_json::Value;
 /// Number of indexed fields.
 pub const FIELD_COUNT: usize = 8;
 
+// The engine repeats the field count for its cursor arrays (it must not depend
+// on the indexer). A drift would silently truncate field tables, so it is a
+// compile-time error rather than a runtime bug.
+const _: () = assert!(FIELD_COUNT == browspriv_engine::segment_index::FIELD_COUNT);
+
 /// One indexed field of the normalized trial record.
 ///
 /// The discriminants are stable ids and are part of the segment term

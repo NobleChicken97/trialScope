@@ -20,6 +20,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use browspriv_eligibility::RuleSet;
 use browspriv_engine::rerank::{self, Model};
+use browspriv_engine::segment_index::SegmentIndex;
+use browspriv_engine::source::DfCache;
 use browspriv_indexer::SegmentError;
 use browspriv_indexer::attributes::{Attributes, AttributesError};
 use browspriv_indexer::fields::{FIELD_COUNT, Field, for_each_token};
@@ -67,6 +69,40 @@ pub const CACHE_CAPACITY: usize = 256;
 /// Maximum heap bytes of cached result sets; the oldest entries are evicted
 /// first once it would be exceeded.
 pub const CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+/// Maximum number of terms held by the exact document-frequency cache.
+///
+/// A term costs a boxed string plus a `u32`; 65,536 entries stay in the low
+/// megabytes. When full, the cache is cleared as a whole and repopulated on
+/// demand (the startup prewarm reinstalls the terms that matter most).
+pub const DF_CACHE_ENTRIES: usize = 65_536;
+
+/// Terms prewarmed per segment at startup (stage-2 measurement lever).
+pub const DF_PREWARM_PER_SEGMENT: usize = 4_096;
+
+/// Environment variable turning the document-frequency prewarm off
+/// (`off`/`0`); any other value (or unset) keeps it on.
+pub const DF_PREWARM_ENV: &str = "BROWS_PRIV_DF_PREWARM";
+
+/// Environment variable overriding [`DF_PREWARM_PER_SEGMENT`].
+pub const DF_PREWARM_TERMS_ENV: &str = "BROWS_PRIV_DF_PREWARM_TERMS";
+
+/// Terms to prewarm per segment, honouring [`DF_PREWARM_ENV`] and
+/// [`DF_PREWARM_TERMS_ENV`].
+fn df_prewarm_terms() -> usize {
+    if std::env::var(DF_PREWARM_ENV).is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no"
+        )
+    }) {
+        return 0;
+    }
+    std::env::var(DF_PREWARM_TERMS_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(DF_PREWARM_PER_SEGMENT)
+}
 
 /// Short metadata of one trial, kept in memory for search results.
 #[derive(Debug, Clone)]
@@ -192,6 +228,14 @@ pub struct AppState {
     pub term_count: usize,
     /// Per-instance metrics registry served at `/metrics`.
     pub metrics: Arc<Metrics>,
+    /// Exact global document frequencies, per index version.
+    ///
+    /// The segment dictionary stores per-field document frequencies only;
+    /// BM25 IDF needs the union over fields. The cache computes it once per
+    /// term and lives exactly as long as this index version, so a swap gets a
+    /// fresh one. It holds public index terms only, in memory, and is never
+    /// logged.
+    pub df_cache: DfCache,
     /// Query result cache, tied to the index version through [`CacheKey`].
     cache: Mutex<QueryCache>,
 }
@@ -232,6 +276,8 @@ pub enum StateError {
     Ranking(RankingError),
     /// The manifest is missing a value or disagrees with the data on disk.
     Manifest(String),
+    /// The segment view over the index is inconsistent.
+    Source(String),
 }
 
 impl fmt::Display for StateError {
@@ -245,6 +291,7 @@ impl fmt::Display for StateError {
             Self::Rules(error) => write!(formatter, "rules error: {error}"),
             Self::Ranking(error) => write!(formatter, "ranking error: {error}"),
             Self::Manifest(message) => write!(formatter, "manifest error: {message}"),
+            Self::Source(message) => write!(formatter, "index source error: {message}"),
         }
     }
 }
@@ -259,7 +306,7 @@ impl std::error::Error for StateError {
             Self::Record(error) => Some(error),
             Self::Rules(error) => Some(error),
             Self::Ranking(error) => Some(error),
-            Self::Manifest(_) => None,
+            Self::Manifest(_) | Self::Source(_) => None,
         }
     }
 }
@@ -343,6 +390,7 @@ impl AppState {
     ///
     /// Returns [`StateError`] when the manifest, a segment, the attributes,
     /// the document store or the rules file is missing or inconsistent.
+    #[allow(clippy::too_many_lines)] // One linear load sequence; splitting it hides the order.
     pub fn load_with_ranking(
         index_dir: impl AsRef<Path>,
         store_dir: impl AsRef<Path>,
@@ -419,6 +467,30 @@ impl AppState {
             }
         });
 
+        // Exact global document frequencies, per index version. The source is
+        // constructed once here as well as per request: it validates that the
+        // segments and the field-length table describe the same collection, so
+        // an inconsistent index fails at startup, not on the first query.
+        let df_cache = DfCache::new(DF_CACHE_ENTRIES);
+        let source = SegmentIndex::new(&segments, &field_lengths, &field_avgdl, &df_cache)
+            .map_err(|error| StateError::Source(format!("{error}")))?;
+        let prewarm_terms = df_prewarm_terms();
+        if prewarm_terms > 0 {
+            // The prewarm computes the highest-volume terms now so the first
+            // query after a swap does not pay their union scans, and touches
+            // their posting pages, which every query is likely to need.
+            let started = std::time::Instant::now();
+            let prewarmed = source.prewarm(prewarm_terms);
+            eprintln!(
+                "df prewarm: {} terms, {} postings, {} ms, {} entries cached",
+                prewarmed.terms,
+                prewarmed.postings,
+                started.elapsed().as_millis(),
+                df_cache.len()
+            );
+        }
+        drop(source);
+
         let term_count = manifest
             .get("term_count")
             .and_then(|value| value.parse::<usize>().ok())
@@ -447,6 +519,7 @@ impl AppState {
             snapshot_date,
             term_count,
             metrics,
+            df_cache,
             cache: Mutex::new(QueryCache::new(CACHE_MAX_BYTES)),
         })
     }

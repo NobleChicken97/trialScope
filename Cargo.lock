@@ -74,7 +74,10 @@ version = "0.1.0"
 name = "browspriv-engine"
 version = "0.1.0"
 dependencies = [
+ "browspriv-indexer",
  "memmap2",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
