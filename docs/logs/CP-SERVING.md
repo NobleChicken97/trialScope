@@ -606,3 +606,161 @@ scoring path with two sources, an exact global IDF, block-at-a-time reads, no
 per-query posting materialisation, the duplicate retriever deleted, and parity
 (offline evaluator, HTTP judged corpus, 100k engine differential, 2k segment
 differential) green.
+
+## 8. Stage 3 - true Block-Max WAND pivot: exact, at parity, not the gap-closer
+
+Date: 2026-12-11. Scope: use the block bounds *inside* the pivot selection, not
+only in the skip, and re-measure the long natural-language class at 615k. The
+result: the pivot is genuinely block-aware and exact, and the final version is
+latency-neutral to slightly positive (long p95 median 324.4 ms vs 338.9 at
+stage 2). It does **not** reduce the number of scored documents on this
+workload, so the 40 ms gate remains unmet.
+
+### 8.1 What changed
+
+`crates/engine/src/bm25f_retriever.rs`:
+
+- `ScoredCursor` caches `block_end` and `block_bound`; `refresh_block`
+  updates them only when the cursor crosses a block, so the pivot loop does
+  not call the trait for every comparison.
+- `pivot` runs a block-aware pass and, when that pass finds no crossing, the
+  whole-list WAND pass as the exact fallback. Only the whole-list pass's
+  `None` stops the retrieval.
+- `pivot_block_max` treats the bound as a step function over document ids. It
+  changes at a cursor document and at `block_end + 1`. When the first
+  document's block bounds cannot reach the threshold, the pass sweeps the
+  block-end events in id order until the accumulated bound reaches it; the
+  first such event is the pivot. Every document below it has a smaller bound
+  and is skipped.
+- The correctness trap: sampling only the *cursor documents* is unsafe. A
+  block can end at 156 while the next posting is at 159; 159 may reach the
+  threshold even though no cursor is positioned there. The first version did
+  exactly that and the server's exhaustive differential caught it (case 60,
+  top-10 mismatch: a 4.98588 document was skipped for a 4.86307 one). The
+  block-end events close the hole. Two unit tests pin the behavior:
+  `block_pivot_samples_the_block_end_between_cursor_documents` and
+  `block_pivot_uses_block_bounds_and_falls_back_to_the_list_bound`.
+
+No format change; `FORMAT_VERSION` is still 3 and the writer is untouched.
+
+### 8.2 Correctness evidence
+
+| Check | Command | Result |
+|---|---|---|
+| Formatting | `cargo fmt --all -- --check` | pass |
+| Lints | `cargo clippy --workspace --all-targets -- -D warnings` | pass |
+| Workspace tests | `cargo test --workspace` | green: engine 163 (1 ignored), server 147, all other binaries green |
+| Engine differential | `cargo test --release -p browspriv-engine -- --ignored` | 100,000 randomized queries vs exhaustive: 0 mismatches (28.7 s) |
+| Segment differential | `cargo test -p browspriv-engine --test segment_parity` | 4 passed: cursor stream, bound dominance, 2,000-query segment-vs-memory, exact union df |
+| Server parity | `cargo test -p browspriv-server` | 147 passed, including `pruned_top_k_matches_exhaustive_ranking_with_and_without_filters`: 200 random queries x filters, 0 mismatches |
+| Index format | `FORMAT_VERSION`, writer | still 3 and 128; reader-side only |
+
+The server parity test is the one that caught the unsafe sampling; it is green
+after the block-end event sweep.
+
+### 8.3 615k measurement
+
+Protocol identical to section 7.6: a fresh server per round, one warmup search
+(`cardiology`), then the same 10 sequential distinct requests against an empty
+cache: 5 short searches, 3 long natural-language searches, 2 match profiles.
+k=10, no reranker, planner on, record-sidecar pages released, Block-Max WAND
+on. The three long query texts are the same as stage 2's (kept only in the
+local measurement script, never in the repository).
+
+| Round | short p50 | short p95 | long p50 | long p95 | search p95 |
+|---|---:|---:|---:|---:|---:|
+| 2c (stage 2) | 23.5 | 34.0 | 159.4 | 339.4 | 339.4 |
+| 2d (stage 2 repeat) | 23.5 | 35.3 | 160.6 | 338.4 | 338.4 |
+| 3m (true BMW, final) | 22.7 | 35.9 | 159.9 | 324.4 | 324.4 |
+| 3n (repeat) | 22.5 | 38.2 | 161.2 | 322.9 | 322.9 |
+| 3o (repeat) | 21.4 | 36.4 | 159.4 | 333.3 | 333.3 |
+
+Short queries still meet the 40 ms gate. The long class does not; its median
+p95 is 324.4 ms against 338.9 at stage 2, a ~4% improvement. The gain comes
+from the cached block bounds and from not re-reading the cursor on every
+advance, not from extra pruning: postings and blocks are unchanged
+(2,575,437 / 4,123,580 / 2,472,688 postings and 20,933 / 33,458 / 20,461
+blocks), and so is `docs_scored` (below).
+
+The decisive number is `docs_scored`. On the three long queries it is exactly
+the same in every round: **81,553 / 196,023 / 61,264**. The block-aware pivot
+changes which ranges are skipped on the way, not how many documents are
+scored. That is why it cannot move the score stage: the sequence of pivots is
+different but the set of documents whose bounds reach the k-th score is
+identical. Short-query `docs_scored` is identical too (97,999 / 7,940 /
+26,804 / 78,584 / 5,501).
+
+Stage attribution (round 3n, ms): score p95 306.3 (long 1/2/3: 136.3 / 306.3
+/ 135.0), decode p95 47.6 (27.6 / 47.6 / 29.0), plan p95 6.4, snippet p95
+17.6. The shape is stage 2's: 135-306 ms of the 152-323 ms long-query total
+is scoring 61k-196k documents at ~1.6-1.7 us each. Decode is 28-48 ms and is
+not the problem.
+
+A temporary diagnostic (removed before the final build) explains why the
+bounds cannot prune. On these queries `skip_block` never fires: at every
+pivot document the combined block bound is already at or above the current
+k-th score. For the long class, 63-64% of the scored documents had a bound
+margin of 20+ points above the threshold at decision time, and the average
+margin was ~40 points. The block bound is loose because `max_tf` is the
+maximum over 128 postings and `min_doc_len` is the minimum over the whole
+block: one high-tf, short document inflates the bound for the other 127.
+Tightening the bound, not reordering the pivot, is what can reduce the scored
+set.
+
+### 8.4 The df cap on judged relevance
+
+The 0.05 df cap was the latency lever from round 2e. Its quality cost was not
+measured then, so it was measured now on the full BEIR corpora (nfcorpus
+3,633 documents / 323 judged queries; scifact 5,183 / 300), with the fixture
+parameters (Porter, k1=0.9, b=0.4, `--hits 1000`), via `beir_eval` and
+`python -m eval.cli --metrics ndcg@10`:
+
+| Collection | cap 0.5 (default) | cap 0.05 | delta |
+|---|---:|---:|---:|
+| nfcorpus | 0.3091 | 0.2940 | -4.9% relative |
+| scifact | 0.6712 | 0.6456 | -3.8% relative |
+
+Both exceed the pre-registered 2% relevance gate. **The 0.05 cap should be
+rejected on quality grounds**, not merely kept as a latency option. The
+combination was also re-measured (round 3h, `BROWS_PRIV_MAX_DF_FRACTION=0.05`):
+long 53.1 / 122.5 / 98.4 ms, p95 122.5, essentially identical to stage 2e's
+50 / 123 / 98 and its 122.6 p95. The block-aware pivot adds nothing under the
+cap either, so the remaining tail there is still plan/score work on the
+remaining terms, not the pivot.
+
+### 8.5 Verdict
+
+1. **The pivot is block-aware and exact.** All differentials are green,
+   including the 100k randomized engine differential, the 2,000-query segment
+   differential and the 200-case server integration test. The first
+   implementation was *not* safe; the server differential found it, and the
+   block-end sweep is the fix.
+2. **The 40 ms gate is not met for long queries.** Long p95 is 322.9-333.3 ms
+   (median 324.4) against 338-339 at stage 2. The short class is still under
+   40 ms (p95 35.9-38.2).
+3. **The true BMW pivot is not a scoring win on this workload.**
+   `docs_scored` is unchanged on every query, because the combined block bound
+   at each pivot document already exceeds the k=10 threshold. The final code is
+   at parity to ~4% faster than stage 2, but that gain is the cached block
+   bounds and fewer trait calls, not the block-aware pivot. It should not be
+   presented as the lever that closes the long-query gap; keep it for the
+   structural form and the case where a tighter bound lands, and do not expect
+   it to move `docs_scored` with today's 128-posting block maxima.
+4. **What remains and the next lever.** The tail is 61k-196k fully scored
+   documents at ~1.6-1.7 us each. The only credible path to 40 ms is to reduce
+   that number or the per-document cost, then parallelise:
+   - tighter per-block bounds derived from the decoded postings (16-posting
+     sub-block maxima or a suffix max within the block): estimate 1.5-2.5x
+     fewer scored documents, i.e. 306 -> 120-200 ms at the current per-doc
+     cost;
+   - a flatter per-document cursor (merge fields into one active block per
+     term, cache the contribution) to halve the ~1.7 us/doc: another ~2x;
+   - segment-parallel top-k (25 segments over 8 vCPUs, per-segment WAND then
+     merge) for an estimated 4-5x, the only single lever with a credible path
+     to 40 ms at this scale.
+   The 0.05 df cap is not part of that path: it reaches 122 ms p95 at a 3.8-4.9%
+   nDCG cost.
+5. **The gate is not restated.** It stays 40 ms; the class that misses it is
+   named, and the reason is no longer a hypothesis (per-term vs block bounds)
+   but a measured property of the bounds relative to the k=10 threshold.
+

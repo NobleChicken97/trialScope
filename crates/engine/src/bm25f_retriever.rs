@@ -15,11 +15,14 @@
 //!
 //! # Exactness under pruning
 //!
-//! The WAND pivot uses per-term upper bounds; the Block-Max variant also uses
-//! each cursor's bound for its current block. Both are true upper bounds
-//! (the cursor contract), so a document is discarded only when it cannot
-//! reach the current k-th score. Accepted documents are always scored exactly,
-//! in query-term order, which is the order the exhaustive scorer accumulates
+//! The Block-Max WAND pivot accumulates each cursor's bound for its *current
+//! block* and walks the block-end events that fall between cursor documents,
+//! so a block whose maximum contribution cannot reach the k-th score is
+//! skipped without scoring. A whole-list pass is the exactness fallback. The
+//! skip uses the same block bounds. Both are true upper bounds (the cursor
+//! contract), so a document is discarded only when it cannot reach the
+//! current k-th score. Accepted documents are always scored exactly, in
+//! query-term order, which is the order the exhaustive scorer accumulates
 //! them in.
 
 use std::cmp::Reverse;
@@ -280,15 +283,51 @@ struct ScoredCursor<C: TermCursor> {
     term_index: usize,
     cursor: C,
     upper_bound: f32,
+    /// Last document covered by the cursor's current block bound.
+    ///
+    /// Cached so the pivot can read it without a trait call; refreshed from
+    /// the cursor only when the cursor has moved past it (that is, into a new
+    /// block).
+    block_end: u32,
+    /// Upper bound over the cursor's current block.
+    block_bound: f32,
 }
 
 impl<C: TermCursor> ScoredCursor<C> {
     fn new(term_index: usize, cursor: C) -> Self {
         let upper_bound = cursor.upper_bound();
+        let block_end = cursor.block_end();
+        let block_bound = cursor.block_bound();
         Self {
             term_index,
             cursor,
             upper_bound,
+            block_end,
+            block_bound,
+        }
+    }
+
+    /// Moves past the current document.
+    fn advance(&mut self, current: u32) {
+        self.cursor.advance();
+        if current == self.block_end {
+            self.refresh_block();
+        }
+    }
+
+    /// Moves to the first posting at or after `target`.
+    fn advance_to(&mut self, target: u32) {
+        self.cursor.advance_to(target);
+        if target > self.block_end {
+            self.refresh_block();
+        }
+    }
+
+    /// Refreshes the cached block bound after crossing a block boundary.
+    fn refresh_block(&mut self) {
+        if self.cursor.doc_id().is_some() {
+            self.block_end = self.cursor.block_end();
+            self.block_bound = self.cursor.block_bound();
         }
     }
 }
@@ -455,7 +494,7 @@ pub fn retrieve<S: PostingsSource>(
             }
             order.sort_unstable_by_key(|&index| docs[index]);
             let threshold = top.threshold();
-            let pivot = pivot(&cursors, &docs, &order, threshold);
+            let pivot = pivot(&cursors, &docs, &order, config.block_max, threshold);
             let Some(pivot) = pivot else {
                 break;
             };
@@ -463,7 +502,7 @@ pub fn retrieve<S: PostingsSource>(
             if first != Some(pivot) {
                 for &index in &order {
                     if docs[index] < pivot {
-                        cursors[index].cursor.advance_to(pivot);
+                        cursors[index].advance_to(pivot);
                     }
                 }
                 continue;
@@ -519,7 +558,7 @@ pub fn retrieve<S: PostingsSource>(
 
             for &index in &order {
                 if docs[index] == pivot {
-                    cursors[index].cursor.advance();
+                    cursors[index].advance(docs[index]);
                 }
             }
         }
@@ -543,9 +582,112 @@ pub fn retrieve<S: PostingsSource>(
     Ok((top.into_sorted(), stats))
 }
 
-/// The first cursor (in document order) whose prefix of upper bounds reaches
-/// the threshold.
+/// The first document that can reach the threshold, or `None` when the
+/// whole-list bounds prove that no remaining document can.
+///
+/// The Block-Max pass treats the score bound as a step function over document
+/// ids. It changes only at a cursor's current document (the cursor enters the
+/// prefix) and one past a cursor's block end (that cursor's contribution
+/// switches from the tighter block bound to its whole-list bound). When the
+/// current document's block bounds cannot reach the threshold, the pivot moves
+/// to the next such event. Every document below that event has the same bound,
+/// so they are all safe to skip; the next iteration re-evaluates with the
+/// refreshed blocks. Sampling only the cursor documents would be unsafe: a
+/// block can end at 156 while the next posting is at 159, and 159 may reach
+/// the threshold even though no cursor is positioned there.
+///
+/// A pass with no event left is not proof that the list is exhausted: later
+/// blocks may be larger. The whole-list pass is then run as the fallback, and
+/// only its `None` stops the retrieval.
 fn pivot<C: TermCursor>(
+    cursors: &[ScoredCursor<C>],
+    docs: &[u32],
+    order: &[usize],
+    block_max: bool,
+    threshold: f32,
+) -> Option<u32> {
+    if block_max && let Some(candidate) = pivot_block_max(cursors, docs, order, threshold) {
+        return Some(candidate);
+    }
+    pivot_upper(cursors, docs, order, threshold)
+}
+
+/// The Block-Max pivot: the first document whose accumulated block/whole-list
+/// bound reaches the threshold, walking the block-end events that fall between
+/// cursor documents.
+fn pivot_block_max<C: TermCursor>(
+    cursors: &[ScoredCursor<C>],
+    docs: &[u32],
+    order: &[usize],
+    threshold: f32,
+) -> Option<u32> {
+    let first = *order.first().map(|&index| &docs[index])?;
+    let mut accumulated = 0.0_f64;
+    let mut position = 0;
+    while position < order.len() && docs[order[position]] == first {
+        let cursor = &cursors[order[position]];
+        accumulated += if cursor.block_end >= first {
+            f64::from(cursor.block_bound)
+        } else {
+            f64::from(cursor.upper_bound)
+        };
+        position += 1;
+    }
+    if !below_threshold(accumulated, threshold) {
+        return Some(first);
+    }
+
+    // Sweep the remaining events in id order. A cursor's contribution switches
+    // from its block bound to its whole-list bound at `block_end + 1`; a
+    // cursor enters the prefix at its current document.
+    let mut last_event = first;
+    loop {
+        let next_doc = order.get(position).map_or(u32::MAX, |&index| docs[index]);
+        let mut event = u32::MAX;
+        for &index in &order[..position] {
+            let cursor = &cursors[index];
+            if cursor.block_end == u32::MAX {
+                continue;
+            }
+            let after = cursor.block_end.saturating_add(1);
+            if after > last_event && after <= next_doc && after < event {
+                event = after;
+            }
+        }
+        if event != u32::MAX {
+            for &index in &order[..position] {
+                let cursor = &cursors[index];
+                if cursor.block_end != u32::MAX && cursor.block_end.saturating_add(1) == event {
+                    accumulated += f64::from(cursor.upper_bound) - f64::from(cursor.block_bound);
+                }
+            }
+            last_event = event;
+            if !below_threshold(accumulated, threshold) {
+                return Some(event);
+            }
+            continue;
+        }
+        if position >= order.len() {
+            return None;
+        }
+        while position < order.len() && docs[order[position]] == next_doc {
+            let cursor = &cursors[order[position]];
+            accumulated += if next_doc <= cursor.block_end {
+                f64::from(cursor.block_bound)
+            } else {
+                f64::from(cursor.upper_bound)
+            };
+            position += 1;
+        }
+        if !below_threshold(accumulated, threshold) {
+            return Some(next_doc);
+        }
+    }
+}
+
+/// Plain WAND: the first cursor (in document order) whose prefix of whole-list
+/// bounds reaches the threshold.
+fn pivot_upper<C: TermCursor>(
     cursors: &[ScoredCursor<C>],
     docs: &[u32],
     order: &[usize],
@@ -579,7 +721,7 @@ fn skip_block<C: TermCursor>(
     let mut skip_bound = 0.0_f64;
     for &index in order {
         if docs[index] == pivot {
-            let block = f64::from(cursors[index].cursor.block_bound());
+            let block = f64::from(cursors[index].block_bound);
             pivot_bound += block;
             skip_bound += block;
         } else {
@@ -596,17 +738,17 @@ fn skip_block<C: TermCursor>(
         let target = order
             .iter()
             .filter(|&&index| docs[index] == pivot)
-            .map(|&index| cursors[index].cursor.block_end())
+            .map(|&index| cursors[index].block_end)
             .min()
             .map_or(pivot, |end| end.saturating_add(1));
         for &index in order {
             if docs[index] == pivot {
                 if target > pivot {
-                    cursors[index].cursor.advance_to(target);
+                    cursors[index].advance_to(target);
                 } else {
                     // The block ends at u32::MAX: no doc id can jump past it,
                     // so drop just this document.
-                    cursors[index].cursor.advance();
+                    cursors[index].advance(docs[index]);
                 }
             }
         }
@@ -615,7 +757,7 @@ fn skip_block<C: TermCursor>(
         // range yet: drop just this document.
         for &index in order {
             if docs[index] == pivot {
-                cursors[index].cursor.advance();
+                cursors[index].advance(docs[index]);
             }
         }
     }
@@ -646,6 +788,7 @@ mod tests {
     use crate::bm25::Bm25Params;
     use crate::bm25f::Bm25f;
     use crate::index::InMemoryIndex;
+    use crate::source::TermContribution;
 
     fn terms(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_owned()).collect()
@@ -819,5 +962,139 @@ mod tests {
         let (half, _) = retrieve(&index, &weighted, &config(&weights)).expect("run");
         let (full, _) = retrieve(&index, &plan(&["breast"]), &config(&weights)).expect("run");
         assert!((half[0].score - 0.5 * full[0].score).abs() < 1e-5);
+    }
+
+    #[test]
+    fn block_pivot_uses_block_bounds_and_falls_back_to_the_list_bound() {
+        use super::{ScoredCursor, pivot, pivot_block_max, pivot_upper};
+        use crate::source::{PostingsSource, TermCursor};
+
+        // Two blocks: docs 0..128 carry one "alpha", docs 128..200 carry ten.
+        let mut index = InMemoryIndex::new();
+        for doc in 0..128_u32 {
+            index.add_document_fields(doc, &[(0, "alpha")]);
+        }
+        for doc in 128..200_u32 {
+            index.add_document_fields(
+                doc,
+                &[(
+                    0,
+                    "alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha",
+                )],
+            );
+        }
+        let doc_count = u32::try_from(index.doc_count()).expect("doc count");
+        let df = u32::try_from(index.document_frequency("alpha")).expect("df");
+        let idf = crate::scoring::inverse_document_frequency(doc_count, df);
+        let weights = [1.0_f32];
+        let cursor = index
+            .bm25f_cursor("alpha", &[0], 1.0, idf, Bm25Params::default(), &weights)
+            .expect("cursor");
+        let mut cursors = vec![ScoredCursor::new(0, cursor)];
+        let first_block = cursors[0].block_bound;
+        let list_bound = cursors[0].upper_bound;
+        assert!(first_block < list_bound, "{first_block} vs {list_bound}");
+        let threshold = f32::midpoint(first_block, list_bound);
+
+        let docs = [cursors[0].cursor.doc_id().expect("first doc")];
+        let order = [0_usize];
+        // The first block cannot reach the threshold, so the block-aware pivot
+        // names the first document after it and the whole block is skipped...
+        assert_eq!(
+            pivot_block_max(&cursors, &docs, &order, threshold),
+            Some(128)
+        );
+        // ...whereas the whole-list bound already reaches it at document 0.
+        assert_eq!(
+            pivot_upper(&cursors, &docs, &order, threshold),
+            Some(docs[0])
+        );
+        assert_eq!(pivot(&cursors, &docs, &order, true, threshold), Some(128));
+
+        // The second block's bound reaches the threshold, so the block-aware
+        // scan selects its first document.
+        cursors[0].cursor.advance_to(128);
+        cursors[0].refresh_block();
+        let docs = [cursors[0].cursor.doc_id().expect("second block")];
+        assert_eq!(docs[0], 128);
+        assert_eq!(
+            pivot_block_max(&cursors, &docs, &order, threshold),
+            Some(128)
+        );
+    }
+
+    /// A cursor with hand-set bounds, for pivot decisions only.
+    struct MockCursor {
+        document: Option<u32>,
+        block_end: u32,
+        block_bound: f32,
+        upper_bound: f32,
+    }
+
+    impl crate::source::TermCursor for MockCursor {
+        fn doc_id(&self) -> Option<u32> {
+            self.document
+        }
+
+        fn advance(&mut self) {
+            self.document = None;
+        }
+
+        fn advance_to(&mut self, target: u32) {
+            if self.document.is_some_and(|doc| doc < target) {
+                self.document = None;
+            }
+        }
+
+        fn contribution(&self) -> (f32, bool) {
+            (0.0, false)
+        }
+
+        fn upper_bound(&self) -> f32 {
+            self.upper_bound
+        }
+
+        fn block_bound(&self) -> f32 {
+            self.block_bound
+        }
+
+        fn block_end(&self) -> u32 {
+            self.block_end
+        }
+
+        fn explain(&self, _term_index: usize, _entries: &mut Vec<TermContribution>) {}
+
+        fn matched_fields(&self, _fields: &mut Vec<u8>) {}
+    }
+
+    #[test]
+    fn block_pivot_samples_the_block_end_between_cursor_documents() {
+        use super::{ScoredCursor, pivot};
+
+        // Cursor 0 is at 153 and its block ends at 156; its *next* block may
+        // reach 4.986. Cursor 1 is at 169 with a 5.9 block bound. The k-th
+        // threshold is 4.863: document 157 is the first one that can reach it,
+        // and a pivot that jumps straight to 169 would skip documents 157-168,
+        // including one that scores above the threshold.
+        let low = MockCursor {
+            document: Some(153),
+            block_end: 156,
+            block_bound: 4.728,
+            upper_bound: 4.986,
+        };
+        let high = MockCursor {
+            document: Some(169),
+            block_end: 169,
+            block_bound: 5.901,
+            upper_bound: 6.050,
+        };
+        let cursors = vec![ScoredCursor::new(0, low), ScoredCursor::new(1, high)];
+        let docs = [153, 169];
+        let order = [0_usize, 1];
+        let threshold = 4.863;
+
+        assert_eq!(pivot(&cursors, &docs, &order, true, threshold), Some(157));
+        // Plain WAND sees cursor 0's whole-list bound at its current document.
+        assert_eq!(pivot(&cursors, &docs, &order, false, threshold), Some(153));
     }
 }
