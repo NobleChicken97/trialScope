@@ -36,7 +36,7 @@ Ruled out: stopwords as the cause of the 0.0302 gap.
 
 Still open, in order of suspicion:
 
-1. **Field model.** We score 8 fields with BM25F weights; Anserini's baseline
+1. **Field model.** We can score 8 fields with BM25F weights (the server preset currently gives only title 2.0 and body 1.0 non-zero); Anserini's baseline
    concatenates title and text into one field. That is a structural difference
    in the scorer, not a parameter.
 2. **Document-length normalisation.** Lucene's BM25 uses `discountOverlaps`
@@ -53,7 +53,7 @@ Still open, in order of suspicion:
 
 Do not adopt stopwords on the strength of nDCG@10. If it is adopted, do it for
 the MRR/nDCG@100 gain and say so. The next real experiment is a field-model
-ablation: BM25F over 8 fields versus a single concatenated field, which is the
+ablation: BM25F versus a single concatenated field, which is the
 like-for-like comparison against the Lucene baseline and the one most likely to
 explain the remaining gap.
 
