@@ -100,6 +100,14 @@ docs/benchmarks/eligibility-trec-pm.md.
 | Exclusion precision against not-eligible (0+1) | 96.7% | 99.7% |
 | Eligible share in `likely_eligible` / `possibly` / `likely_ineligible` | 4.3% / 3.9% / 3.3% (base rate 3.7%) | 4.3% / 3.9% / 0.3% (base rate 3.7%) |
 | Safety-gate suppressed exclusions | n/a | 1,023 pairs |
+| Ranking ability (nDCG@10) | not measured at the time | **0.130 vs 0.131 for a random ordering** - the verdict does not rank |
+| Disease+gene string ranker, same data | not measured | nDCG@10 **0.384**, P@10 0.152 (vs 0.130 / 0.050), +0.269 [+0.20, +0.34], wins 34/38 queries |
+
+**Grade-semantics correction (2026-12-11).** TREC-PM grades are Definitely
+Relevant (2) and Partially Relevant (1), not eligible/excluded, per the track
+overview section 5.2. The false-exclusion figures above therefore measure
+relevance misses, not medical exclusions, and this collection cannot validate
+an eligibility decision at all. See docs/research/ELIGIBILITY-RANKING.md.
 
 Interpretation: the diagnosed causes (over-broad condition slots, `non-` token
 splitting, age bounds read from non-age text, generic negated slots, missing

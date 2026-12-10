@@ -43,23 +43,42 @@ explicit exclusion judgments (345 of 1,700 grade-1 pairs, 20.3%). The problem
 is not that exclusions are random; it is that the signal is weak and the
 false-exclusion cost is borne by exactly the trials a patient would want.
 
-## Grade semantics
+## Grade semantics (corrected 2026-12-11)
 
-TREC-PM qrels use three grades:
+**The earlier version of this section was wrong.** It described the grades as
+eligible / excluded / not relevant. That is not what TREC-PM 2019 judged. The
+official overview (Roberts & Demner-Fushman, *Overview of the TREC 2019
+Precision Medicine Track*, §5.2) defines two relevance grades:
 
-- **2 = eligible** - the patient meets the trial's criteria.
-- **1 = excluded** - the patient is excluded by a criterion.
-- **0 = not relevant** - the trial was judged not a fit for the patient (often
-  a different disease or a different biomarker), but it is not an explicit
-  "excluded" judgment.
+> "**Definitely Relevant**: The result should: be either Human PM or Animal PM;
+> have a Disease assignment of Exact or More Specific; have at least one Gene is
+> Exact; the Demographic is either Exact or Not Discussed.
+> **Partially Relevant**: Largely the same as Definitely Relevant, but with the
+> exception that Disease can also be More General and Gene can also be Missing
+> Variant or Different Variant."
 
-So grade 2 is a clean positive. Grade 1 is a clean negative for an eligibility
-decision ("the assessor found an exclusion"). Grade 0 is a *retrieval-style*
-negative: a patient-to-trial system should not offer the trial, but the grade
-does not say which criterion failed. This report therefore gives two binary
-views: **2 vs 0+1** (does the engine find the trials the patient is eligible
-for, without also offering everything else) and **2 vs 1** (does it separate
-eligible from explicitly excluded).
+So:
+
+- **2 = Definitely Relevant (DR)** - disease exact or more specific, at least one
+  gene exact, demographics compatible.
+- **1 = Partially Relevant (PR)** - on-topic but weaker on disease specificity or
+  gene match. **Not** an eligibility exclusion.
+- **0 = not relevant** - off-target.
+
+This changes what the numbers below mean, and the report keeps both readings:
+
+- The **"false-exclusion" metric is a misnomer** and is now called what it is: of
+  trials judged Definitely Relevant, the share the engine predicted
+  likely-ineligible. That is a relevance miss, not a medical false exclusion.
+- The **2 vs 1 view is DR vs PR**, not eligible vs excluded.
+- The overview also states the topics do not contain the information needed to
+  judge eligibility (no prior treatments, etc.), so **this collection cannot
+  validate an eligibility decision at all** - only topical patient-to-trial
+  ranking.
+
+The eligibility question needs different evidence: TrialGPT's public
+patient-criterion annotations or a hand-labelled gold set
+(docs/research/ELIGIBILITY-RANKING.md explains the protocol).
 
 Distribution per collection:
 
