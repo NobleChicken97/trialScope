@@ -17,6 +17,7 @@ import {
   writeHashParams,
 } from '../lib/urlstate'
 import { CopyLinkButton } from './CopyLinkButton'
+import { EligibilityFlow } from './EligibilityFlow'
 import { MatchResultCard } from './MatchResultCard'
 import { SuggestInput } from './SuggestInput'
 
@@ -1121,6 +1122,7 @@ export function MatchPage() {
         </div>
 
         <div className="match-output">
+          <EligibilityFlow />
           <section className="match-results" aria-label="Match results">
             {response && (
               <p className="result-count" role="status" aria-live="polite">

@@ -84,8 +84,12 @@ describe('AboutPage', () => {
   it('shows the architecture diagram', () => {
     render(<AboutPage />)
 
+    const diagrams = screen.getAllByRole('img', {
+      name: /TrialScope architecture/i,
+    })
+    expect(diagrams).toHaveLength(2)
     expect(
-      screen.getByRole('img', { name: /TrialScope architecture/i }),
+      screen.getByRole('img', { name: /TrialScope architecture, compact/i }),
     ).toBeInTheDocument()
   })
 

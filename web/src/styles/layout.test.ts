@@ -80,13 +80,16 @@ describe('responsive layout contracts', () => {
     )
   })
 
-  it('uses the compact schematic below 1024px and the elevation above', () => {
+  it('uses the compact schematic below 1280px and the elevation at 1280px', () => {
     expect(indexCss).toMatch(/\.pipeline--wide\s*\{\s*display:\s*none/)
     expect(indexCss).toMatch(
       /\.pipeline--narrow\s*\{\s*width:\s*min\(100%, 26rem\)/,
     )
-    expect(desktopCss).toMatch(/\.pipeline--wide\s*\{\s*display:\s*block/)
-    expect(desktopCss).toMatch(/\.pipeline--narrow\s*\{\s*display:\s*none/)
+    const wideCss = indexCss.slice(
+      indexCss.indexOf('@media (min-width: 1280px)'),
+    )
+    expect(wideCss).toMatch(/\.pipeline--wide\s*\{\s*display:\s*block/)
+    expect(wideCss).toMatch(/\.pipeline--narrow\s*\{\s*display:\s*none/)
   })
 
   it('hides the schematic fine print below 1280px', () => {

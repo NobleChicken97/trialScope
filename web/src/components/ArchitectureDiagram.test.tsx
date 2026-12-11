@@ -6,7 +6,7 @@ import { ArchitectureDiagram } from './ArchitectureDiagram'
 describe('ArchitectureDiagram', () => {
   it('renders the pipeline as one accessible image', () => {
     const { container } = render(<ArchitectureDiagram />)
-    const svg = container.querySelector('svg')
+    const svg = container.querySelector('.architecture--wide')
 
     expect(svg).not.toBeNull()
     expect(svg).toHaveAttribute('role', 'img')
@@ -40,15 +40,30 @@ describe('ArchitectureDiagram', () => {
 
   it('draws the offline evaluation loop separately from the request path', () => {
     const { container } = render(<ArchitectureDiagram />)
+    const wide = container.querySelector('.architecture--wide')!
 
-    expect(container.querySelectorAll('.arch-node')).toHaveLength(10)
-    expect(container.querySelectorAll('.arch-arrow')).toHaveLength(8)
-    const offline = container.querySelector('.arch-offline')
+    expect(wide.querySelectorAll('.arch-node')).toHaveLength(10)
+    expect(wide.querySelectorAll('.arch-arrow')).toHaveLength(8)
+    const offline = wide.querySelector('.arch-offline')
     expect(offline).not.toBeNull()
     expect(offline).toHaveTextContent('Offline evaluation loop')
     expect(offline).toHaveTextContent('not on the request path')
-    expect(container.querySelector('svg')).toHaveTextContent('BEIR collections')
-    expect(container.querySelector('svg')).toHaveTextContent('Lucene baseline')
+    expect(wide).toHaveTextContent('BEIR collections')
+    expect(wide).toHaveTextContent('Lucene baseline')
+  })
+
+  it('offers a stacked compact drawing instead of shrinking the elevation', () => {
+    const { container } = render(<ArchitectureDiagram />)
+    const narrow = container.querySelector('.architecture--narrow')
+
+    expect(narrow).not.toBeNull()
+    expect(narrow).toHaveAttribute('role', 'img')
+    expect(narrow!.querySelector('title')).toHaveTextContent(/compact/i)
+    expect(narrow!.querySelectorAll('.arch-node')).toHaveLength(7)
+    expect(narrow!.querySelectorAll('.arch-arrow')).toHaveLength(6)
+    expect(narrow).toHaveTextContent('Query server')
+    expect(narrow).toHaveTextContent('OFFLINE EVALUATION')
+    expect(narrow).toHaveTextContent('NOT SERVING')
   })
 
   it('passes axe', async () => {

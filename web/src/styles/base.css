@@ -127,8 +127,11 @@ button:disabled {
 }
 
 a {
-  color: var(--color-accent-text);
+  /* Body links carry ink, not accent type: the accent is spent on the
+     underline marker and on hover/focus, so prose never turns magenta. */
+  color: var(--color-text);
   text-decoration-thickness: 1px;
+  text-decoration-color: var(--color-accent);
   text-underline-offset: 0.18em;
   transition:
     color var(--duration-fast) var(--ease-standard),

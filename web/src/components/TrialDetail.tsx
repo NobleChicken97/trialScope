@@ -10,6 +10,7 @@ import {
 import type { EligibilitySegment } from '../lib/eligibility'
 import { formatAge, formatPhase, formatSex } from '../lib/format'
 import { routeHref } from '../lib/router'
+import { CriteriaSchematic } from './CriteriaSchematic'
 import { StatusBadge } from './StatusBadge'
 
 interface TrialDetailProps {
@@ -111,6 +112,7 @@ function EligibilitySchematic({
   const parsed = criteria
   return (
     <div className="trial-eligibility">
+      <CriteriaSchematic criteria={parsed} />
       {text !== '' && (
         <figure className="criteria-source">
           <figcaption className="mono-label">

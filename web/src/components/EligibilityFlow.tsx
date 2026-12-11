@@ -1,0 +1,306 @@
+/**
+ * Eligibility flow schematic for the Match page.
+ *
+ * The drawing is the argument of the page in one figure: a profile supplies
+ * facts, parsed criteria are checked one by one, each check is satisfied,
+ * violated or unknown, and the trial is grouped into one of three verdicts.
+ * Unknown is drawn as a first-class branch because the product never treats
+ * missing information as an exclusion.
+ *
+ * Two variants are in the DOM, one shown by CSS (the page stylesheet owns the
+ * breakpoint). `--wide` is drawn at 600 units, the width of the verdict
+ * column at desktop, so it renders near 1:1 rather than being shrunk; the
+ * compact drawing is stacked rather than scaled, so labels stay legible at
+ * 360px. Both are single accessible images with a title and description;
+ * status is always stated in words and a glyph, never by colour alone.
+ */
+
+/** A stage kicker plus its display-face name. */
+function StageLabel({
+  x,
+  y,
+  kicker,
+  name,
+}: {
+  x: number
+  y: number
+  kicker: string
+  name: string
+}) {
+  return (
+    <>
+      <text x={x} y={y} className="schematic-kicker">
+        {kicker}
+      </text>
+      <text x={x} y={y + 20} className="schematic-name">
+        {name}
+      </text>
+    </>
+  )
+}
+
+/** Full-width column drawing, sized to the desktop verdict column. */
+function WideFlow() {
+  return (
+    <svg
+      className="eligibility-diagram eligibility--wide"
+      viewBox="0 0 600 300"
+      role="img"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <title>TrialScope eligibility matching flow</title>
+      <desc>
+        A profile supplies age, sex, conditions, medications and lab values.
+        Parsed inclusion and exclusion criteria check each fact as satisfied,
+        violated or unknown. Unknown criteria stay open, and trials are grouped
+        as likely eligible, possibly eligible or likely ineligible.
+      </desc>
+
+      {/* 01 Profile. */}
+      <g className="elig-node">
+        <rect x={10} y={54} width={130} height={128} />
+      </g>
+      <StageLabel x={22} y={76} kicker="01 / PROFILE" name="Profile" />
+      <text x={22} y={120} className="schematic-note">
+        AGE · SEX
+      </text>
+      <text x={22} y={136} className="schematic-note">
+        CONDITIONS
+      </text>
+      <text x={22} y={152} className="schematic-note">
+        MEDICATIONS · LABS
+      </text>
+      <g className="schematic-line schematic-line--faint">
+        <path d="M22 128 H128" />
+        <path d="M22 144 H128" />
+        <path d="M22 160 H128" />
+      </g>
+
+      {/* 02 Criteria. */}
+      <g className="elig-node">
+        <rect x={160} y={54} width={130} height={128} />
+      </g>
+      <StageLabel x={172} y={76} kicker="02 / CRITERIA" name="Criteria" />
+      <text x={172} y={120} className="schematic-note">
+        INCLUSION +
+      </text>
+      <text x={172} y={136} className="schematic-note">
+        EXCLUSION
+      </text>
+      <text x={172} y={152} className="schematic-note">
+        ONE RULE EACH
+      </text>
+      <g className="schematic-line schematic-line--faint">
+        <path d="M172 128 H278" />
+        <path d="M172 144 H278" />
+      </g>
+
+      {/* 03 Three-valued check. */}
+      <g className="elig-node">
+        <rect x={310} y={44} width={150} height={148} />
+      </g>
+      <StageLabel x={322} y={66} kicker="03 / CHECK" name="Check" />
+      <g className="elig-row elig-row--satisfied">
+        <rect x={322} y={100} width={16} height={16} className="schematic-glyph" />
+        <text x={325} y={112} className="elig-glyph-text">
+          ✓
+        </text>
+        <text x={344} y={108} className="schematic-note schematic-note--strong">
+          SATISFIED
+        </text>
+        <text x={344} y={120} className="schematic-note">
+          MEETS IT
+        </text>
+      </g>
+      <g className="elig-row elig-row--violated">
+        <rect x={322} y={132} width={16} height={16} className="schematic-glyph" />
+        <text x={325} y={144} className="elig-glyph-text">
+          ×
+        </text>
+        <text x={344} y={140} className="schematic-note schematic-note--strong">
+          VIOLATED
+        </text>
+        <text x={344} y={152} className="schematic-note">
+          CONFLICTS
+        </text>
+      </g>
+      <g className="elig-row elig-row--unknown">
+        <rect x={322} y={164} width={16} height={16} className="schematic-glyph" />
+        <text x={325} y={176} className="elig-glyph-text">
+          ?
+        </text>
+        <text x={344} y={172} className="schematic-note schematic-note--strong">
+          UNKNOWN
+        </text>
+        <text x={344} y={184} className="schematic-note">
+          SILENT
+        </text>
+      </g>
+
+      {/* 04 Verdict. */}
+      <g className="elig-node elig-node--accent">
+        <rect x={480} y={54} width={110} height={128} />
+      </g>
+      <StageLabel x={492} y={76} kicker="04 / VERDICT" name="Verdict" />
+      <text x={492} y={120} className="schematic-note schematic-note--strong">
+        LIKELY ELIGIBLE
+      </text>
+      <text x={492} y={136} className="schematic-note">
+        POSSIBLY ELIGIBLE
+      </text>
+      <text x={492} y={152} className="schematic-note">
+        LIKELY INELIGIBLE
+      </text>
+      <rect x={492} y={164} width={6} height={6} className="elig-marker" />
+
+      {/* Flow between stages. */}
+      <g className="schematic-line">
+        <path d="M140 118 H154" />
+        <path d="M149 113 L154 118 L149 123" />
+        <path d="M290 118 H304" />
+        <path d="M299 113 L304 118 L299 123" />
+        <path d="M460 118 H474" />
+        <path d="M469 113 L474 118 L469 123" />
+      </g>
+
+      {/* Dimension line under the whole path. */}
+      <path d="M10 240 H590" className="schematic-tick" fill="none" />
+      <path d="M10 234 V246" className="schematic-tick" fill="none" />
+      <path d="M590 234 V246" className="schematic-tick" fill="none" />
+      <text x={300} y={262} textAnchor="middle" className="schematic-note">
+        UNKNOWN NEVER EXCLUDES A TRIAL
+      </text>
+    </svg>
+  )
+}
+
+/** Stacked flow for phones and the narrow verdict column. */
+function NarrowFlow() {
+  return (
+    <svg
+      className="eligibility-diagram eligibility--narrow"
+      viewBox="0 0 360 540"
+      role="img"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <title>TrialScope eligibility matching flow, compact</title>
+      <desc>
+        Four stacked stages: profile facts, parsed criteria, a satisfied,
+        violated or unknown check, and the grouped verdict. Unknown criteria
+        stay open.
+      </desc>
+
+      {/* Left rail: the single path through the drawing. */}
+      <path d="M26 48 V502" className="schematic-line" fill="none" />
+      {[56, 148, 240, 332, 424].map((y) => (
+        <path
+          key={`rail-${y}`}
+          d={`M18 ${y} H34`}
+          className="schematic-line"
+          fill="none"
+        />
+      ))}
+
+      {/* 01 Profile. */}
+      <g className="elig-node">
+        <rect x={44} y={20} width={296} height={72} />
+      </g>
+      <StageLabel x={58} y={40} kicker="01 / PROFILE" name="Profile" />
+      <text x={58} y={78} className="schematic-note">
+        AGE · SEX · CONDITIONS · LABS
+      </text>
+
+      {/* 02 Criteria. */}
+      <g className="elig-node">
+        <rect x={44} y={112} width={296} height={72} />
+      </g>
+      <StageLabel x={58} y={132} kicker="02 / CRITERIA" name="Parsed criteria" />
+      <text x={58} y={170} className="schematic-note">
+        INCLUSION + EXCLUSION
+      </text>
+
+      {/* 03 Three-valued check, one ruled row per result. */}
+      <g className="elig-row elig-row--satisfied">
+        <rect x={44} y={204} width={296} height={48} className="elig-node" />
+        <rect x={58} y={218} width={20} height={20} className="schematic-glyph" />
+        <text x={62} y={233} className="elig-glyph-text">
+          ✓
+        </text>
+        <text x={88} y={226} className="schematic-note schematic-note--strong">
+          SATISFIED
+        </text>
+        <text x={88} y={240} className="schematic-note">
+          PROFILE MEETS IT
+        </text>
+      </g>
+      <g className="elig-row elig-row--violated">
+        <rect x={44} y={260} width={296} height={48} className="elig-node" />
+        <rect x={58} y={274} width={20} height={20} className="schematic-glyph" />
+        <text x={62} y={289} className="elig-glyph-text">
+          ×
+        </text>
+        <text x={88} y={282} className="schematic-note schematic-note--strong">
+          VIOLATED
+        </text>
+        <text x={88} y={296} className="schematic-note">
+          PROFILE CONFLICTS
+        </text>
+      </g>
+      <g className="elig-row elig-row--unknown">
+        <rect x={44} y={316} width={296} height={48} className="elig-node" />
+        <rect x={58} y={330} width={20} height={20} className="schematic-glyph" />
+        <text x={62} y={345} className="elig-glyph-text">
+          ?
+        </text>
+        <text x={88} y={338} className="schematic-note schematic-note--strong">
+          UNKNOWN
+        </text>
+        <text x={88} y={352} className="schematic-note">
+          PROFILE IS SILENT
+        </text>
+      </g>
+
+      {/* 04 Verdict. */}
+      <g className="elig-node elig-node--accent">
+        <rect x={44} y={388} width={296} height={100} />
+      </g>
+      <StageLabel x={58} y={408} kicker="04 / VERDICT" name="Grouped result" />
+      <text x={58} y={448} className="schematic-note schematic-note--strong">
+        LIKELY ELIGIBLE
+      </text>
+      <text x={58} y={464} className="schematic-note">
+        POSSIBLY ELIGIBLE
+      </text>
+      <text x={58} y={480} className="schematic-note">
+        LIKELY INELIGIBLE
+      </text>
+      <rect x={312} y={444} width={6} height={6} className="elig-marker" />
+
+      {/* Stage transitions. */}
+      {[96, 188, 364].map((y) => (
+        <g key={`flow-${y}`} className="schematic-line">
+          <path d={`M192 ${y} V${y + 12}`} />
+          <path d={`M187 ${y + 7} L192 ${y + 12} L197 ${y + 7}`} />
+        </g>
+      ))}
+
+      <path d="M26 502 H336" className="schematic-tick" fill="none" />
+      <text x={48} y={522} className="schematic-note">
+        UNKNOWN NEVER EXCLUDES
+      </text>
+    </svg>
+  )
+}
+
+/** Figure wrapper with the drawing label used across the schematics. */
+export function EligibilityFlow() {
+  return (
+    <figure className="eligibility-figure">
+      <p className="mono-label eligibility-figure__label">
+        FIG. 02 / ELIGIBILITY FLOW
+      </p>
+      <WideFlow />
+      <NarrowFlow />
+    </figure>
+  )
+}

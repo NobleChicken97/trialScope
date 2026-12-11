@@ -62,7 +62,7 @@ describe('about page layout contracts', () => {
       /\.architecture-diagram \.arch-node > rect:first-child\s*\{[^}]*fill:\s*none/s,
     )
     expect(appCss).toMatch(
-      /\.architecture-diagram \.arch-node > rect:first-child\s*\{[^}]*stroke-width:\s*1/s,
+      /\.architecture-diagram \.arch-node > rect:first-child\s*\{[^}]*stroke-width:\s*var\(--schematic-stroke\)/s,
     )
     expect(appCss).toMatch(
       /\.architecture-diagram \.arch-arrowhead\s*\{[^}]*fill:\s*none/s,

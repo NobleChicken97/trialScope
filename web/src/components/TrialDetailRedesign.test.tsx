@@ -85,6 +85,36 @@ describe('TrialDetail specification column', () => {
 })
 
 describe('TrialDetail eligibility schematic', () => {
+  it('opens with a parse drawing whose counts match the numbered list', async () => {
+    mockApi()
+    const { container } = render(
+      <TrialDetail nctId="NCT01234567" onClose={vi.fn()} />,
+    )
+    await screen.findByText(/Inclusion Criteria/)
+
+    const figure = container.querySelector('figure.criteria-figure')
+    expect(figure).not.toBeNull()
+    const diagrams = figure!.querySelectorAll('svg.criteria-diagram')
+    expect(diagrams).toHaveLength(2)
+    for (const diagram of diagrams) {
+      expect(diagram).toHaveAttribute('role', 'img')
+      expect(diagram.querySelector('title')?.textContent).toBeTruthy()
+      expect(diagram.querySelector('desc')?.textContent).toMatch(/2 criteria/i)
+    }
+
+    const wide = figure!.querySelector('.criteria--wide')!
+    expect(wide).toHaveTextContent('2 criteria')
+    expect(wide).toHaveTextContent('2 INCLUSION · 0 EXCLUSION')
+
+    // The drawing introduces the source text, not the other way round.
+    const source = container.querySelector('figure.criteria-source')
+    expect(source).not.toBeNull()
+    expect(
+      figure!.compareDocumentPosition(source!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  })
+
   it('numbers each underlined span to the same row in the list', async () => {
     mockApi()
     const { container } = render(

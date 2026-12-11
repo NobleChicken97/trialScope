@@ -931,3 +931,170 @@ Not measurable here, and why:
   values; `hero-rise` is active only under `no-preference`.
 - Unchanged and re-checked: no `infinite` animation remains anywhere in
   `index.css` or `App.css`; `styles/responsive.test.ts` fails if one is added.
+
+# Design track T8: industrial editorial pass
+
+- Date: 2026-12-11
+- Repo: /root/projects/trialscope (WSL2 Ubuntu)
+- Scope: `web/src/styles/tokens.css`, `web/src/styles/base.css`,
+  `web/src/index.css`, `web/src/App.css`, the three schematics plus two new
+  ones, `MatchPage`, `TrialDetail`, their tests and stylesheet contracts.
+  No API, Python, Rust, infra or benchmark changes. No new dependencies.
+
+## What changed
+
+This was a polish pass on the approved direction, not a restart. The black
+canvas, Archivo display type, mono metadata, editorial result rows, dark
+default and magenta stat band stay. The work concentrated on the technical
+schematics, magenta discipline, and the Match page hierarchy.
+
+### Shared drawing grammar
+
+`tokens.css` now owns the schematic scale:
+
+- `--schematic-stroke: 1px`
+- `--schematic-stroke-accent: 2px`
+- `--schematic-kicker-size: 0.625rem`
+- `--schematic-label-size: 0.9375rem`
+- `--schematic-note-size: 0.625rem`
+- `--schematic-tracking: 0.09em`
+- `--schematic-tracking-kicker: 0.14em`
+
+The hero pipeline, Match eligibility flow, trial criteria parse and About
+architecture now all read these tokens. Metadata labels are uppercase in
+every drawing, while node and stage names stay in the display face. Accent
+appears only as one marker or check per drawing, never as a fill.
+
+`styles/designPass.test.ts` reads the shipped CSS and fails if a drawing
+drops the shared token, if label casing drifts, if the stacked/wide swap is
+removed, or if accent type returns to body links and section kickers.
+
+### Hero pipeline (`PipelineDiagram.tsx`, `index.css`)
+
+- The wide elevation now has leader lines from each measured figure to its
+  stage and marks only `9,000 RECORDS` and `P50 4.1 MS` in accent type.
+- The compact drawing carries the same two numbers on the right, plus
+  `21.2 MB` and `INCLUSION + EXCLUSION`, and three right-rail flow arrows
+  between stages. No number is hidden on phones any more.
+- The wide drawing swaps in at 1280px, not 1024px. At 1024 the 1160-unit
+  elevation was scaling its 10px labels to about 8px; the stacked drawing
+  now holds that width at 32rem and stays legible. `layout.test.ts` was
+  updated for the intended breakpoint change.
+- The accessible descriptions now state the measured claim, not just the
+  stage names.
+
+### Match eligibility flow (`EligibilityFlow.tsx`, `MatchPage.tsx`)
+
+New signature figure: `FIG. 02 / ELIGIBILITY FLOW`, placed at the top of the
+results column, beside the profile form at desktop and above the verdict
+legend everywhere.
+
+- Wide variant: 600x300, drawn at the width of the desktop verdict column so
+  it renders near 1:1 instead of being shrunk. Profile -> Criteria -> Check
+  (Satisfied / Violated / Unknown) -> Verdict (Likely eligible / Possibly
+  eligible / Likely ineligible).
+- Compact variant: stacked 360x540 drawing below 1280.
+- Unknown is a first-class branch. Every status has a word, a glyph and a
+  border, so colour is never the only signal.
+- The drawing is static SVG and adds no tab stops. It does not change the
+  profile form, request body, result grouping or result cards.
+
+### Trial criteria parse (`CriteriaSchematic.tsx`, `TrialDetail.tsx`)
+
+New `FIG. 03 / CRITERIA PARSE` at the top of the eligibility section, before
+the registry text, so the reader sees the path before the source:
+
+- Registry text -> parsed criteria (count) -> two readings (inclusion /
+  exclusion count) -> numbered rows.
+- Counts come from the same `eligible_criteria` array that renders the list,
+  so the drawing cannot claim a number the list does not carry.
+- Wide at 1024px and up, stacked below it. Both use the shared schematic
+  classes and the About architecture stroke and label scale.
+
+### About architecture (`ArchitectureDiagram.tsx`, `App.css`)
+
+- The full 960x540 elevation is unchanged in content.
+- A compact 360x566 stacked drawing now replaces it below 1280px. It shows
+  the seven request-path nodes and condenses the offline loop to one ruled
+  note (`OFFLINE EVALUATION / BEIR -> HARNESS -> LUCENE, NOT SERVING`), rather
+  than shrinking 10px labels to 4px.
+- The compact drawing uses a separate arrowhead marker id, so both SVGs can
+  live in the DOM without duplicate ids.
+- Architecture sizes and strokes now use the shared schematic tokens.
+- `ArchitectureDiagram.test.tsx`, `AboutPage.test.tsx` and
+  `styles/aboutLayout.test.ts` were updated for the two-variant structure.
+
+### Magenta discipline
+
+Accent was removed from body-like text and section metadata:
+
+- Global `a` is ink with an accent underline; accent type returns on hover.
+- `.link-button` follows the same pattern.
+- Section kickers moved from accent to the subtle ink ramp:
+  `match-head__kicker`, `about-hero__kicker`, `stats-panel__kicker`,
+  `extracted-panel__head .mono-label`, `match-hint--privacy .mono-label`.
+- The active autocomplete option now keeps ink text on the soft accent tint.
+- Accent is still spent on: the primary CTA and header pill, the stat band,
+  key numbers (result count, rank, corpus size, parsed index, criterion id,
+  match fieldset index, the winning loss card), focus rings, rule markers,
+  the pipeline check and the small drawing markers.
+- A source contract in `designPass.test.ts` asserts the link rule, the
+  kicker colours, the focus ring, the CTA, the stat band and the schematic
+  markers.
+
+### Hierarchy and type
+
+- Match page h1 moved from `--text-display-3` to `--text-display-2` with the
+  black weight. It is now the page's display statement like the About hero,
+  rather than a section heading.
+- No copy or measured number changed. Hero and stat band still read 9,000
+  studies, 4.1 ms p50, 0.67 nDCG@10 on SciFact against Lucene 0.68, and 96.4%
+  parser negation accuracy. The pipeline fine print still reads 21.2 MB with
+  positions (the splitter build in `docs/benchmarks/summary.md`). The
+  615,411-study full-registry measurement is not referenced on the demo.
+
+## What was left alone
+
+- The hero copy, four stat values and the full-bleed accent band already
+  matched the brief.
+- Result cards, the search filter rail, the About measured table and the
+  architecture elevation's node layout were already editorial and on-grammar.
+- Palette, fonts, radii, motion rules and theme model were unchanged.
+- The trial registry text and parsed criteria list keep every existing
+  behaviour, mark, number and data contract.
+
+## Verification
+
+- `npm run lint` -> clean.
+- `npm test` -> 35 files, 257 tests passed (was 32 files, 240 tests). New:
+  `EligibilityFlow.test.tsx` (4), `CriteriaSchematic.test.tsx` (4),
+  `styles/designPass.test.ts` (7), plus one compact-architecture test and one
+  trial-parse drawing test. Existing assertions were updated only for the
+  intended changes: the pipeline swap at 1280, architecture token stroke
+  width, two architecture images on About, and the new figures on Match and
+  TrialDetail.
+- `npm run build` -> green (`tsc -b` + Vite 5.4.21, 71 modules). CSS 83.53 kB
+  raw / 13.12 kB gzip; JS 258.54 kB raw / 77.23 kB gzip. Fonts unchanged.
+- Browser audit (headless Chrome on Windows, CDP, production build served
+  from a static server with fixture API responses):
+  - 36 route x width x theme measurements (search, match, about at 360, 390,
+    768, 1024, 1280, 1536, dark and light): 0 elements beyond the viewport,
+    0 document scroll overflow, and every schematic swapped at its intended
+    breakpoint.
+  - 12 trial-sheet measurements (same widths and themes, opened from a
+    fixture result): 0 overflow and the criteria drawing swapped at 1024.
+  - 16 axe runs (search results, match, about, open trial sheet at 360 and
+    1280, dark and light): 0 violations. The only colour-contrast
+    incompletes were SVG `<text>` nodes, where axe cannot resolve a
+    background under the glyph; the token contrast test covers their
+    colours. The About measured table also returned a `th-has-data-cells`
+    incomplete for its grouped row headers.
+  - Keyboard trace at 360 on About: skip link, wordmark, Search, Match,
+    About, theme toggle, header CTA, next link; every stop had a 2px
+    `rgb(255, 45, 120)` focus ring. The new drawings add no tab stops.
+  - Screens reviewed in dark and light at 360 and 1280: hero, wide and
+    compact pipeline, match form with both flow variants, About with both
+    architecture variants, search results, and the open trial sheet.
+- Not re-verified: print output for the new Match and criteria figures; a
+  live Rust API and real corpus (fixtures were used for browser data); Safari
+  and Firefox rendering.

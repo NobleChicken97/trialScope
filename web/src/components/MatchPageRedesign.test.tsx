@@ -41,6 +41,10 @@ describe('MatchPage spec sheet', () => {
     const { container } = render(<MatchPage />)
 
     expect(container.querySelector('.match-layout')).toBeInTheDocument()
+    expect(container.querySelector('.eligibility-figure')).toBeInTheDocument()
+    expect(
+      container.querySelectorAll('svg.eligibility-diagram'),
+    ).toHaveLength(2)
     expect(container.querySelectorAll('.match-row')).toHaveLength(4)
     for (const label of [
       'Age (years)',

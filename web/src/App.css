@@ -305,7 +305,7 @@
 }
 .stats-panel__kicker {
   margin: 0;
-  color: var(--color-accent-text);
+  color: var(--color-text-subtle);
 }
 .stats-panel h2 {
   margin: 0;
@@ -976,14 +976,14 @@
 
 .match-head__kicker {
   margin: 0 0 var(--space-2);
-  color: var(--color-accent-text);
+  color: var(--color-text-subtle);
 }
 
 .match-head h1 {
   max-width: 20ch;
   margin: 0 0 var(--space-3);
-  font-size: var(--text-display-3);
-  font-weight: var(--weight-bold);
+  font-size: var(--text-display-2);
+  font-weight: var(--weight-black);
   line-height: var(--leading-display);
   letter-spacing: var(--tracking-display);
 }
@@ -1172,7 +1172,7 @@
 }
 
 .match-hint--privacy .mono-label {
-  color: var(--color-accent-text);
+  color: var(--color-text-subtle);
 }
 
 /* Chips mirror the comma-separated value; the text field stays editable. */
@@ -1377,7 +1377,7 @@
 
 .extracted-panel__head .mono-label {
   margin: 0;
-  color: var(--color-accent-text);
+  color: var(--color-text-subtle);
 }
 
 .extracted-panel__head h2 {
@@ -1947,7 +1947,7 @@
 
 .about-hero__kicker {
   margin: 0 0 var(--space-3);
-  color: var(--color-accent-text);
+  color: var(--color-text-subtle);
 }
 
 .about-hero__title {
@@ -2293,6 +2293,15 @@
   max-width: 100%;
 }
 
+.architecture--wide {
+  display: none;
+}
+
+.architecture--narrow {
+  width: min(100%, 26rem);
+  margin-inline: auto;
+}
+
 .architecture-diagram text {
   font-family: var(--font-mono);
   font-feature-settings: var(--font-features-mono);
@@ -2301,24 +2310,24 @@
 .architecture-diagram .arch-label {
   fill: var(--color-text);
   font-family: var(--font-display);
-  font-size: 13px;
+  font-size: var(--schematic-label-size);
   font-weight: var(--weight-semibold);
   letter-spacing: -0.01em;
 }
 
 .architecture-diagram .arch-detail {
   fill: var(--color-text-muted);
-  font-size: 9px;
-  letter-spacing: 0.08em;
+  font-size: var(--schematic-note-size);
+  letter-spacing: var(--schematic-tracking);
   text-transform: uppercase;
 }
 
-/* Only the serving node is accent-filled, and only by its small square:
+/* Only the serving node is accent-marked, and only by its small square:
    node rectangles stay unfilled and hairline-stroked. */
 .architecture-diagram .arch-node > rect:first-child {
   fill: none;
   stroke: var(--color-border-strong);
-  stroke-width: 1;
+  stroke-width: var(--schematic-stroke);
 }
 
 .architecture-diagram .arch-node--accent > rect:first-child {
@@ -2337,7 +2346,7 @@
 .architecture-diagram .arch-line {
   fill: none;
   stroke: var(--color-border-strong);
-  stroke-width: 1;
+  stroke-width: var(--schematic-stroke);
   vector-effect: non-scaling-stroke;
 }
 
@@ -2353,28 +2362,28 @@
 .architecture-diagram .arch-arrowhead {
   fill: none;
   stroke: var(--color-border-strong);
-  stroke-width: 1.2;
+  stroke-width: var(--schematic-stroke);
 }
 
 .architecture-diagram .arch-offline rect {
   fill: none;
   stroke: var(--color-border);
-  stroke-width: 1;
+  stroke-width: var(--schematic-stroke);
   stroke-dasharray: 5 5;
 }
 
 .architecture-diagram .arch-group-label {
   fill: var(--color-text-subtle);
-  font-size: 9px;
+  font-size: var(--schematic-note-size);
   font-weight: var(--weight-medium);
-  letter-spacing: 0.12em;
+  letter-spacing: var(--schematic-tracking-kicker);
   text-transform: uppercase;
 }
 
 .architecture-diagram .arch-titleblock rect {
   fill: none;
   stroke: var(--color-border);
-  stroke-width: 1;
+  stroke-width: var(--schematic-stroke);
 }
 
 .architecture-caption {
@@ -2514,16 +2523,18 @@
   background: none;
   border: none;
   padding: 0;
-  color: var(--accent);
+  color: var(--color-text);
   font: inherit;
   font-weight: 600;
   text-decoration: underline;
+  text-decoration-color: var(--color-accent);
+  text-underline-offset: 0.18em;
   cursor: pointer;
 }
 
 .link-button:hover:not(:disabled) {
   background: none;
-  color: var(--accent-strong);
+  color: var(--color-accent-text-hover);
 }
 
 /* Request latency: mono percentiles over a small technical bar chart ----- */
@@ -2792,5 +2803,202 @@
     font-family: var(--font-mono);
     font-size: 0.75em;
     word-break: break-all;
+  }
+}
+
+/* Technical drawing grammar ----------------------------------------------
+   One grammar for every schematic: the hero pipeline, the Match eligibility
+   flow, the trial criteria parse and the About architecture. Stroke weight,
+   label casing and the fine-print scale come from tokens.css, so a change to
+   --schematic-stroke or --schematic-note-size moves all four drawings
+   together. */
+
+.schematic-kicker {
+  fill: var(--color-text-subtle);
+  font-size: var(--schematic-kicker-size);
+  font-weight: var(--weight-medium);
+  letter-spacing: var(--schematic-tracking-kicker);
+  text-transform: uppercase;
+}
+
+.schematic-name {
+  fill: var(--color-text);
+  font-family: var(--font-display);
+  font-size: var(--schematic-label-size);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.01em;
+}
+
+.schematic-note {
+  fill: var(--color-text-muted);
+  font-size: var(--schematic-note-size);
+  letter-spacing: var(--schematic-tracking);
+  text-transform: uppercase;
+}
+
+.schematic-note--strong {
+  fill: var(--color-text);
+  font-weight: var(--weight-bold);
+}
+
+.schematic-line,
+.schematic-tick,
+.schematic-glyph {
+  vector-effect: non-scaling-stroke;
+}
+
+.schematic-line {
+  fill: none;
+  stroke: var(--color-border-strong);
+  stroke-width: var(--schematic-stroke);
+}
+
+.schematic-line--faint {
+  stroke: var(--color-border);
+}
+
+.schematic-tick {
+  fill: none;
+  stroke: var(--color-border-strong);
+  stroke-width: var(--schematic-stroke);
+}
+
+.schematic-glyph {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: var(--schematic-stroke);
+}
+
+/* Shared unfilled node box. */
+
+.elig-node rect,
+rect.elig-node {
+  fill: none;
+  stroke: var(--color-border-strong);
+  stroke-width: var(--schematic-stroke);
+}
+
+.elig-node--faint rect {
+  stroke: var(--color-border);
+}
+
+.elig-node--accent rect {
+  stroke: var(--color-accent);
+}
+
+.elig-marker {
+  fill: var(--color-accent);
+  stroke: none;
+}
+
+.elig-glyph-text {
+  fill: currentColor;
+  font-size: 0.75rem;
+  font-weight: var(--weight-bold);
+  text-anchor: middle;
+}
+
+.elig-row {
+  color: var(--color-text-muted);
+}
+
+.elig-row--satisfied {
+  color: var(--color-success);
+}
+
+.elig-row--violated {
+  color: var(--color-danger);
+}
+
+.elig-row--unknown {
+  color: var(--color-text-subtle);
+}
+
+/* Match page eligibility flow. */
+
+.eligibility-figure {
+  margin: 0 0 var(--space-5);
+  padding: var(--space-4) 0 var(--space-3);
+  border-top: var(--border-hairline-strong);
+  border-bottom: var(--border-hairline);
+}
+
+.eligibility-figure__label {
+  margin: 0 0 var(--space-3);
+}
+
+.eligibility-diagram {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.eligibility-diagram text,
+.criteria-diagram text {
+  font-family: var(--font-mono);
+  font-feature-settings: var(--font-features-mono);
+}
+
+.eligibility--wide {
+  display: none;
+}
+
+.eligibility--narrow {
+  width: min(100%, 26rem);
+  margin-inline: auto;
+}
+
+/* Trial sheet criteria parse. */
+
+.criteria-figure {
+  margin: 0 0 var(--space-4);
+  padding-top: var(--space-3);
+  border-top: var(--border-hairline-strong);
+}
+
+.criteria-figure__label {
+  margin: 0 0 var(--space-3);
+}
+
+.criteria-diagram {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.criteria--wide {
+  display: none;
+}
+
+.criteria--narrow {
+  width: min(100%, 26rem);
+  margin-inline: auto;
+}
+
+@media (min-width: 1024px) {
+  .criteria--wide {
+    display: block;
+  }
+
+  .criteria--narrow {
+    display: none;
+  }
+}
+
+@media (min-width: 1280px) {
+  .eligibility--wide {
+    display: block;
+  }
+
+  .eligibility--narrow {
+    display: none;
+  }
+
+  .architecture--wide {
+    display: block;
+  }
+
+  .architecture--narrow {
+    display: none;
   }
 }

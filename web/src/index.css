@@ -10,8 +10,11 @@
    - 561-767: the filter controls become a scroll-snap row.
    - 768px: tablet. Hero rhythm opens up; the results header splits into count
      and sort columns; the compact schematic is still used.
-   - 1024px: desktop. Single-row header, wide schematic, stats in one row.
-   - 1280px: wide. Schematic fine print appears; display type at full size.
+   - 1024px: desktop. Single-row header, stats in one row; the stacked
+     schematic still carries the drawing because the elevation would scale
+     its labels below 9px here.
+   - 1280px: wide. The pipeline elevation replaces the stacked drawing and
+     its fine print appears; display type at full size.
    - 1536px: the sheet widens to 78rem and the index stats strip returns to
      five columns.
    - 1920px: the sheet widens to 84rem.
@@ -398,41 +401,49 @@
 
 .pipeline-diagram .pipeline-kicker {
   fill: var(--color-text-subtle);
-  font-size: 9.5px;
+  font-size: var(--schematic-kicker-size);
   font-weight: var(--weight-medium);
-  letter-spacing: 1.4px;
+  letter-spacing: var(--schematic-tracking-kicker);
+  text-transform: uppercase;
 }
 
 .pipeline-diagram .pipeline-name {
   fill: var(--color-text);
   font-family: var(--font-display);
-  font-size: 15px;
+  font-size: var(--schematic-label-size);
   font-weight: var(--weight-semibold);
   letter-spacing: -0.01em;
 }
 
 .pipeline-diagram .pipeline-note {
   fill: var(--color-text-muted);
-  font-size: 9px;
-  letter-spacing: 0.9px;
+  font-size: var(--schematic-note-size);
+  letter-spacing: var(--schematic-tracking);
+  text-transform: uppercase;
+}
+
+.pipeline-diagram .pipeline-note--key {
+  fill: var(--color-accent-text);
+  font-weight: var(--weight-bold);
 }
 
 .pipeline-diagram .pipeline-rank {
   fill: var(--color-text-subtle);
-  font-size: 9px;
+  font-size: var(--schematic-note-size);
 }
 
 .pipeline-line,
 .pipeline-tick,
 .pipeline-bar,
-.pipeline-check {
+.pipeline-check,
+.pipeline-leader {
   vector-effect: non-scaling-stroke;
 }
 
 .pipeline-line {
   fill: none;
   stroke: var(--color-border-strong);
-  stroke-width: 1;
+  stroke-width: var(--schematic-stroke);
 }
 
 .pipeline-line--faint {
@@ -442,13 +453,19 @@
 .pipeline-tick {
   fill: none;
   stroke: var(--color-border-strong);
-  stroke-width: 1;
+  stroke-width: var(--schematic-stroke);
+}
+
+.pipeline-leader {
+  fill: none;
+  stroke: var(--color-border);
+  stroke-width: var(--schematic-stroke);
 }
 
 .pipeline-bar {
   fill: none;
   stroke: var(--color-border-strong);
-  stroke-width: 1;
+  stroke-width: var(--schematic-stroke);
 }
 
 .pipeline-bar--accent {
@@ -458,7 +475,7 @@
 
 .pipeline-check {
   stroke: var(--color-accent);
-  stroke-width: 2;
+  stroke-width: var(--schematic-stroke-accent);
 }
 
 .pipeline-fill {
@@ -578,7 +595,7 @@
 }
 .suggest-option--active {
   background: var(--color-accent-soft);
-  color: var(--color-accent-text);
+  color: var(--color-text);
 }
 .suggest-term {
   flex: 1;
@@ -1031,6 +1048,12 @@
   }
 }
 
+@media (min-width: 768px) {
+  .pipeline--narrow {
+    width: min(100%, 32rem);
+  }
+}
+
 @media (min-width: 1024px) {
   .site-header__inner {
     grid-template-columns: auto 1fr auto;
@@ -1040,14 +1063,6 @@
 
   .site-nav {
     justify-self: center;
-  }
-
-  .pipeline--wide {
-    display: block;
-  }
-
-  .pipeline--narrow {
-    display: none;
   }
 
   .stat-band .stat-strip {
@@ -1091,6 +1106,14 @@
 @media (min-width: 1280px) {
   .hero__inner {
     gap: var(--space-6);
+  }
+
+  .pipeline--wide {
+    display: block;
+  }
+
+  .pipeline--narrow {
+    display: none;
   }
 
   .pipeline-fine {

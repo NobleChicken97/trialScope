@@ -41,11 +41,13 @@ const NARROW_RANKS = [
 const WIDE_TITLE = 'TrialScope query pipeline'
 const WIDE_DESC =
   'Technical elevation: 9,000 trial records feed an inverted index, BM25F ' +
-  'ranking orders the matches, and eligibility criteria produce a verdict.'
+  'ranking orders the matches in a measured 4.1 ms median query, and ' +
+  'eligibility criteria produce a verdict.'
 const NARROW_TITLE = 'TrialScope query pipeline, compact'
 const NARROW_DESC =
-  'Four stacked stages: trial records, inverted index, ranked list and ' +
-  'eligibility verdict.'
+  'Four stacked stages with their measured figures: 9,000 trial records, ' +
+  'inverted index, ranked list at a 4.1 ms median query, and eligibility ' +
+  'verdict.'
 
 /** A mono stage kicker plus its display-face name. */
 function StageLabel({
@@ -112,7 +114,7 @@ function WideDiagram() {
   return (
     <svg
       className="pipeline-diagram pipeline--wide"
-      viewBox="0 0 1160 300"
+      viewBox="0 0 1160 306"
       role="img"
       xmlns="http://www.w3.org/2000/svg"
     >
@@ -211,31 +213,38 @@ function WideDiagram() {
         />
       ))}
 
-      {/* Fine print: measured captions, hidden under 1280px by the stylesheet. */}
+      {/* Dimension callouts: each measured figure is tied to its stage by a
+          leader, so the number reads as part of the drawing, not a caption. */}
+      <g className="pipeline-leader">
+        <path d="M112 206 V224" />
+        <path d="M462 206 V224" />
+        <path d="M736 206 V224" />
+        <path d="M995 206 V224" />
+      </g>
       <g className="pipeline-fine">
-        <text x={112} y={232} textAnchor="middle" className="pipeline-note">
+        <text x={112} y={238} textAnchor="middle" className="pipeline-note pipeline-note--key">
           9,000 RECORDS
         </text>
-        <text x={462} y={232} textAnchor="middle" className="pipeline-note">
+        <text x={462} y={238} textAnchor="middle" className="pipeline-note">
           21.2 MB · POSITIONS
         </text>
-        <text x={736} y={232} textAnchor="middle" className="pipeline-note">
+        <text x={736} y={238} textAnchor="middle" className="pipeline-note pipeline-note--key">
           P50 4.1 MS
         </text>
-        <text x={995} y={232} textAnchor="middle" className="pipeline-note">
+        <text x={995} y={238} textAnchor="middle" className="pipeline-note">
           INCLUSION + EXCLUSION
         </text>
       </g>
 
       {/* Drawing footer: title block only; the page prints the figure label. */}
-      <path d="M32 258 H1128" className="pipeline-tick" fill="none" />
+      <path d="M32 270 H1128" className="pipeline-tick" fill="none" />
       <g className="pipeline-line">
-        <rect x={948} y={258} width={180} height={30} />
+        <rect x={948} y={270} width={180} height={30} />
       </g>
-      <text x={958} y={272} className="pipeline-note">
+      <text x={958} y={284} className="pipeline-note">
         TRIALSCOPE · PIPELINE
       </text>
-      <text x={958} y={282} className="pipeline-note">
+      <text x={958} y={294} className="pipeline-note">
         SNAPSHOT 2026-12-06
       </text>
     </svg>
@@ -247,7 +256,7 @@ function NarrowDiagram() {
   return (
     <svg
       className="pipeline-diagram pipeline--narrow"
-      viewBox="0 0 360 520"
+      viewBox="0 0 360 540"
       role="img"
       xmlns="http://www.w3.org/2000/svg"
     >
@@ -334,7 +343,39 @@ function NarrowDiagram() {
           fill="none"
         />
       ))}
+
+      {/* Flow arrows on the right rail: the sections read top to bottom even
+          though each stage is a separate drawing. */}
+      {[132, 244, 356].map((y) => (
+        <g key={`flow-${y}`} className="pipeline-line">
+          <path d={`M340 ${y} V${y + 22}`} />
+          <path d={`M335 ${y + 17} L340 ${y + 22} L345 ${y + 17}`} />
+        </g>
+      ))}
+
+      {/* Measured annotations sit beside their stage, never shrunk into it. */}
+      <g className="pipeline-annotations">
+        <text x={196} y={112} className="pipeline-note pipeline-note--key">
+          9,000 RECORDS
+        </text>
+        <text x={196} y={210} className="pipeline-note">
+          21.2 MB · POSITIONS
+        </text>
+        <text x={236} y={336} className="pipeline-note pipeline-note--key">
+          P50 4.1 MS
+        </text>
+      </g>
+
       <path d="M26 486 H336" className="pipeline-tick" fill="none" />
+      <text x={48} y={504} className="pipeline-note">
+        INCLUSION + EXCLUSION
+      </text>
+      <text x={210} y={504} className="pipeline-note">
+        TRIALSCOPE · PIPELINE
+      </text>
+      <text x={210} y={518} className="pipeline-note">
+        SNAPSHOT 2026-12-06
+      </text>
     </svg>
   )
 }

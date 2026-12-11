@@ -253,6 +253,20 @@
   --tracking-heading: -0.02em;
   --tracking-label: 0.12em;
 
+  /* Technical-drawing grammar. Every schematic (hero pipeline, match flow,
+     trial criteria, architecture) uses these, so hairline weight, label
+     casing and the fine-print scale cannot drift page to page. Sizes are in
+     rem because SVG text is measured in user units: a drawing that scales
+     down also keeps the same ratio, and a variant that would shrink below
+     legibility is replaced by a stacked drawing instead. */
+  --schematic-stroke: 1px;
+  --schematic-stroke-accent: 2px;
+  --schematic-kicker-size: 0.625rem;
+  --schematic-label-size: 0.9375rem;
+  --schematic-note-size: 0.625rem;
+  --schematic-tracking: 0.09em;
+  --schematic-tracking-kicker: 0.14em;
+
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;
