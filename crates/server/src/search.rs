@@ -2,7 +2,7 @@
 //!
 //! This module is the served half of the engine's one retrieval path. It
 //! parses and plans the query, expands clauses and concept terms into the
-//! engine's [`QueryPlan`], and runs [`retrieve`] over a [`SegmentIndex`]
+//! engine's [`QueryPlan`], and runs [`retrieve_parallel`] over a [`SegmentIndex`]
 //! borrowed from the request's `Arc<AppState>` snapshot. Scoring, pruning and
 //! the block-at-a-time cursor live in the engine
 //! (`browspriv_engine::bm25f_retriever`); planning, attribute and metadata
