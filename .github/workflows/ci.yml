@@ -646,6 +646,7 @@ jobs:
       - name: Release gates on the committed fixture
         run: |
           cargo build --release -p browspriv-tools --bin beir_eval
+          mkdir -p target/gates/runs
           if [ -f fixtures/judged/nfcorpus/corpus.jsonl ]; then
             for name in nfcorpus scifact; do
               [ -d "fixtures/judged/$name" ] || continue
