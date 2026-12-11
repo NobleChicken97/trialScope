@@ -65,3 +65,11 @@ The pipeline enforces pre-registered gates on relevance, eligibility, latency an
 ## License
 
 Code is MIT licensed (see [LICENSE](LICENSE)). Data, ontology and model licenses are recorded separately in [ATTRIBUTION](ATTRIBUTION).
+
+## Author
+
+Built by **Arpan Goyal**.
+
+- LinkedIn: [arpangoyal97](https://www.linkedin.com/in/arpangoyal97/)
+- GitHub: [NobleChicken97](https://github.com/NobleChicken97)
+- Email: [arpangoyal2005@Gmail.com](mailto:arpangoyal2005@Gmail.com)
