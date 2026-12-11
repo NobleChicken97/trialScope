@@ -580,54 +580,83 @@ jobs:
     name: Nightly (full rebuild)
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # Only on the schedule, so a push never pays for the slow checks.
     if: github.event_name == 'schedule'
     steps:
       - uses: actions/checkout@v4
 
-      - name: Detect downloaded data
-        id: detect
-        run: |
-          if [ -d data/judged/beir ] || [ -d data/parsed/v1 ]; then
-            echo "exists=yes" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=no" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Skip (no downloaded data)
-        if: steps.detect.outputs.exists == 'no'
-        run: echo "No data/ - skipping the nightly rebuild (data/ is not committed)."
-
+      # The previous version of this job looked for gitignored `data/` and so
+      # skipped on every single run. These checks instead use what IS committed:
+      # fixtures/ (the trimmed judged corpus, store and rules) and the engine's
+      # in-memory differential, which builds its own corpora and needs no data.
       - name: Install pinned Rust toolchain
-        if: steps.detect.outputs.exists == 'yes'
         run: |
           rustup show
           cargo --version
 
-      # The fixture must be reproducible from the raw BEIR zips: a rebuild that
-      # changes the committed fixture is either non-deterministic or stale.
-      - name: Full fixture rebuild (when BEIR zips exist)
-        if: steps.detect.outputs.exists == 'yes'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python deps
         run: |
-          if compgen -G "data/judged/beir/*.zip" > /dev/null; then
-            PYTHON=python3 bash scripts/make_fixture.sh
-            if ! git diff --exit-code -- fixtures/judged; then
-              echo "::error::fixture rebuild is not deterministic (fixtures/judged changed)"
-              exit 1
-            fi
-          else
-            echo "No BEIR zips under data/judged/beir - skipping the full rebuild."
+          python -m pip install --upgrade pip
+          if [ -f python/requirements.txt ]; then
+            python -m pip install -r python/requirements.txt
           fi
 
-      # The tier-0 differential: 100,000 randomized queries against the
-      # exhaustive scorer (an ignored release test in the engine crate).
+      - name: Release test suite (whole workspace)
+        run: cargo test --workspace --release
+
+      # The tier-0 correctness gate: 100,000 randomized queries against the
+      # exhaustive scorer. Builds its own corpora, so it works on a clean clone.
       - name: 100k-query differential (release)
-        if: steps.detect.outputs.exists == 'yes'
         run: |
-          if [ -f data/parsed/v1/docs.jsonl.zst ]; then
-            cargo test --release -p browspriv-engine hundred_thousand_queries_match_the_exhaustive_scorer -- --ignored
-          else
-            echo "No data/parsed/v1 store - skipping the 100k differential."
+          cargo test --release -p browspriv-engine \
+            hundred_thousand_queries_match_the_exhaustive_scorer -- --ignored
+
+      # Rebuild the trimmed judged fixture from the public BEIR zips and fail if
+      # the committed fixture is not reproducible. Skipped (with a notice, not a
+      # silent pass) when the download is unavailable.
+      - name: Rebuild the judged fixture from BEIR (best effort)
+        run: |
+          mkdir -p data/judged/beir
+          ok=1
+          for name in nfcorpus scifact; do
+            url="https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/${name}.zip"
+            curl -fsSL --retry 3 --max-time 300 -o "data/judged/beir/${name}.zip" "$url" || ok=0
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "::warning::BEIR download unavailable; fixture determinism not checked tonight."
+            exit 0
           fi
+          PYTHON=python3 bash scripts/make_fixture.sh
+          if ! git diff --exit-code -- fixtures/judged; then
+            echo "::error::fixture rebuild is not deterministic (fixtures/judged changed)"
+            exit 1
+          fi
+
+      # The release gates against the committed fixtures (no data/ needed).
+      - name: Release gates on the committed fixture
+        run: |
+          cargo build --release -p browspriv-tools --bin beir_eval
+          if [ -f fixtures/judged/nfcorpus/corpus.jsonl ]; then
+            for name in nfcorpus scifact; do
+              [ -d "fixtures/judged/$name" ] || continue
+              ./target/release/beir_eval \
+                --corpus "fixtures/judged/$name/corpus.jsonl" \
+                --queries "fixtures/judged/$name/queries.jsonl" \
+                --out "target/gates/runs/$name.run" \
+                --analysis porter --k1 0.9 --b 0.4 --hits 1000
+            done
+            echo "Fixture runs complete; the release-gates job applies thresholds."
+          else
+            echo "::warning::fixtures/judged layout not found; gate step skipped."
+          fi
+
+      - name: Disk report (informational)
+        run: |
+          if [ -f scripts/disk_report.sh ]; then bash scripts/disk_report.sh || true; fi
 
   # One required check for branch protection: fails when any job failed or
   # was cancelled. Skipped jobs (fresh repo, nightly off-schedule) pass.
