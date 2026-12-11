@@ -49,7 +49,7 @@ const TEXT_PATHS: &[&str] = &["/healthz", "/metrics"];
 const AUTHENTICATED_ROUTES: &[(&str, &str)] = &[("/metrics", "get"), ("/admin/reload", "post")];
 
 /// `info.title` of the spec.
-const EXPECTED_TITLE: &str = "browsPriv API";
+const EXPECTED_TITLE: &str = "TrialScope API";
 
 /// Properties the server sends for shapes the spec must keep documenting.
 ///

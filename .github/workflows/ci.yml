@@ -345,6 +345,10 @@ jobs:
           . .venv-claims/bin/activate
           .venv-claims/bin/python scripts/claims_check.py --verbose
 
+      # One product version (VERSION) must agree with every mirror.
+      - name: Version mirrors agree
+        run: bash scripts/version.sh check
+
   security:
     name: Secret scan
     runs-on: ubuntu-latest

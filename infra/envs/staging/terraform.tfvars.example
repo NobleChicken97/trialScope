@@ -6,3 +6,12 @@ budget_alert_emails = ["you@example.com"]
 # Optional: reach the API origin on 8080 directly while debugging. Use your own
 # /32, and clear it afterwards so only CloudFront can reach the origin.
 # operator_debug_cidr = "203.0.113.7/32"
+
+# Custom domain (optional). Hostnames are case-insensitive; always use lowercase
+# here or ACM/Terraform treats it as a different domain and forces replacement.
+# Stage 1: set domain_name, apply, then add the ACM validation CNAME(s) printed
+# by `terraform output certificate_validation_records` at the DNS provider.
+# Stage 2: set enable_custom_domain = true (only after the validation record is
+# live), apply again, then point the hostname CNAME at the CloudFront domain.
+# domain_name = "trialscope.noblechicken.me"
+# enable_custom_domain = false

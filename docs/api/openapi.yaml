@@ -1,4 +1,4 @@
-# browsPriv public API - OpenAPI 3.1.0 specification.
+# TrialScope public API - OpenAPI 3.1.0 specification.
 #
 # Maintained by hand against crates/server/src/routes.rs (the router is the
 # source of truth). crates/server/tests/openapi_routes.rs checks this file
@@ -12,8 +12,8 @@
 openapi: 3.1.0
 
 info:
-  title: browsPriv API
-  version: 1.0.0
+  title: TrialScope API
+  version: 1.1.0
   summary: Privacy-preserving trial search and patient-profile matching.
   description: |
     HTTP API over a local ClinicalTrials.gov index: ranked full-text search,
