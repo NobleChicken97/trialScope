@@ -31,3 +31,15 @@ variable "api_origin_domain" {
   type        = string
   default     = ""
 }
+
+variable "domain_aliases" {
+  description = "Custom hostnames to serve, e.g. [\"trialScope.noblechicken.me\"]. Empty keeps the default CloudFront domain."
+  type        = list(string)
+  default     = []
+}
+
+variable "acm_certificate_arn" {
+  description = "Validated us-east-1 ACM certificate ARN. Required when domain_aliases is non-empty."
+  type        = string
+  default     = ""
+}

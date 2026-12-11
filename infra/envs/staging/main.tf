@@ -7,6 +7,18 @@ variable "env" {
   default     = "staging"
 }
 
+variable "domain_name" {
+  description = "Custom hostname to serve, e.g. trialScope.noblechicken.me. Empty keeps the default CloudFront domain."
+  type        = string
+  default     = ""
+}
+
+variable "enable_custom_domain" {
+  description = "Set true only after the ACM DNS validation records exist at the DNS provider (Namecheap). Until then the certificate is requested and its records are output."
+  type        = bool
+  default     = false
+}
+
 variable "budget_alert_emails" {
   description = "Addresses for the monthly budget alarm. Empty disables notifications."
   type        = list(string)
@@ -93,6 +105,36 @@ module "cdn" {
   s3_bucket_arn                  = module.storage.site_bucket_arn
   s3_bucket_regional_domain_name = module.storage.site_bucket_regional_domain_name
   api_origin_domain              = module.compute.public_dns
+
+  domain_aliases      = var.enable_custom_domain && var.domain_name != "" ? [var.domain_name] : []
+  acm_certificate_arn = var.enable_custom_domain ? module.domain.validated_certificate_arn : ""
+}
+
+module "domain" {
+  source = "../../modules/domain"
+
+  providers = {
+    aws.us_east_1 = aws.us_east_1
+  }
+
+  name_prefix  = local.name_prefix
+  domain_name  = var.domain_name != "" ? var.domain_name : "example.invalid"
+  enable_alias = var.enable_custom_domain && var.domain_name != ""
+}
+
+output "custom_domain" {
+  description = "Custom hostname once enabled, else empty."
+  value       = var.enable_custom_domain ? var.domain_name : ""
+}
+
+output "certificate_validation_records" {
+  description = "Add these CNAMEs at the DNS provider to validate the certificate."
+  value       = module.domain.validation_records
+}
+
+output "certificate_status" {
+  description = "ACM certificate status (PENDING_VALIDATION until the records are live)."
+  value       = module.domain.certificate_status
 }
 
 # Created last: it reads ids from compute and cdn, and nothing depends on it.
