@@ -122,8 +122,8 @@ pub use segment_index::{PrewarmStats, SegmentIndex};
 /// See [`source`] for the cursor contract and the exact document-frequency
 /// cache; [`segment_index`] for the block-at-a-time segment source.
 pub use source::{
-    CursorStats, DfCache, DfCacheStats, FIELD_SLOTS, PostingsSource, SourceError, TermContribution,
-    TermCursor,
+    CursorStats, DfCache, DfCacheStats, FIELD_SLOTS, PostingsSource, SegmentedSource, SourceError,
+    TermContribution, TermCursor,
 };
 
 /// The served BM25F Block-Max WAND retriever.
@@ -132,6 +132,7 @@ pub use source::{
 /// explanation output.
 pub use bm25f_retriever::{
     PhraseQuery, QueryPlan, RankedDocument, RetrievalStats, RetrieverConfig, TermQuery, retrieve,
+    retrieve_parallel,
 };
 
 /// The segment format version this build writes and the oldest it reads.

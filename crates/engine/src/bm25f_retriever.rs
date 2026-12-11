@@ -27,10 +27,11 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use crate::bm25::Bm25Params;
-use crate::source::{PostingsSource, SourceError, TermContribution, TermCursor};
+use crate::source::{PostingsSource, SegmentedSource, SourceError, TermContribution, TermCursor};
 
 /// Relative slack used when comparing an upper bound with the threshold.
 const BOUND_SLACK: f64 = 1e-5;
@@ -72,6 +73,7 @@ pub struct QueryPlan {
 }
 
 /// Retrieval switches and per-request scoring context.
+#[derive(Clone, Copy)]
 pub struct RetrieverConfig<'a> {
     /// Number of documents to return.
     pub k: usize,
@@ -85,9 +87,21 @@ pub struct RetrieverConfig<'a> {
     /// Extra pre-filter (attribute filters and record-derived metadata).
     /// Runs before the top-k offer, so the threshold only reflects documents
     /// that could be returned.
-    pub accept: Option<&'a dyn Fn(u32) -> bool>,
+    ///
+    /// `Sync` because [`retrieve_parallel`] shares one closure across the
+    /// segment workers.
+    pub accept: Option<&'a (dyn Fn(u32) -> bool + Sync)>,
     /// Whether to use block-level bounds (Block-Max WAND) or plain WAND.
     pub block_max: bool,
+    /// A score that at least `k` documents reaching the same filters are known
+    /// to have, used as the initial pruning threshold.
+    ///
+    /// [`retrieve_parallel`] fills it from the first completed segments, so a
+    /// later segment starts from a global threshold instead of `-inf`. It must
+    /// be a true statement about the source, or the top-k can come back short;
+    /// `f32::NEG_INFINITY` means "no seed". BM25 scores are non-negative, so
+    /// `0.0` is an equivalent no-op.
+    pub threshold: f32,
 }
 
 /// One document that entered the top-k.
@@ -201,14 +215,15 @@ impl TopK {
     }
 
     /// The k-th best score so far, or `-inf` while the set is not full.
-    fn threshold(&self) -> f32 {
-        if self.k > 0 && self.heap.len() == self.k {
+    fn threshold(&self, seed: f32) -> f32 {
+        let own = if self.k > 0 && self.heap.len() == self.k {
             self.heap
                 .peek()
                 .map_or(f32::NEG_INFINITY, |Reverse(key)| key.score)
         } else {
             f32::NEG_INFINITY
-        }
+        };
+        own.max(seed)
     }
 
     /// Whether `(score, doc_id)` would enter the set.
@@ -493,7 +508,7 @@ pub fn retrieve<S: PostingsSource>(
                 }
             }
             order.sort_unstable_by_key(|&index| docs[index]);
-            let threshold = top.threshold();
+            let threshold = top.threshold(config.threshold);
             let pivot = pivot(&cursors, &docs, &order, config.block_max, threshold);
             let Some(pivot) = pivot else {
                 break;
@@ -579,6 +594,154 @@ pub fn retrieve<S: PostingsSource>(
         stats.blocks += cursor_stats.blocks;
         stats.decode_ns += cursor_stats.decode_ns;
     }
+    Ok((top.into_sorted(), stats))
+}
+
+/// Adds `other`'s work counters to `stats`.
+///
+/// `terms` and `phrases` keep the maximum over the per-segment runs: each run
+/// counts the query's cursors that exist in its own segment, so the largest
+/// count is the closest single-run equivalent of "cursors built by the query".
+/// The work counters (`docs_scored`, postings, blocks, nanoseconds) are summed,
+/// because they measure work, not query shape.
+fn accumulate_stats(stats: &mut RetrievalStats, other: &RetrievalStats) {
+    stats.docs_scored += other.docs_scored;
+    stats.terms = stats.terms.max(other.terms);
+    stats.phrases = stats.phrases.max(other.phrases);
+    stats.postings += other.postings;
+    stats.blocks += other.blocks;
+    stats.decode_ns += other.decode_ns;
+    stats.prepare_ns = stats.prepare_ns.saturating_add(other.prepare_ns);
+    stats.explain_ns += other.explain_ns;
+    stats.df_scans += other.df_scans;
+    stats.df_hits += other.df_hits;
+}
+
+/// Runs the plan over every segment of `source` concurrently, then merges the
+/// per-segment top-k.
+///
+/// # Exactness
+///
+/// Segments hold contiguous, disjoint document ranges. A per-segment run with
+/// the same `k` returns that segment's exact top-k, so a document outside its
+/// segment's top-k has at least `k` strictly better documents in the same
+/// segment. Those documents are better in the global order too, so the
+/// document cannot enter the global top-k. The merge reuses [`TopK`], whose
+/// order is `(score descending, document id ascending)`, so the output is
+/// identical to [`retrieve`] over the whole source, ties included.
+///
+/// # Scheduling
+///
+/// Up to `workers` scoped OS threads pull segment indices from one atomic
+/// counter, so uneven per-segment work does not leave a worker idle while a
+/// fixed chunk is still running. Falls back to [`retrieve`] with one worker or
+/// one segment. Plain `std::thread` is deliberate: the work is a fixed number
+/// of coarse tasks per request, so a scoped thread per worker costs less than
+/// adding a work-stealing runtime dependency, and the engine keeps no global
+/// pool state.
+///
+/// # Shared pruning threshold
+///
+/// A per-segment run on its own starts from `-inf`, so it scores more documents
+/// than one global run does: the local tenth-best score is below the global
+/// one. Every segment whose top-k fills publishes its k-th score in an atomic;
+/// the other workers use the highest published score as their initial
+/// [`RetrieverConfig::threshold`]. That is exact (the score is reached by k
+/// documents of the collection) and recovers most of the global pruning
+/// without a serial pass. The first `workers` segments still start unseeded.
+///
+/// # Errors
+///
+/// Returns the first [`SourceError`] any segment reports.
+pub fn retrieve_parallel<S: SegmentedSource>(
+    source: &S,
+    plan: &QueryPlan,
+    config: &RetrieverConfig<'_>,
+    workers: usize,
+    seed_from_segments: bool,
+) -> Result<(Vec<RankedDocument>, RetrievalStats), SourceError> {
+    let segments = source.segment_count();
+    let workers = workers.min(segments);
+    if workers <= 1 {
+        return retrieve(source, plan, config);
+    }
+    let started = Instant::now();
+    let next = AtomicUsize::new(0);
+    // Shared pruning seed. BM25 scores are non-negative, so 0.0 means "none"
+    // and the bit pattern orders like the number (`fetch_max` works). A worker
+    // publishes the k-th score of every segment whose top-k it filled; any such
+    // score is reached by k documents of the collection, so it is a valid
+    // global threshold even though it came from one segment. WAND keeps the
+    // higher of it and its own k-th score.
+    let seed_bits = AtomicU32::new(0);
+    // The A/B switch was asked for; keeping the atomic local makes the seed
+    // path one branch per segment rather than a second driver.
+    let results = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(
+                    || -> Result<(Vec<RankedDocument>, RetrievalStats), SourceError> {
+                        let mut top = TopK::new(config.k);
+                        let mut stats = RetrievalStats::default();
+                        loop {
+                            let index = next.fetch_add(1, Ordering::Relaxed);
+                            if index >= segments {
+                                break;
+                            }
+                            let seed = if seed_from_segments {
+                                f32::from_bits(seed_bits.load(Ordering::Relaxed))
+                            } else {
+                                config.threshold
+                            };
+                            let mut segment_config = *config;
+                            segment_config.threshold = config.threshold.max(seed);
+                            let view = source.segment(index);
+                            let (hits, segment_stats) = retrieve(&view, plan, &segment_config)?;
+                            accumulate_stats(&mut stats, &segment_stats);
+                            if seed_from_segments
+                                && config.k > 0
+                                && hits.len() == config.k
+                                && let Some(last) = hits.last()
+                            {
+                                let _ =
+                                    seed_bits.fetch_max(last.score.to_bits(), Ordering::Relaxed);
+                            }
+                            for hit in hits {
+                                top.offer(
+                                    hit.doc_id,
+                                    hit.score,
+                                    hit.contributions,
+                                    hit.matched_field,
+                                );
+                            }
+                        }
+                        Ok((top.into_sorted(), stats))
+                    },
+                )
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle.join().unwrap_or_else(|_| {
+                    Err(SourceError::Decode("segment worker panicked".to_owned()))
+                })
+            })
+            .collect::<Vec<Result<(Vec<RankedDocument>, RetrievalStats), SourceError>>>()
+    });
+
+    let mut top = TopK::new(config.k);
+    let mut stats = RetrievalStats::default();
+    for result in results {
+        let (hits, segment_stats) = result?;
+        accumulate_stats(&mut stats, &segment_stats);
+        for hit in hits {
+            top.offer(hit.doc_id, hit.score, hit.contributions, hit.matched_field);
+        }
+    }
+    // Wall time of the concurrent phase, like the single-source loop's
+    // `score_ns`; the summed `decode_ns`/`prepare_ns` are CPU time.
+    stats.score_ns = elapsed_ns(started);
     Ok((top.into_sorted(), stats))
 }
 
@@ -826,6 +989,7 @@ mod tests {
             field_priority: &[0, 1],
             accept: None,
             block_max: true,
+            threshold: f32::NEG_INFINITY,
         }
     }
 

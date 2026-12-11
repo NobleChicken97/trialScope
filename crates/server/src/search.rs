@@ -37,7 +37,7 @@ use std::time::Instant;
 
 use browspriv_engine::bm25::Bm25Params;
 use browspriv_engine::bm25f_retriever::{
-    PhraseQuery, QueryPlan, RetrievalStats, RetrieverConfig, TermQuery, retrieve,
+    PhraseQuery, QueryPlan, RetrievalStats, RetrieverConfig, TermQuery, retrieve_parallel,
 };
 use browspriv_engine::planning::{self, DropReason, TermPlan, TermPolicy};
 use browspriv_engine::query::{Clause, Field as QueryField};
@@ -958,10 +958,11 @@ pub fn rank_with_ranking(
 /// `expansion` adds the concept-expanded terms of the query at their lower
 /// weight; they are optional (never required) so they only widen recall.
 ///
-/// The retrieval runs in the engine ([`retrieve`]) over a
-/// [`SegmentIndex`] built from this request's `Arc<AppState>` snapshot: the
-/// snapshot owns the segment readers and the document-frequency cache, so a
-/// concurrent swap cannot change what this request reads.
+/// The retrieval runs in the engine ([`retrieve_parallel`]; the plain `retrieve`
+/// when there is one segment or one worker) over a [`SegmentIndex`] built from
+/// this request's `Arc<AppState>` snapshot: the snapshot owns the segment
+/// readers and the document-frequency cache, so a concurrent swap cannot
+/// change what this request reads.
 fn rank_candidates(
     state: &AppState,
     parsed: &browspriv_engine::Query,
@@ -1036,10 +1037,17 @@ fn rank_candidates(
         field_priority: &field_priority,
         accept: Some(&accept),
         block_max: block_max_enabled(),
+        threshold: f32::NEG_INFINITY,
     };
 
     let retrieval_start = Instant::now();
-    let (mut documents, retrieval_stats) = retrieve(&source, &plan, &config)?;
+    let (mut documents, retrieval_stats) = retrieve_parallel(
+        &source,
+        &plan,
+        &config,
+        segment_workers(),
+        segment_seed_enabled(),
+    )?;
     timings.score_ns = elapsed_ns(retrieval_start);
     record_retrieval(&mut timings, &retrieval_stats);
 
@@ -1151,6 +1159,46 @@ fn block_max_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
         !std::env::var("BROWS_PRIV_BLOCK_MAX").is_ok_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "0" | "off" | "false" | "no"
+            )
+        })
+    })
+}
+
+/// Number of segment-parallel retrieval workers.
+///
+/// Defaults to the machine's available parallelism (`available_parallelism`,
+/// which honours CPU affinity). `BROWS_PRIV_SEGMENT_WORKERS=off` (or `0`/`1`)
+/// forces the single-threaded retrieval path for an A/B measurement; an
+/// explicit count is clamped to `1..=64`. The value is read once per process.
+fn segment_workers() -> usize {
+    static WORKERS: OnceLock<usize> = OnceLock::new();
+    *WORKERS.get_or_init(|| match std::env::var("BROWS_PRIV_SEGMENT_WORKERS") {
+        Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "" | "0" | "1" | "off" | "false" | "no" => 1,
+            text => text
+                .parse::<usize>()
+                .map_or_else(|_| default_segment_workers(), |count| count.clamp(1, 64)),
+        },
+        Err(_) => default_segment_workers(),
+    })
+}
+
+/// The machine's available parallelism, at least one.
+fn default_segment_workers() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+}
+
+/// Whether segment workers share their k-th score as a pruning seed.
+///
+/// On by default. `BROWS_PRIV_SEGMENT_SEED=off` disables it for an A/B
+/// measurement of the shared-threshold path.
+fn segment_seed_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        !std::env::var("BROWS_PRIV_SEGMENT_SEED").is_ok_and(|value| {
             matches!(
                 value.trim().to_ascii_lowercase().as_str(),
                 "0" | "off" | "false" | "no"

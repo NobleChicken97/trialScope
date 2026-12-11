@@ -137,8 +137,36 @@ Segment density: 98 segments at the old 2 M posting budget, 25 at 8 M. The
 25-segment build cut cold p50 from 746 ms to 139 ms and the index from 1.5 GiB
 to 1.15 GiB, which is why 8 M is now the builder default.
 
-Verdict: indexing scales; serving does not yet. The full registry needs 8 GiB of
-RAM and serves in hundreds of milliseconds rather than the tens the PRD targets.
+Verdict (2026-12-09): indexing scales; serving did not yet at that date. The
+full registry needs 8 GiB of RAM and served in hundreds of milliseconds with
+the pre-Block-Max-WAND server. The serving path was replaced in stages 0-4 of
+[docs/logs/CP-SERVING.md](../logs/CP-SERVING.md); the measured state after
+stage 4 is below.
+
+### Serving path at 615k (CP-SERVING stage 4, 2026-12-11)
+
+Fresh server per round, one warmup search, then 10 sequential distinct
+requests against an empty query cache, k=10, no reranker, planner on,
+Block-Max WAND on, segment-parallel retrieval on (25 segments, 8 vCPU).
+Percentiles are nearest-rank over the query class; three rounds.
+
+| Metric | Measured |
+|---|---|
+| Search p50, short queries (5) | 11.2-12.8 ms |
+| Search p95, short queries (5) | 14.6-24.0 ms (median 18.5) |
+| Search p50, long natural-language queries (3) | 51.7-53.9 ms |
+| Search p95, long natural-language queries (3) | 95.1-120.2 ms (median 100.1) |
+| Stage 3 long p95, same protocol | 324.4 ms (median of three rounds) |
+| docs_scored, long queries, p95 round | 234,489-235,704 documents |
+| Server RSS, idle / after 10 queries / peak | 2.02 GiB / 2.17 GiB / 2.22 GiB |
+| 40 ms target | met for short queries; not met for long natural-language queries |
+
+The 40 ms gate is not claimed for the long class: the honest number is the
+95.1-120.2 ms p95 above. Segment-parallel top-k with a shared threshold seed is
+the whole gain; tighter per-block bounds were measured and reverted (they cut
+documents scored 8-25% without cutting wall time). Full detail and the
+reverted experiments: [CP-SERVING](../logs/CP-SERVING.md) section 9.
+
 
 ## Test suites (snapshot; these change every commit)
 

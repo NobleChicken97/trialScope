@@ -764,3 +764,190 @@ remaining terms, not the pivot.
    named, and the reason is no longer a hypothesis (per-term vs block bounds)
    but a measured property of the bounds relative to the k=10 threshold.
 
+## 9. Stage 4 - segment-parallel top-k with a shared threshold seed
+
+Date: 2026-12-11. Scope: the two remaining levers from 8.5 - tighter per-block
+bounds from the decoded postings, and segment-parallel top-k. Result: segment
+parallel retrieval is exact, ships, and cuts the long-query class by ~3.2x;
+the tighter per-block bounds were implemented, measured, and **reverted** (they
+reduce documents scored but not wall time). **The 40 ms gate is still not met
+for long natural-language queries**: long p95 is 95.1 / 100.1 / 120.2 ms over
+three rounds (median 100.1), against 324.4 ms at stage 3. Short queries stay
+well under 40 ms (p95 14.6 / 18.5 / 24.0).
+
+### 9.1 What ships
+
+- `SegmentedSource` (`crates/engine/src/source.rs`): a `PostingsSource` that
+  can be split into independent segments. `SegmentIndex::scoped` returns a view
+  whose cursors walk one segment while document counts, document frequencies,
+  lengths and ids stay collection-wide, so every shard keeps the global IDF and
+  the same document ids. Only the cursor walk is scoped; `df` scans still cover
+  every segment.
+- `retrieve_parallel` (`crates/engine/src/bm25f_retriever.rs`): up to `workers`
+  threads pull segment indices from one `AtomicUsize`, run the unchanged
+  `retrieve` over a scoped view, and merge each shard's exact top-k with the
+  same `TopK` used by the single-source loop. The merge order is
+  `(score descending, document id ascending)`, identical to `retrieve`.
+- A shared pruning seed: every shard whose top-k fills publishes its k-th score
+  in an `AtomicU32`; later shards start their WAND threshold at the highest
+  published score instead of `-inf`. That score is reached by k documents of
+  the collection, so it is a valid global threshold, and `below_threshold` is
+  strict, so a document whose score ties the seed is still scored (ties keep
+  the smaller document id).
+- Server wiring (`crates/server/src/search.rs`): workers default to
+  `std::thread::available_parallelism()`, capped by the segment count.
+  `BROWS_PRIV_SEGMENT_WORKERS=off|N` and `BROWS_PRIV_SEGMENT_SEED=off` exist for
+  A/B measurements. One worker or one segment takes the original sequential
+  path.
+- No on-disk format change (`FORMAT_VERSION` is still 3) and **no new
+  dependency**: the work is 25 coarse per-request tasks, so `std::thread::scope`
+  is cheaper and simpler than adding a work-stealing runtime, and the engine
+  keeps no global pool state.
+
+The exactness argument is short: segments cover contiguous, disjoint document
+ranges. A document outside its segment's top-k has at least k better documents
+in that segment; those are better globally too, so it cannot be in the global
+top-k. The seed only skips documents the bounds prove are below a score that k
+documents reach. Neither step changes which documents are scored *exactly* or
+the order in which contributions are summed.
+
+### 9.2 The tighter bounds that did not earn their place (reverted)
+
+Two versions were built and measured before being reverted:
+
+1. **16-posting window as the cursor block.** Each decoded 128-posting block
+   was cut into 16-posting windows, each window's exact `max_tf`/`min_len`
+   bound (from the decoded postings and document lengths) became `block_bound`,
+   and `block_end` became the window's last document. Documents scored fell
+   17-25% (81,553 -> 67,960; 196,023 -> 156,887; 61,264 -> 45,807) but the
+   sequential score stage got **worse**: 146.7 / 336.2 / 143.4 ms against
+   135 / 306 / 135 at stage 3. The extra block-end events - eight times as many
+   pivot events, a `block_end()` refresh per crossing, shorter skips - cost more
+   than the 17-25% of scoring it saved.
+2. **Suffix maximum inside the 128-posting block.** Window maxima were
+   precomputed and turned into a suffix maximum, so `block_bound` shrinks as
+   the cursor advances while `block_end` stays the 128-posting boundary (no
+   extra events). Documents scored fell 8-11% (74,920 / 180,122 / 54,785), and
+   sequential score time was still 152.2 / 320.0 / 145.4 ms - no gain, because
+   reading the tighter bound on demand replaced the cached read in the pivot
+   and per-advance window updates added the rest.
+
+The estimate in 8.5 (1.5-2.5x fewer scored documents) did not hold for a
+structural reason worth recording: the pivot bound at a document is the sum of
+the block bounds of the cursors **present at that document**, and those are the
+query's high-df terms. On this workload their 16-posting windows are only
+1.1-1.3x tighter than their 128-posting blocks, and the k=10 threshold sits
+below the sum of several such bounds, so a 1.1-1.3x reduction cannot cross the
+skip gate. The measured lever is real but an order of magnitude too small;
+both versions are removed from the tree. The reverted experiment is the
+evidence that "tighter per-block bounds" is not the remaining gap-closer, and
+it keeps the stage-3 cursor untouched.
+
+### 9.3 Correctness evidence
+
+| Check | Command | Result |
+|---|---|---|
+| Formatting | `cargo fmt --all -- --check` | pass |
+| Lints | `cargo clippy --workspace --all-targets -- -D warnings` | pass |
+| Workspace tests | `cargo test --workspace` | green (engine 163, server 147, integration suites) |
+| Engine differential | `cargo test --release -p browspriv-engine -- --ignored` | 100,000 randomized queries vs exhaustive: 0 mismatches (28.1 s) |
+| Segment differential | `cargo test --release -p browspriv-engine --test segment_parity` | 5 passed, including the new parallel test |
+| Server parity | `cargo test -p browspriv-server` | 147 + integration green, including `pruned_top_k_matches_exhaustive_ranking_with_and_without_filters` |
+
+The new `parallel_segment_retrieval_matches_the_single_pass` test is the
+merge proof in executable form: 300 random queries x workers {2, 3, 8} x seed
+{off, on}, with a shared `accept` filter on every case, compares the parallel
+result against the single-pass result and requires **bit-identical scores**,
+identical document ids, matched fields and contribution lists. The existing
+`bounds_dominate_every_posting_and_block` test still walks the cursor contract
+the reverted experiments touched.
+
+### 9.4 615k measurement
+
+Protocol identical to 7.6 and 8.3: a fresh server per round, one warmup search
+(`cardiology`, not part of the set), then the same 10 sequential distinct
+requests against an empty cache (5 short, 3 long natural-language, 2 match
+profiles), k=10, no reranker, planner on, Block-Max WAND on, record-sidecar
+pages released. Query texts live only in the local `/tmp` script.
+
+| Round | short p50 | short p95 | long p50 | long p95 | search p50 | search p95 |
+|---|---:|---:|---:|---:|---:|---:|
+| 3m-n-o (stage 3, median) | 22.5 | 36.4 | 159.9 | 324.4 | - | 324.4 |
+| 5c (same binary, workers=off) | 22.4 | 40.3 | 159.8 | 342.2 | - | 342.2 |
+| 6a (final) | 12.7 | 14.6 | 53.9 | 95.1 | 13.7 | 95.1 |
+| 6b (final repeat) | 12.8 | 18.5 | 52.3 | 100.1 | 14.5 | 100.1 |
+| 6c (final repeat) | 11.2 | 24.0 | 51.7 | 120.2 | 13.7 | 120.2 |
+
+Percentiles are nearest-rank over the query class (five short, three long), so
+the long p95 is the worst long query (long 2) and the short p95 is the worst
+short query; `search p50` is over the eight search requests (the two match
+profiles are excluded, as in stage 3). The 5c control is the same binary with
+`workers=off`; its `docs_scored` is **exactly** stage 3's (81,553 / 196,023 /
+61,264), which confirms the reverted bounds left the sequential path untouched
+and that the gain in 6a-6c is the parallel driver, not a run difference.
+
+Final `docs_scored` for the three long queries (ranges over 6a-6c):
+**104,674-105,781 / 234,489-235,704 / 91,492-94,973**. The p95 query still
+scores 234-236k documents, up from 196,023 sequential: the first `workers`
+segments of each request start unseeded, so a fraction of the corpus is scored
+under a local threshold.
+
+The seed is worth its complexity. Clean A/B on the same binary (5b vs 5a,
+`BROWS_PRIV_SEGMENT_SEED=off`):
+
+| Query | docs, no seed | docs, seed | total, no seed | total, seed |
+|---|---:|---:|---:|---:|
+| long 1 | 124,178 | 106,332 | 67.6 ms | 44.6 ms |
+| long 2 | 266,543 | 235,223 | 127.4 ms | 107.1 ms |
+| long 3 | 143,726 | 91,530 | 68.2 ms | 49.5 ms |
+
+Stage attribution over the final rounds (ms): score p95 query (long 2)
+79.5-90.2, long 1 36.2-37.4, long 3 40.6-43.7; plan 4.0-4.3 / 6.4-6.5 /
+5.5; snippet 4.5-4.7 / 4.7-21.2 / 2.2-3.0; total 46.8-47.6 / 94.4-119.5 /
+51.0-53.2. `decode_us` in the stage line is the **sum over workers** (45-158 ms
+CPU for the long queries); its wall share is roughly one eighth and overlaps
+the score stage. The scoring of 235k documents at ~1.7 us each is still 75-90%
+of the p95 query's wall time.
+
+Memory and startup are unchanged: RSS idle 2.02 GiB, after the 10 requests
+2.17 GiB, peak 2.22 GiB; startup 72-96 s including the df prewarm. The 25
+scoped views are pointer copies plus a 26-entry starts vector; the per-worker
+state is bounded by the cursors of one segment.
+
+### 9.5 Verdict
+
+1. **The 40 ms gate is not met for long natural-language queries.** They are
+   95.1-120.2 ms p95 (median 100.1) at 615k, against 324.4 ms at stage 3. That
+   is a 3.2x improvement and still 2.4x above the gate. The short class meets
+   it comfortably (p95 14.6-24.0 ms, p50 11.2-12.8).
+2. **Segment-parallel top-k and the shared seed earned their place.** They are
+   exact (the differentials above), need no new dependency and no format
+   change, and account for the whole improvement. The seed alone is a 1.2-1.5x
+   cut on the long class (5a vs 5b). Both ship.
+3. **Tighter per-block bounds did not earn their place and are reverted.**
+   Both the 16-posting-window and the suffix-maximum versions reduced
+   `docs_scored` (by 17-25% and 8-11%) but made the sequential score stage
+   slower; the pivot's bound is a sum dominated by high-df terms whose windows
+   are only 1.1-1.3x tighter than their blocks. The stage-3 cursor is
+   unchanged.
+4. **What 40 ms would take, in order.** The p95 query's scoring CPU is ~400 ms
+   (235k docs at ~1.7 us). The measured parallel speedup is 3.2-3.4x, so 400 ms
+   becomes ~120 ms of scoring before imbalance, decode, plan and snippet; the
+   observed 95-120 ms total is already at that floor. Reaching 40 ms requires
+   the scoring CPU to fall 3x (235k docs at ~0.55 us, or fewer than ~80k
+   documents) **and** the serial stages to shrink, because 4 physical cores
+   cannot give the 8-10x speedup that parallelism alone would need. The
+   remaining credible levers are (a) a per-document cost cut (the flatter
+   cursor from 8.5, estimated ~2x), (b) parallel or cached plan/snippet work
+   (6.5 + up to 21 ms serial today), (c) an IDF/df floor in the planner, which
+   reaches ~122 ms p95 at a 3.8-4.9% judged-nDCG cost and is rejected, and
+   (d) restating the target per class. No combination of the two levers tried
+   here reaches 40 ms for this class at this scale; the honest statement is the
+   one measured above.
+5. **Concurrency caveat (follow-up, not measured here).** Each search request
+   spawns up to `available_parallelism` scoped threads; the benchmark protocol
+   is sequential. Under concurrent HTTP load, requests would oversubscribe the
+   CPU, and a shared worker pool (or a request-level admission limit) is the
+   next step if concurrent latency matters. The engine keeps no pool state
+   today.
+

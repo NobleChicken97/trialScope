@@ -36,6 +36,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -44,7 +45,8 @@ use crate::postings::BlockMeta;
 use crate::scoring::block_contribution;
 use crate::segment_reader::{SegmentReader, TermEntry};
 use crate::source::{
-    CursorStats, DfCache, PostingsSource, SourceError, TermContribution, TermCursor,
+    CursorStats, DfCache, PostingsSource, SegmentedSource, SourceError, TermContribution,
+    TermCursor,
 };
 
 /// Number of scored fields of the registry schema.
@@ -59,8 +61,16 @@ pub const FIELD_COUNT: usize = 8;
 /// immutable, the field tables are borrowed, and the document-frequency cache
 /// guards its map with a mutex.
 pub struct SegmentIndex<'a> {
-    /// Open segments in document order.
+    /// Open segments in document order (every segment of the collection).
     segments: &'a [SegmentReader],
+    /// Segment range this view produces cursors over.
+    ///
+    /// `0..segments.len()` for a full view. A scoped view restricts only the
+    /// cursors; document counts, document frequencies and lengths stay
+    /// collection-wide, so every cursor keeps the same global IDF and every
+    /// document id stays valid. This is what lets one request run independent
+    /// per-segment retrievals over the same statistics.
+    scope: Range<usize>,
     /// `starts[s]` is the first document id of segment `s`; `starts[len]` is
     /// the collection's document count.
     starts: Vec<u32>,
@@ -132,6 +142,7 @@ impl<'a> SegmentIndex<'a> {
             .sum();
         Ok(Self {
             segments,
+            scope: 0..segments.len(),
             starts,
             field_lengths,
             field_avgdl,
@@ -139,6 +150,31 @@ impl<'a> SegmentIndex<'a> {
             total_length,
             error: Mutex::new(None),
         })
+    }
+
+    /// A view whose cursors walk only `segments`.
+    ///
+    /// Document frequencies, document counts and lengths stay collection-wide:
+    /// a scoped view is a shard of the same index, not a smaller collection.
+    /// The caller must keep the range inside the segment slice.
+    #[must_use]
+    pub fn scoped(&self, segments: Range<usize>) -> Self {
+        debug_assert!(segments.end <= self.segments.len() && segments.start <= segments.end);
+        Self {
+            segments: self.segments,
+            scope: segments,
+            starts: self.starts.clone(),
+            field_lengths: self.field_lengths,
+            field_avgdl: self.field_avgdl,
+            df_cache: self.df_cache,
+            total_length: self.total_length,
+            error: Mutex::new(None),
+        }
+    }
+
+    /// The segments the cursors of this view walk.
+    fn cursor_segments(&self) -> &'a [SegmentReader] {
+        self.segments.get(self.scope.clone()).unwrap_or_default()
     }
 
     /// The document-frequency cache this source reads and fills.
@@ -282,7 +318,7 @@ impl<'a> SegmentIndex<'a> {
             };
             let key = format!("{field}:{term}");
             let mut cursor = FieldCursor::new(
-                self.segments,
+                self.cursor_segments(),
                 self.field_lengths,
                 &self.error,
                 key,
@@ -331,7 +367,7 @@ impl<'a> SegmentIndex<'a> {
             if usize::from(field) >= FIELD_COUNT {
                 continue;
             }
-            for segment in self.segments {
+            for segment in self.cursor_segments() {
                 let mut lists: Vec<Vec<(u32, Vec<u32>)>> = Vec::with_capacity(terms.len());
                 let mut missing = false;
                 for term in terms {
@@ -1209,6 +1245,17 @@ impl PostingsSource for SegmentIndex<'_> {
 
     fn take_error(&self) -> Option<String> {
         SegmentIndex::take_error(self)
+    }
+}
+
+impl SegmentedSource for SegmentIndex<'_> {
+    fn segment_count(&self) -> usize {
+        self.scope.len()
+    }
+
+    fn segment(&self, index: usize) -> Self {
+        let start = self.scope.start + index;
+        self.scoped(start..start + 1)
     }
 }
 

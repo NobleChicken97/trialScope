@@ -131,6 +131,28 @@ pub trait TermCursor {
     }
 }
 
+/// A [`PostingsSource`] that can be split into independent segments.
+///
+/// The segment variant exists for one reason: a collection split across
+/// segments holds contiguous, disjoint document ranges, so the segments can be
+/// retrieved concurrently and their exact top-k sets merged without changing
+/// the result. A source that is not sharded does not implement it and keeps
+/// using [`crate::bm25f_retriever::retrieve`].
+pub trait SegmentedSource: PostingsSource + Sync {
+    /// Number of independent segments this view can split into.
+    fn segment_count(&self) -> usize;
+
+    /// A view over segment `index` of this view's own scope.
+    ///
+    /// It shares the collection-wide statistics (document count, document
+    /// frequencies, lengths) and differs only in which segments its cursors
+    /// walk, so ids and scores stay global.
+    #[must_use]
+    fn segment(&self, index: usize) -> Self
+    where
+        Self: Sized;
+}
+
 /// Errors from a posting source.
 #[derive(Debug)]
 pub enum SourceError {

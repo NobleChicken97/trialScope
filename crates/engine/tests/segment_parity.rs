@@ -21,7 +21,9 @@ use std::path::Path;
 
 use browspriv_engine::bm25::Bm25Params;
 use browspriv_engine::bm25f::Bm25f;
-use browspriv_engine::bm25f_retriever::{QueryPlan, RetrieverConfig, TermQuery, retrieve};
+use browspriv_engine::bm25f_retriever::{
+    QueryPlan, RetrieverConfig, TermQuery, retrieve, retrieve_parallel,
+};
 use browspriv_engine::index::InMemoryIndex;
 use browspriv_engine::postings::POSTINGS_PER_BLOCK;
 use browspriv_engine::segment_index::{FIELD_COUNT, SegmentIndex};
@@ -186,6 +188,7 @@ fn retriever_config(k: usize) -> RetrieverConfig<'static> {
         field_priority: &[],
         accept: None,
         block_max: true,
+        threshold: f32::NEG_INFINITY,
     }
 }
 
@@ -362,6 +365,79 @@ fn bounds_dominate_every_posting_and_block() {
         }
     }
     assert!(checked > POSTINGS_PER_BLOCK, "enough postings checked");
+}
+
+#[test]
+fn parallel_segment_retrieval_matches_the_single_pass() {
+    let docs = corpus();
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let segments = build_segments(directory.path(), &docs);
+    assert!(segments.len() > 1, "the fixture must span several segments");
+    let lengths = field_lengths(&docs);
+    let avgdl = field_avgdl(&lengths);
+    let cache = DfCache::default();
+    let source = SegmentIndex::new(&segments, &lengths, &avgdl, &cache).expect("segment index");
+    let mut rng = Lcg::new(0x5EED_9A11);
+    for case in 0..300 {
+        let term_count = 1 + rng.below(5);
+        let mut terms: Vec<String> = Vec::with_capacity(term_count);
+        for _ in 0..term_count {
+            let term = VOCABULARY[rng.below(VOCABULARY.len())].to_owned();
+            if !terms.contains(&term) {
+                terms.push(term);
+            }
+        }
+        if terms.is_empty() {
+            continue;
+        }
+        let k = [1, 5, 10, 50][rng.below(4)];
+        let plan = plan_for(&terms);
+        // The accept closure is shared by every segment worker; vary its
+        // divisor so the filter path is exercised, not just carried.
+        let filter = |doc: u32| !doc.is_multiple_of(filter_divisor(case));
+        let config = RetrieverConfig {
+            k,
+            params: Bm25Params::default(),
+            weights: &WEIGHTS,
+            field_priority: &[],
+            accept: Some(&filter),
+            block_max: true,
+            threshold: f32::NEG_INFINITY,
+        };
+        let (sequential, _) = retrieve(&source, &plan, &config).expect("sequential retrieval");
+        for workers in [2_usize, 3, 8] {
+            // Both the plain per-segment merge and the shared-threshold path
+            // must return exactly the single-pass ranking.
+            for seed_from_segments in [false, true] {
+                let (parallel, _) =
+                    retrieve_parallel(&source, &plan, &config, workers, seed_from_segments)
+                        .expect("parallel retrieval");
+                assert_eq!(
+                    parallel.len(),
+                    sequential.len(),
+                    "case {case}, workers {workers}, seed {seed_from_segments}"
+                );
+                for (left, right) in parallel.iter().zip(&sequential) {
+                    assert_eq!(
+                        left.doc_id, right.doc_id,
+                        "case {case}, workers {workers}, seed {seed_from_segments}"
+                    );
+                    assert_eq!(
+                        left.score.to_bits(),
+                        right.score.to_bits(),
+                        "case {case}, workers {workers}, seed {seed_from_segments}: score must be bit-identical"
+                    );
+                    assert_eq!(left.matched_field, right.matched_field);
+                    assert_eq!(left.contributions, right.contributions);
+                }
+            }
+        }
+    }
+}
+
+/// A stable per-case filter divisor, so the test is deterministic.
+fn filter_divisor(case: usize) -> u32 {
+    u32::try_from(case % 5).unwrap_or(0) + 2
 }
 
 #[test]
