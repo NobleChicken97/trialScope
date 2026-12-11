@@ -10,8 +10,9 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
   schedule:
-    # Nightly full rebuild and the slow release differential (needs data/).
+    # Nightly full rebuild and the slow release differential.
     - cron: "17 3 * * *"
 
 # Least privilege: every job only reads the repository.
@@ -584,8 +585,9 @@ jobs:
     name: Nightly (full rebuild)
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # Only on the schedule, so a push never pays for the slow checks.
-    if: github.event_name == 'schedule'
+    # On the schedule, or when a human dispatches the workflow manually, so the
+    # slow checks can be run on demand. A push never pays for them.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
 
