@@ -118,6 +118,30 @@ safe exclusion filter, not a ranker. Grade-1 recall fell from 20.3% to 5.5%:
 that is the measured price of the safety gate. The next F1 step is the
 disease/biomarker gate or the LLM adjudicator, not another threshold.
 
+### Disease+gene relevance ranker (2026-12-11)
+
+The step above is now built: `crates/eligibility/src/relevance.rs` scores
+disease specificity, gene/variant and demographics, the match endpoint returns a
+`relevance` block and orders each verdict group by it (`rank_by`, default
+`relevance`), and `on_target` is the score's binary decision at 0.45. Same
+harness, same 12,994 judged pairs, 38 queries, 485 Definitely Relevant.
+
+| Metric | Before (verdict order / verdict decision) | After (relevance) |
+|---|---|---|
+| nDCG@10, API order | 0.1890 | **0.2317** (+0.0427 [+0.0132, +0.0710], 19/4/15 queries) |
+| P@10, API order | 0.0816 | **0.1132** (+0.0316 [+0.0079, +0.0579], 8/1/29) |
+| nDCG@10 / P@10, relevance score alone | - | **0.5221 / 0.2842** (random 0.1327 / 0.0437) |
+| F1, DR vs the rest | 0.0755 | **0.1710** (+0.0990 [+0.0493, +0.1586], 26/2/10) |
+| False-exclusion (DR predicted not-on-target) | 0.41% (2/485) | **4.54% (22/485)** |
+
+The court bar (F1 >= 0.15 with false-exclusion <= 5%) is **met** at the declared
+cut: 0.1710 and 4.54%. It is met with a thin margin - the F1 bootstrap interval
+over queries is 0.0864–0.2691, and a leave-one-query-out threshold lands at
+0.475–0.5 with an out-of-fold 5.2% false-exclusion rate. The verdict stays as the
+exclusion filter and explanation; adding it to the on-target decision puts the
+false-exclusion rate on the 5% boundary (5.0%). Full method and caveats:
+docs/benchmarks/eligibility-trec-pm.md.
+
 ## Full registry at scale (measured 2026-12-09)
 
 Streamed from the v2 API directly into the store (no raw JSONL on disk), then

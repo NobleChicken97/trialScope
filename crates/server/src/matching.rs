@@ -12,8 +12,8 @@ use std::fmt;
 use std::time::Instant;
 
 use browspriv_eligibility::{
-    Criterion, LabValue, MAY_BE_ELIGIBLE_WORDING, MatchConfig, PatientProfile, Sex, Verdict,
-    evaluate_ruleset, explain,
+    Criterion, LabValue, MAY_BE_ELIGIBLE_WORDING, MatchConfig, PatientProfile, Relevance,
+    RelevanceConfig, Sex, TrialText, Verdict, evaluate_ruleset, explain, score_relevance,
 };
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,31 @@ pub enum SexInput {
     Male,
     /// Any other recorded value.
     Other,
+}
+
+/// Ordering of the results inside each verdict group.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RankBy {
+    /// Disease/gene relevance, descending. The measured ranking signal: on
+    /// TREC-PM 2019 it orders results at nDCG@10 0.52 against 0.13 for the
+    /// verdict order (`docs/benchmarks/eligibility-trec-pm.md`).
+    #[default]
+    Relevance,
+    /// Search score descending, the pre-ranker order. Kept so a client that
+    /// pinned the old ordering keeps it.
+    Verdict,
+}
+
+impl RankBy {
+    /// Wire name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Relevance => "relevance",
+            Self::Verdict => "verdict",
+        }
+    }
 }
 
 impl From<SexInput> for Sex {
@@ -111,6 +136,10 @@ pub struct MatchRequest {
     /// Results per group, default [`DEFAULT_MATCH_K`], capped at
     /// [`MAX_MATCH_K`].
     pub k: Option<usize>,
+    /// Order inside each verdict group: `relevance` (default) or `verdict`
+    /// (the pre-ranker search-score order).
+    #[serde(default)]
+    pub rank_by: RankBy,
 }
 
 impl fmt::Debug for MatchRequest {
@@ -135,6 +164,7 @@ impl fmt::Debug for MatchRequest {
             )
             .field("nct_ids", &self.nct_ids.as_ref().map(Vec::len))
             .field("k", &self.k)
+            .field("rank_by", &self.rank_by)
             .finish()
     }
 }
@@ -183,6 +213,124 @@ pub struct CriterionExplanation {
     pub kind: &'static str,
 }
 
+/// Disease/gene relevance of one match, the ordering signal.
+#[derive(Debug, Serialize)]
+pub struct RelevanceBlock {
+    /// Score in `[0, 1]`: `0.6 * disease + 0.4 * gene`, capped when the trial
+    /// restricts sex or age away from the patient.
+    pub score: f32,
+    /// Whether the pair is on target for this patient (score at or above the
+    /// configured cut, 0.45 by default).
+    pub on_target: bool,
+    /// Disease component: level, the strand it came from, the trial condition
+    /// and the matched tokens.
+    pub disease: DiseaseBlock,
+    /// Gene component: level, symbol and variant.
+    pub gene: GeneBlock,
+    /// `compatible`, `unknown` or `incompatible`.
+    pub demographic: &'static str,
+    /// One-sentence explanation built from trial-side facts only.
+    pub why: String,
+}
+
+/// Disease component of a [`RelevanceBlock`].
+#[derive(Debug, Serialize)]
+pub struct DiseaseBlock {
+    /// `exact`, `more_specific`, `more_general`, `partial` or `none`.
+    pub level: &'static str,
+    /// `condition`, `title`, `summary`, `eligibility` or `none`.
+    pub strand: &'static str,
+    /// The trial condition the match came from.
+    pub condition: Option<String>,
+    /// Patient disease tokens found in the matching strand.
+    pub matched: Vec<String>,
+}
+
+/// Gene component of a [`RelevanceBlock`].
+#[derive(Debug, Serialize)]
+pub struct GeneBlock {
+    /// `exact`, `gene_only`, `variant_only` or `none`.
+    pub level: &'static str,
+    /// Gene symbol the patient's biomarker named.
+    pub symbol: Option<String>,
+    /// Variant the patient's biomarker named.
+    pub variant: Option<String>,
+}
+
+impl From<&Relevance> for RelevanceBlock {
+    fn from(relevance: &Relevance) -> Self {
+        Self {
+            score: relevance.score,
+            on_target: relevance.on_target,
+            disease: DiseaseBlock {
+                level: relevance.disease.level.as_str(),
+                strand: relevance.disease.strand,
+                condition: relevance.disease.condition.clone(),
+                matched: relevance.disease.matched.clone(),
+            },
+            gene: GeneBlock {
+                level: relevance.gene.level.as_str(),
+                symbol: relevance.gene.symbol.clone(),
+                variant: relevance.gene.variant.clone(),
+            },
+            demographic: relevance.demographic.as_str(),
+            why: relevance.why.clone(),
+        }
+    }
+}
+
+/// Registry fields the relevance scorer reads, parsed from the store record.
+#[derive(Debug, Default, Deserialize)]
+struct TrialFields {
+    /// Brief title.
+    brief_title: Option<String>,
+    /// Summary.
+    summary: Option<String>,
+    /// Eligibility text.
+    eligibility_text: Option<String>,
+    /// Structured conditions.
+    #[serde(default)]
+    conditions: Vec<String>,
+    /// Sex restriction.
+    sex: Option<String>,
+    /// Minimum age in days.
+    min_age: Option<u32>,
+    /// Maximum age in days.
+    max_age: Option<u32>,
+}
+
+/// Parses the relevance fields out of one store record.
+fn trial_fields(record: &str) -> Option<TrialFields> {
+    serde_json::from_str(record).ok()
+}
+
+/// Scores a trial for `profile` from its store record.
+fn relevance_of(
+    state: &AppState,
+    profile: &PatientProfile,
+    nct_id: &str,
+    fallback_title: &str,
+    config: &RelevanceConfig,
+) -> Relevance {
+    let record = state.record(nct_id).ok().flatten();
+    let fields = record.as_deref().and_then(trial_fields).unwrap_or_default();
+    let title = fields
+        .brief_title
+        .as_deref()
+        .filter(|title| !title.is_empty())
+        .unwrap_or(fallback_title);
+    let trial = TrialText {
+        title,
+        summary: fields.summary.as_deref().unwrap_or_default(),
+        eligibility: fields.eligibility_text.as_deref().unwrap_or_default(),
+        conditions: &fields.conditions,
+        sex: fields.sex.as_deref(),
+        min_age_days: fields.min_age,
+        max_age_days: fields.max_age,
+    };
+    score_relevance(profile, &trial, config)
+}
+
 /// One grouped match result.
 #[derive(Serialize)]
 pub struct MatchEntry {
@@ -202,6 +350,8 @@ pub struct MatchEntry {
     pub exclusion_suppressed: bool,
     /// One structured explanation per criterion, in rule-set order.
     pub explanation: Vec<CriterionExplanation>,
+    /// Disease/gene relevance, the ordering signal inside the group.
+    pub relevance: RelevanceBlock,
     /// Safety statement.
     pub safety: &'static str,
 }
@@ -218,6 +368,8 @@ pub struct MatchResponse {
     pub likely_ineligible: Vec<MatchEntry>,
     /// Fields recognised in `notes`, with source span and confidence.
     pub extracted: Vec<ExtractedField>,
+    /// Ordering used inside each verdict group.
+    pub rank_by: &'static str,
     /// The only affirmative sentence the API may produce.
     pub wording: &'static str,
     /// Safety statement.
@@ -245,6 +397,7 @@ impl MatchOutcome {
                 possibly_eligible: Vec::new(),
                 likely_ineligible: Vec::new(),
                 extracted: Vec::new(),
+                rank_by: RankBy::default().as_str(),
                 wording: MAY_BE_ELIGIBLE_WORDING,
                 safety: SAFETY_STATEMENT,
                 took_ms: 0,
@@ -338,14 +491,17 @@ fn candidates(
     Ok((hits.into_iter().map(|hit| hit.nct_id).collect(), scores))
 }
 
-/// Evaluates every candidate and sorts by verdict, then score descending and
-/// NCT id ascending.
+/// Evaluates every candidate, scores its disease/gene relevance and sorts by
+/// verdict, then by the requested ordering (relevance or search score) and NCT
+/// id.
 fn ranked(
     state: &AppState,
     profile: &PatientProfile,
     scores: &HashMap<String, f32>,
     candidates: Vec<String>,
-) -> Vec<(Verdict, f32, MatchEntry)> {
+    rank_by: RankBy,
+    relevance_config: &RelevanceConfig,
+) -> Vec<(Verdict, f32, f32, MatchEntry)> {
     let config = MatchConfig::default();
     let mut ranked = Vec::with_capacity(candidates.len());
     for nct_id in candidates {
@@ -373,26 +529,35 @@ fn ranked(
                 kind: crate::rules::kind_name(evaluation.kind),
             })
             .collect();
+        let title = meta.brief_title.clone().unwrap_or_default();
+        let relevance = relevance_of(state, profile, &nct_id, &title, relevance_config);
         ranked.push((
             trial.verdict,
             scores.get(&nct_id).copied().unwrap_or(0.0),
+            relevance.score,
             MatchEntry {
                 nct_id,
-                title: meta.brief_title.clone().unwrap_or_default(),
+                title,
                 verdict: verdict_key(trial.verdict),
                 unknown_count: trial.unknown_count,
                 violated_count: trial.violated_count,
                 exclusion_suppressed: trial.suppressed_ineligible,
                 explanation,
+                relevance: RelevanceBlock::from(&relevance),
                 safety: SAFETY_STATEMENT,
             },
         ));
     }
     ranked.sort_by(|left, right| {
-        verdict_rank(left.0)
-            .cmp(&verdict_rank(right.0))
+        let verdict_order = verdict_rank(left.0).cmp(&verdict_rank(right.0));
+        let within = match rank_by {
+            RankBy::Relevance => right.2.total_cmp(&left.2),
+            RankBy::Verdict => right.1.total_cmp(&left.1),
+        };
+        verdict_order
+            .then(within)
             .then_with(|| right.1.total_cmp(&left.1))
-            .then_with(|| left.2.nct_id.cmp(&right.2.nct_id))
+            .then_with(|| left.3.nct_id.cmp(&right.3.nct_id))
     });
     ranked
 }
@@ -400,13 +565,13 @@ fn ranked(
 /// Splits the sorted entries into the three response groups, capping each at
 /// `k`.
 fn group(
-    ranked: Vec<(Verdict, f32, MatchEntry)>,
+    ranked: Vec<(Verdict, f32, f32, MatchEntry)>,
     k: usize,
 ) -> (Vec<MatchEntry>, Vec<MatchEntry>, Vec<MatchEntry>) {
     let mut likely = Vec::new();
     let mut possibly = Vec::new();
     let mut ineligible = Vec::new();
-    for (verdict, _, entry) in ranked {
+    for (verdict, _, _, entry) in ranked {
         let group = match verdict {
             Verdict::LikelyEligible => &mut likely,
             Verdict::PossiblyEligible => &mut possibly,
@@ -431,16 +596,42 @@ fn group(
 /// Returns [`SearchError`] when a segment posting list is malformed while
 /// scoring the candidate search.
 pub fn run_match(state: &AppState, request: &MatchRequest) -> Result<MatchOutcome, SearchError> {
+    run_match_with_config(state, request, &RelevanceConfig::default())
+}
+
+/// [`run_match`] with an explicit relevance configuration.
+///
+/// The defaults are the measured weights; a caller that needs different
+/// weights (a re-weighting experiment, an A/B) passes its own
+/// [`RelevanceConfig`] here.
+///
+/// # Errors
+///
+/// Returns [`SearchError`] when a segment posting list is malformed while
+/// scoring the candidate search.
+pub fn run_match_with_config(
+    state: &AppState,
+    request: &MatchRequest,
+    relevance_config: &RelevanceConfig,
+) -> Result<MatchOutcome, SearchError> {
     let started = Instant::now();
     let k = request.k.unwrap_or(DEFAULT_MATCH_K).min(MAX_MATCH_K);
     let extracted = profile::extract(&request.notes);
     let merged = extracted.merge(&request.profile());
     let mut outcome = MatchOutcome::empty(k);
+    outcome.response.rank_by = request.rank_by.as_str();
     outcome.response.extracted = extracted.fields();
     if k > 0 {
         let query = request.query_text();
         let (candidate_ids, scores) = candidates(state, request, &query, k)?;
-        let ranked = ranked(state, &merged, &scores, candidate_ids);
+        let ranked = ranked(
+            state,
+            &merged,
+            &scores,
+            candidate_ids,
+            request.rank_by,
+            relevance_config,
+        );
         outcome.evaluated = ranked.len();
         let (likely, possibly, ineligible) = group(ranked, k);
         outcome.response.likely_eligible = likely;
@@ -453,8 +644,9 @@ pub fn run_match(state: &AppState, request: &MatchRequest) -> Result<MatchOutcom
 
 #[cfg(test)]
 mod tests {
-    use super::{MatchRequest, audit_line, run_match};
+    use super::{MatchRequest, audit_line, run_match, run_match_with_config};
     use crate::fixtures::test_state;
+    use browspriv_eligibility::RelevanceConfig;
 
     fn request(value: serde_json::Value) -> MatchRequest {
         serde_json::from_value(value).expect("request")
@@ -606,5 +798,176 @@ mod tests {
             sorted.sort_unstable();
             assert_eq!(ids, sorted);
         }
+    }
+
+    /// Docs for the relevance-ordering tests: two breast-cancer trials, one of
+    /// which names the patient's gene.
+    fn relevance_docs() -> Vec<serde_json::Value> {
+        vec![
+            serde_json::json!({
+                "nct_id": "NCT00000901",
+                "brief_title": "Breast cancer trial with BRCA1 mutation",
+                "summary": "A study of chemotherapy in breast cancer with BRCA1.",
+                "conditions": ["Breast Cancer"],
+                "status": "RECRUITING",
+                "snapshot_date": "2026-12-06",
+            }),
+            serde_json::json!({
+                "nct_id": "NCT00000902",
+                "brief_title": "Breast cancer supportive care",
+                "summary": "Supportive care in breast cancer.",
+                "conditions": ["Breast Cancer"],
+                "status": "RECRUITING",
+                "snapshot_date": "2026-12-06",
+            }),
+        ]
+    }
+
+    /// Empty rule sets give every doc the same verdict, so ordering is decided
+    /// by the ranker alone.
+    fn relevance_rules() -> Vec<serde_json::Value> {
+        relevance_docs()
+            .iter()
+            .map(|doc| {
+                serde_json::json!({
+                    "trial_nct": doc["nct_id"],
+                    "criteria": [],
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_entry_carries_a_relevance_block() {
+        let (_dir, state) = test_state();
+        let request = request(serde_json::json!({
+            "conditions": ["breast cancer"],
+            "biomarkers": ["BRCA1"],
+        }));
+        let outcome = run_match(&state, &request).expect("match");
+        let entries: Vec<_> = outcome
+            .response
+            .likely_eligible
+            .iter()
+            .chain(&outcome.response.possibly_eligible)
+            .chain(&outcome.response.likely_ineligible)
+            .collect();
+        assert!(!entries.is_empty());
+        for entry in entries {
+            assert!(
+                (0.0..=1.0).contains(&entry.relevance.score),
+                "{}",
+                entry.relevance.score
+            );
+            assert_ne!(entry.relevance.why, "");
+            assert_eq!(outcome.response.rank_by, "relevance");
+        }
+    }
+
+    #[test]
+    fn relevance_orders_within_a_verdict_group() {
+        let (_dir, state) =
+            crate::fixtures::state_from_docs_and_rules(&relevance_docs(), &relevance_rules());
+        let request = request(serde_json::json!({
+            "nct_ids": ["NCT00000901", "NCT00000902"],
+            "conditions": ["breast cancer"],
+            "biomarkers": ["BRCA1"],
+            "notes": "supportive care",
+        }));
+        let outcome = run_match(&state, &request).expect("match");
+        let ids: Vec<&str> = outcome
+            .response
+            .likely_eligible
+            .iter()
+            .map(|entry| entry.nct_id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["NCT00000901", "NCT00000902"],
+            "the gene-matching trial must rank first"
+        );
+        assert!(
+            outcome.response.likely_eligible[0].relevance.score
+                > outcome.response.likely_eligible[1].relevance.score
+        );
+    }
+
+    #[test]
+    fn rank_by_verdict_keeps_the_search_order() {
+        let (_dir, state) =
+            crate::fixtures::state_from_docs_and_rules(&relevance_docs(), &relevance_rules());
+        let request = request(serde_json::json!({
+            "nct_ids": ["NCT00000901", "NCT00000902"],
+            "conditions": ["breast cancer"],
+            "biomarkers": ["BRCA1"],
+            "notes": "supportive care",
+            "rank_by": "verdict",
+        }));
+        let outcome = run_match(&state, &request).expect("match");
+        let ids: Vec<&str> = outcome
+            .response
+            .likely_eligible
+            .iter()
+            .map(|entry| entry.nct_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["NCT00000902", "NCT00000901"]);
+        assert_eq!(outcome.response.rank_by, "verdict");
+    }
+
+    #[test]
+    fn an_incompatible_demographic_caps_the_relevance_score() {
+        let docs = vec![serde_json::json!({
+            "nct_id": "NCT00000903",
+            "brief_title": "Breast cancer trial for women",
+            "summary": "Breast cancer in women.",
+            "conditions": ["Breast Cancer"],
+            "sex": "FEMALE",
+            "status": "RECRUITING",
+            "snapshot_date": "2026-12-06",
+        })];
+        let rules = vec![serde_json::json!({"trial_nct": "NCT00000903", "criteria": []})];
+        let (_dir, state) = crate::fixtures::state_from_docs_and_rules(&docs, &rules);
+        let request = request(serde_json::json!({
+            "sex": "male",
+            "conditions": ["breast cancer"],
+        }));
+        let outcome = run_match(&state, &request).expect("match");
+        let entry = outcome
+            .response
+            .likely_eligible
+            .iter()
+            .find(|entry| entry.nct_id == "NCT00000903")
+            .expect("evaluated");
+        assert_eq!(entry.relevance.demographic, "incompatible");
+        assert!(entry.relevance.score <= 0.25, "{}", entry.relevance.score);
+    }
+
+    #[test]
+    fn weights_are_overridable_by_the_caller() {
+        let (_dir, state) =
+            crate::fixtures::state_from_docs_and_rules(&relevance_docs(), &relevance_rules());
+        let request = request(serde_json::json!({
+            "nct_ids": ["NCT00000901", "NCT00000902"],
+            "conditions": ["breast cancer"],
+            "biomarkers": ["BRCA1"],
+        }));
+        let default = run_match(&state, &request).expect("match");
+        assert_eq!(default.response.likely_eligible[0].nct_id, "NCT00000901");
+        assert!(
+            default.response.likely_eligible[0].relevance.score
+                > default.response.likely_eligible[1].relevance.score
+        );
+
+        let config = RelevanceConfig {
+            gene_weight: 0.0,
+            ..RelevanceConfig::default()
+        };
+        let outcome = run_match_with_config(&state, &request, &config).expect("match");
+        // With the gene weight at zero the two trials score the same, so the
+        // gene-aware difference disappears.
+        assert_eq!(
+            outcome.response.likely_eligible[0].relevance.score,
+            outcome.response.likely_eligible[1].relevance.score
+        );
     }
 }

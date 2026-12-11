@@ -21,6 +21,7 @@ pub mod criterion;
 pub mod explanation;
 pub mod matcher;
 pub mod profile;
+pub mod relevance;
 
 /// The structured criterion rule model and its slots.
 ///
@@ -45,3 +46,12 @@ pub use matcher::{
 ///
 /// See [`profile`] for the fields and the missing-information semantics.
 pub use profile::{LabValue, PatientProfile, Sex};
+
+/// Disease and gene relevance scoring, the ranking signal for match results.
+///
+/// See [`relevance`] for the score definition, the normalization tables and
+/// every configurable weight.
+pub use relevance::{
+    DemographicMatch, DiseaseLevel, DiseaseMatch, GeneLevel, GeneMatch, Relevance, RelevanceConfig,
+    TrialText, parse_biomarker, relevance as score_relevance,
+};

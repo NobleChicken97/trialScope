@@ -3,21 +3,28 @@
 
 The TREC Precision Medicine (pm) collections pair terse structured patient
 profiles (``demographic``, ``disease``, ``gene``) with graded judgments over
-ClinicalTrials.gov trials: 2 = eligible, 1 = excluded, 0 = not relevant.
+ClinicalTrials.gov trials: 2 = Definitely Relevant, 1 = Partially Relevant,
+0 = not relevant (the grades are topical relevance, not eligibility; see
+``docs/research/ELIGIBILITY-RANKING.md`` section 1.4).
 
 The harness:
 
 1. streams the collection's documents and keeps only the judged NCT ids,
 2. writes them as a normalized document store (the schema
-   ``crates/server`` and ``python/eligibility_parser`` expect),
+   ``crates/server`` and ``python/eligibility_parser`` expect), carrying the
+   primary condition from ``eval/conditions.json`` when that file exists,
 3. runs the v2 eligibility parser over that store to build a rule store,
 4. builds an index over the same documents (the server refuses a store that
    does not match its index),
 5. starts the real ``browspriv-server`` and asks ``POST /api/v1/match`` with
-   each patient profile and the judged trials as explicit ``nct_ids``,
+   each patient profile and the judged trials as explicit ``nct_ids``, once
+   with ``rank_by=verdict`` and once with ``rank_by=relevance``,
 6. scores the verdicts: precision / recall / F1 for "eligible", the
-   false-exclusion rate (a trial judged eligible predicted likely-ineligible),
-   and the unknown-count tradeoff curve.
+   false-exclusion rate (a trial judged Definitely Relevant predicted
+   likely-ineligible), and the unknown-count tradeoff curve,
+7. scores the rankings: nDCG@10 and P@10 for the verdict order, the relevance
+   order and a random order, plus the F1 / false-exclusion tradeoff of the
+   relevance score as a decision rule, with paired bootstrap CIs over queries.
 
 Usage::
 
@@ -44,6 +51,7 @@ import json
 import math
 import os
 import pathlib
+import random
 import re
 import shutil
 import socket
@@ -191,6 +199,18 @@ def prepare_store(collection: str, judged: set[str]) -> dict:
     tmp = out.with_suffix(".zst.tmp")
     docs_jsonl = root / "docs.jsonl"
     snapshot = SNAPSHOT[collection]
+    conditions_path = root / "eval" / "conditions.json"
+    # The ir_datasets pm snapshot drops the trial's condition (`ClinicalTrialsDoc
+    # .condition` is always empty, see the benchmark caveat), so the primary
+    # condition is read back from the XML extract the disease-gate analysis
+    # produced. Without it the ranker still runs on title/summary/eligibility
+    # text; with it the structured condition strand is available as it is for a
+    # real registry record.
+    conditions = (
+        json.loads(conditions_path.read_text(encoding="utf-8"))
+        if conditions_path.exists()
+        else {}
+    )
 
     seen: set[str] = set()
     with tmp.open("wb") as fh:
@@ -202,23 +222,35 @@ def prepare_store(collection: str, judged: set[str]) -> dict:
                     continue
                 seen.add(nct)
                 record = pm_doc_to_record(doc, snapshot)
+                if not record["conditions"] and conditions.get(nct):
+                    record["conditions"] = [conditions[nct]]
+                    record["content_hash"] = hashlib.sha256(
+                        json.dumps(record, sort_keys=True, ensure_ascii=False).encode("utf-8")
+                    ).hexdigest()
                 writer.write((json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8"))
     tmp.replace(out)
 
     with_eligibility = 0
+    with_condition = 0
     with open(out, "rb") as fh:
         import zstandard as zstd
 
         text = zstd.ZstdDecompressor().stream_reader(fh).read().decode("utf-8")
     for line in text.splitlines():
-        if line.strip() and json.loads(line).get("eligibility_text"):
-            with_eligibility += 1
+        if line.strip():
+            record = json.loads(line)
+            if record.get("eligibility_text"):
+                with_eligibility += 1
+            if record.get("conditions"):
+                with_condition += 1
     meta = {
         "collection": collection,
         "source": str(docs_jsonl) if docs_jsonl.exists() else f"ir_datasets:{DATASETS[collection]}",
+        "conditions_source": str(conditions_path) if conditions else None,
         "judged_nct_ids": len(judged),
         "store_records": len(seen),
         "records_with_eligibility_text": with_eligibility,
+        "records_with_conditions": with_condition,
     }
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     return meta
@@ -403,7 +435,310 @@ def chunks(items: list[str], size: int):
         yield items[start : start + size]
 
 
-# ------------------------------------------------------------------ metrics
+# ------------------------------------------------------------------ ranking
+#: Cut of the ranking metrics (nDCG@10 and P@10, as in the research note).
+NDCG_CUT = 10
+#: Ranker decisions are analysed at these score thresholds.
+THRESHOLDS = [round(step * 0.025, 3) for step in range(0, 41)]
+#: Order of the verdict buckets, used to build the API order.
+VERDICT_ORDER = {"likely_eligible": 0, "possibly_eligible": 1, "likely_ineligible": 2}
+
+
+def ndcg_at(order: list[str], grades: dict[str, int], cut: int = NDCG_CUT) -> float:
+    """nDCG@cut with gains 2^g-1, so a Partially-Relevant result contributes 1."""
+    dcg = sum(
+        (2 ** grades[nct] - 1) / math.log2(index + 2)
+        for index, nct in enumerate(order[:cut])
+        if nct in grades
+    )
+    ideal = sorted(grades.values(), reverse=True)[:cut]
+    idcg = sum((2**grade - 1) / math.log2(index + 2) for index, grade in enumerate(ideal))
+    return dcg / idcg if idcg else 0.0
+
+
+def precision_at(order: list[str], grades: dict[str, int], cut: int = NDCG_CUT) -> float:
+    """P@cut, strict grade 2, with the cut as denominator (oracle P@10 is 0.46)."""
+    return sum(1 for nct in order[:cut] if grades.get(nct) == 2) / cut
+
+
+def query_orders(rows: list[dict]) -> dict[str, list[str]]:
+    """Every ordering this harness scores, as a list of NCT ids per query."""
+    by_grade = sorted(rows, key=lambda row: (-row["grade"], row["nct_id"]))
+    api = sorted(rows, key=lambda row: row["relevance_rank"])
+    legacy = sorted(rows, key=lambda row: row["legacy_rank"])
+    pure = sorted(rows, key=lambda row: (-row["relevance_score"], row["nct_id"]))
+    return {
+        "verdict_order": [row["nct_id"] for row in legacy],
+        "relevance_order": [row["nct_id"] for row in api],
+        "relevance_pure": [row["nct_id"] for row in pure],
+        "oracle": [row["nct_id"] for row in by_grade],
+    }
+
+
+def random_orders(rows: list[dict], seeds: int = 20) -> list[list[str]]:
+    """Seeded random orderings, one per seed, for the random baseline."""
+    rnd = random.Random(2019)
+    orders = []
+    for _ in range(seeds):
+        shuffled = [row["nct_id"] for row in rows]
+        rnd.shuffle(shuffled)
+        orders.append(shuffled)
+    return orders
+
+
+def paired_bootstrap(
+    left: list[float], right: list[float], resamples: int = 10_000, seed: int = 42
+) -> dict:
+    """Paired bootstrap over queries: mean delta, 95% CI and win/loss counts."""
+    diffs = [a - b for a, b in zip(left, right, strict=True)]
+    rnd = random.Random(seed)
+    count = len(diffs)
+    means = []
+    for _ in range(resamples):
+        means.append(sum(diffs[rnd.randrange(count)] for _ in range(count)) / count)
+    means.sort()
+    return {
+        "delta": round(sum(diffs) / count, 4),
+        "ci_low": round(means[int(0.025 * resamples)], 4),
+        "ci_high": round(means[int(0.975 * resamples)], 4),
+        "wins": sum(1 for diff in diffs if diff > 1e-9),
+        "losses": sum(1 for diff in diffs if diff < -1e-9),
+        "ties": sum(1 for diff in diffs if abs(diff) <= 1e-9),
+    }
+
+
+def decision_metrics(rows: list[dict], threshold: float, verdict_filter: bool) -> dict:
+    """DR-vs-rest precision/recall/F1 and the false-exclusion rate of one rule."""
+    tp = fp = fn = 0
+    for row in rows:
+        predicted = row["relevance_score"] >= threshold and (
+            not verdict_filter or row["verdict"] != "likely_ineligible"
+        )
+        if row["grade"] == 2:
+            if predicted:
+                tp += 1
+            else:
+                fn += 1
+        elif predicted:
+            fp += 1
+    precision = tp / (tp + fp) if tp + fp else 0.0
+    recall = tp / (tp + fn) if tp + fn else 0.0
+    f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+    return {
+        "threshold": threshold,
+        "verdict_filter": verdict_filter,
+        "predicted": tp + fp,
+        "tp": tp,
+        "fp": fp,
+        "fn": fn,
+        "precision": round(precision, 4),
+        "recall": round(recall, 4),
+        "f1": round(f1, 4),
+        "false_exclusions": fn,
+        "false_exclusion_rate": round(fn / (tp + fn), 4) if tp + fn else 0.0,
+    }
+
+
+def f1_of_rule(rows_by_query: dict[str, list[dict]], threshold: float, verdict_filter: bool) -> float:
+    """F1 at one operating point, used for the bootstrap resamples."""
+    rows = [row for group in rows_by_query.values() for row in group]
+    return decision_metrics(rows, threshold, verdict_filter)["f1"]
+
+
+def flag_decision(rows: list[dict]) -> dict:
+    """The API's own binary decision: `relevance.on_target` as reported."""
+    tp = fp = fn = 0
+    for row in rows:
+        if row["on_target"]:
+            if row["grade"] == 2:
+                tp += 1
+            else:
+                fp += 1
+        elif row["grade"] == 2:
+            fn += 1
+    precision = tp / (tp + fp) if tp + fp else 0.0
+    recall = tp / (tp + fn) if tp + fn else 0.0
+    return {
+        "rule": "relevance.on_target",
+        "predicted": tp + fp,
+        "tp": tp,
+        "fp": fp,
+        "fn": fn,
+        "precision": round(precision, 4),
+        "recall": round(recall, 4),
+        "f1": round(2 * precision * recall / (precision + recall), 4)
+        if precision + recall
+        else 0.0,
+        "false_exclusions": fn,
+        "false_exclusion_rate": round(fn / (tp + fn), 4) if tp + fn else 0.0,
+    }
+
+
+def bootstrap_flag_f1(
+    rows_by_query: dict[str, list[dict]], resamples: int = 4_000, seed: int = 42
+) -> dict:
+    """F1 confidence interval of the API decision by resampling queries."""
+    qids = sorted(rows_by_query, key=int)
+    rnd = random.Random(seed)
+    values = []
+    for _ in range(resamples):
+        sample = [row for qid in (rnd.choice(qids) for _ in qids) for row in rows_by_query[qid]]
+        values.append(flag_decision(sample)["f1"])
+    values.sort()
+    point = flag_decision([row for group in rows_by_query.values() for row in group])["f1"]
+    return {
+        "f1": round(point, 4),
+        "ci_low": round(values[int(0.025 * resamples)], 4),
+        "ci_high": round(values[int(0.975 * resamples)], 4),
+    }
+
+
+def bootstrap_decision_delta(
+    rows_by_query: dict[str, list[dict]], resamples: int = 4_000, seed: int = 42
+) -> dict:
+    """Paired bootstrap of F1(on_target) - F1(verdict), resampling queries."""
+    qids = sorted(rows_by_query, key=int)
+    rnd = random.Random(seed)
+    values = []
+    wins = losses = ties = 0
+    per_query = []
+    for qid in qids:
+        rows = rows_by_query[qid]
+        per_query.append(flag_decision(rows)["f1"] - decision_metrics(rows, 0.0, False)["f1"])
+    for _ in range(resamples):
+        sample_qids = [rnd.choice(qids) for _ in qids]
+        sample = [row for qid in sample_qids for row in rows_by_query[qid]]
+        values.append(flag_decision(sample)["f1"] - decision_metrics(sample, 0.0, False)["f1"])
+    values.sort()
+    wins = sum(1 for value in per_query if value > 1e-9)
+    losses = sum(1 for value in per_query if value < -1e-9)
+    ties = len(per_query) - wins - losses
+    all_rows = [row for group in rows_by_query.values() for row in group]
+    point = flag_decision(all_rows)["f1"] - decision_metrics(all_rows, 0.0, False)["f1"]
+    return {
+        "delta": round(point, 4),
+        "ci_low": round(values[int(0.025 * resamples)], 4),
+        "ci_high": round(values[int(0.975 * resamples)], 4),
+        "wins": wins,
+        "losses": losses,
+        "ties": ties,
+    }
+
+
+def bootstrap_f1(
+    rows_by_query: dict[str, list[dict]],
+    threshold: float,
+    verdict_filter: bool,
+    resamples: int = 4_000,
+    seed: int = 42,
+) -> dict:
+    """F1 confidence interval by resampling queries (not pairs)."""
+    qids = sorted(rows_by_query, key=int)
+    rnd = random.Random(seed)
+    values = []
+    for _ in range(resamples):
+        sample = {qid: rows_by_query[qid] for qid in (rnd.choice(qids) for _ in qids)}
+        values.append(f1_of_rule(sample, threshold, verdict_filter))
+    values.sort()
+    point = f1_of_rule(rows_by_query, threshold, verdict_filter)
+    return {
+        "f1": round(point, 4),
+        "ci_low": round(values[int(0.025 * resamples)], 4),
+        "ci_high": round(values[int(0.975 * resamples)], 4),
+    }
+
+
+def ranking_block(rows_by_query: dict[str, list[dict]], max_false_exclusion: float = 0.05) -> dict:
+    """nDCG@10 / P@10 per ordering, plus the F1 / false-exclusion tradeoff."""
+    ndcg = {name: [] for name in ("verdict_order", "relevance_order", "relevance_pure", "random", "oracle")}
+    precision = {name: [] for name in ndcg}
+    for rows in rows_by_query.values():
+        grades = {row["nct_id"]: row["grade"] for row in rows}
+        orders = query_orders(rows)
+        for name, order in orders.items():
+            ndcg[name].append(ndcg_at(order, grades))
+            precision[name].append(precision_at(order, grades))
+        random_scores = random_orders(rows)
+        ndcg["random"].append(sum(ndcg_at(order, grades) for order in random_scores) / len(random_scores))
+        precision["random"].append(
+            sum(precision_at(order, grades) for order in random_scores) / len(random_scores)
+        )
+
+    summary = {
+        "queries": len(rows_by_query),
+        "graded_trials": sum(1 for group in rows_by_query.values() for row in group),
+        "grade_2_trials": sum(1 for group in rows_by_query.values() for row in group if row["grade"] == 2),
+        "ndcg@10": {name: round(sum(values) / len(values), 4) for name, values in ndcg.items()},
+        "p@10": {name: round(sum(values) / len(values), 4) for name, values in precision.items()},
+        "paired": {
+            "relevance_order - verdict_order": {
+                "ndcg@10": paired_bootstrap(ndcg["relevance_order"], ndcg["verdict_order"]),
+                "p@10": paired_bootstrap(precision["relevance_order"], precision["verdict_order"]),
+            },
+            "relevance_order - random": {
+                "ndcg@10": paired_bootstrap(ndcg["relevance_order"], ndcg["random"]),
+                "p@10": paired_bootstrap(precision["relevance_order"], precision["random"]),
+            },
+            "verdict_order - random": {
+                "ndcg@10": paired_bootstrap(ndcg["verdict_order"], ndcg["random"]),
+                "p@10": paired_bootstrap(precision["verdict_order"], precision["random"]),
+            },
+        },
+    }
+
+    rows = [row for group in rows_by_query.values() for row in group]
+    eligible = sum(1 for row in rows if row["grade"] == 2)
+    allowed = int(max_false_exclusion * eligible)
+    grid = [decision_metrics(rows, threshold, False) for threshold in THRESHOLDS]
+    best = max(
+        (row for row in grid if row["false_exclusions"] <= allowed),
+        key=lambda row: row["f1"],
+        default=None,
+    )
+    summary["decision"] = {
+        "eligible": eligible,
+        "allowed_false_exclusions": allowed,
+        "api_on_target": flag_decision(rows),
+        "api_on_target_bootstrap": bootstrap_flag_f1(rows_by_query),
+        "api_on_target_delta": bootstrap_decision_delta(rows_by_query),
+        "grid": grid,
+        "best_f1_under_false_exclusion_budget": best,
+        "best_f1_verdict_filtered": max(
+            (
+                row
+                for row in (decision_metrics(rows, threshold, True) for threshold in THRESHOLDS)
+                if row["false_exclusions"] <= allowed
+            ),
+            key=lambda row: row["f1"],
+            default=None,
+        ),
+    }
+    # The shipped verdict, as a decision rule, is the pre-ranker system.
+    verdict_tp = sum(1 for row in rows if row["grade"] == 2 and row["verdict"] != "likely_ineligible")
+    verdict_predicted = sum(1 for row in rows if row["verdict"] != "likely_ineligible")
+    verdict_precision = verdict_tp / verdict_predicted if verdict_predicted else 0.0
+    verdict_recall = verdict_tp / eligible if eligible else 0.0
+    summary["decision"]["verdict_baseline"] = {
+        "rule": "verdict != likely_ineligible",
+        "predicted": verdict_predicted,
+        "tp": verdict_tp,
+        "fp": verdict_predicted - verdict_tp,
+        "fn": eligible - verdict_tp,
+        "precision": round(verdict_precision, 4),
+        "recall": round(verdict_recall, 4),
+        "f1": round(
+            2 * verdict_precision * verdict_recall / (verdict_precision + verdict_recall), 4
+        )
+        if verdict_precision + verdict_recall
+        else 0.0,
+        "false_exclusions": eligible - verdict_tp,
+        "false_exclusion_rate": round((eligible - verdict_tp) / eligible, 4) if eligible else 0.0,
+    }
+    if best is not None:
+        summary["decision"]["bootstrap_best"] = bootstrap_f1(
+            rows_by_query, best["threshold"], best["verdict_filter"]
+        )
+    return summary
 
 
 def binary_metrics(pairs: list[tuple[int, str, int, int, bool]], positive: int, negative: set[int]):
@@ -775,6 +1110,44 @@ def markdown_replay(summary: dict) -> str:
     return "\n".join(lines)
 
 
+def collect_pass(
+    port: int,
+    queries: dict[str, dict],
+    by_query: dict[str, list[str]],
+    qids: list[str],
+    rank_by: str,
+) -> dict[tuple[str, str], dict]:
+    """One full pass over every judged pair under one ranking mode."""
+    collected: dict[tuple[str, str], dict] = {}
+    for qid in qids:
+        base = profile_from_query(queries.get(qid, {}))
+        base["rank_by"] = rank_by
+        position = 0
+        for chunk_index, chunk in enumerate(chunks(sorted(by_query[qid]), CHUNK)):
+            body = dict(base)
+            body["nct_ids"] = chunk
+            response = post_match(port, body)
+            time.sleep(0.06)  # stay under the server's 20 req/s bucket
+            for group in ("likely_eligible", "possibly_eligible", "likely_ineligible"):
+                for entry in response.get(group, []):
+                    relevance = entry.get("relevance") or {}
+                    collected[(qid, entry["nct_id"])] = {
+                        "verdict": group,
+                        "unknown_count": int(entry.get("unknown_count", 0)),
+                        "violated_count": int(entry.get("violated_count", 0)),
+                        "exclusion_suppressed": bool(entry.get("exclusion_suppressed", False)),
+                        "relevance_score": float(relevance.get("score", 0.0)),
+                        "on_target": bool(relevance.get("on_target", False)),
+                        "relevance_why": relevance.get("why", ""),
+                        "disease_level": (relevance.get("disease") or {}).get("level", "none"),
+                        "gene_level": (relevance.get("gene") or {}).get("level", "none"),
+                        "position": position,
+                        "chunk": chunk_index,
+                    }
+                    position += 1
+    return collected
+
+
 def evaluate(collection: str, port: int, limit_queries: int | None = None) -> dict:
     root = DATA / collection
     queries = read_queries(root / "queries.jsonl")
@@ -783,79 +1156,95 @@ def evaluate(collection: str, port: int, limit_queries: int | None = None) -> di
     for qid, docid, _grade in qrels:
         by_query.setdefault(qid, []).append(docid)
 
-    collected: dict[tuple[str, str], tuple[str, int, int, bool]] = {}
-    per_query = []
     qids = sorted(by_query, key=lambda value: int(value))
     if limit_queries is not None:
         qids = qids[:limit_queries]
+
+    # Two passes: the pre-ranker order (`rank_by=verdict`) and the new order
+    # (`rank_by=relevance`). Both carry the relevance block, so one pair row
+    # holds both the ordering the API produced and the score behind it.
+    legacy = collect_pass(port, queries, by_query, qids, "verdict")
+    ranked = collect_pass(port, queries, by_query, qids, "relevance")
+
+    per_query = []
     for qid in qids:
-        query = queries.get(qid, {})
-        base = profile_from_query(query)
-        found = 0
-        for chunk in chunks(sorted(by_query[qid]), CHUNK):
-            body = dict(base)
-            body["nct_ids"] = chunk
-            response = post_match(port, body)
-            time.sleep(0.06)  # stay under the server's 20 req/s bucket
-            for group, entries in (
-                ("likely_eligible", response.get("likely_eligible", [])),
-                ("possibly_eligible", response.get("possibly_eligible", [])),
-                ("likely_ineligible", response.get("likely_ineligible", [])),
-            ):
-                for entry in entries:
-                    collected[(qid, entry["nct_id"])] = (
-                        group,
-                        int(entry.get("unknown_count", 0)),
-                        int(entry.get("violated_count", 0)),
-                        bool(entry.get("exclusion_suppressed", False)),
-                    )
-                    found += 1
         per_query.append(
             {
                 "query_id": qid,
                 "judged": len(by_query[qid]),
-                "with_rules": found,
+                "with_rules": sum(1 for nct in by_query[qid] if (qid, nct) in ranked),
                 "profile": {
-                    "age_years": base["age_years"],
-                    "sex": base["sex"],
-                    "conditions": base["conditions"],
+                    "age_years": profile_from_query(queries.get(qid, {}))["age_years"],
+                    "sex": profile_from_query(queries.get(qid, {}))["sex"],
+                    "conditions": profile_from_query(queries.get(qid, {}))["conditions"],
                 },
             }
         )
 
-    pairs = []
+    rows_by_query: dict[str, list[dict]] = {}
+    pairs: list[tuple[int, str, int, int, bool]] = []
     missing = []
     included = set(qids)
     for qid, docid, grade in qrels:
         if qid not in included:
             continue
         key = (qid, docid)
-        if key in collected:
-            verdict, unknown, violated, suppressed = collected[key]
-            pairs.append((grade, verdict, unknown, violated, suppressed))
-        else:
+        if key not in ranked:
             missing.append((qid, docid, grade))
+            continue
+        current = ranked[key]
+        row = {
+            "query_id": qid,
+            "nct_id": docid,
+            "grade": grade,
+            "verdict": current["verdict"],
+            "unknown_count": current["unknown_count"],
+            "violated_count": current["violated_count"],
+            "exclusion_suppressed": current["exclusion_suppressed"],
+            "relevance_score": current["relevance_score"],
+            "on_target": current["on_target"],
+            "relevance_why": current["relevance_why"],
+            "disease_level": current["disease_level"],
+            "gene_level": current["gene_level"],
+            "relevance_rank": current["position"],
+            "legacy_rank": legacy.get(key, current)["position"],
+            "chunk": current["chunk"],
+        }
+        rows_by_query.setdefault(qid, []).append(row)
+        pairs.append((grade, current["verdict"], current["unknown_count"], current["violated_count"], current["exclusion_suppressed"]))
+
+    # Categorical checks, per request (the API orders inside one response; the
+    # harness chunks the judged pool to stay under MAX_MATCH_K, so a chunk
+    # boundary is not an ordering violation).
+    order_checks = {"relevance_order_is_by_score": True, "legacy_order_is_not": False}
+    for rows in rows_by_query.values():
+        chunks_rows: dict[int, list[dict]] = {}
+        for row in rows:
+            chunks_rows.setdefault(row["chunk"], []).append(row)
+        for chunk_rows in chunks_rows.values():
+            ordered = sorted(chunk_rows, key=lambda row: row["relevance_rank"])
+            for left, right in zip(ordered, ordered[1:]):
+                if VERDICT_ORDER[left["verdict"]] == VERDICT_ORDER[right["verdict"]] and (
+                    right["relevance_score"] > left["relevance_score"]
+                ):
+                    order_checks["relevance_order_is_by_score"] = False
+            legacy_rows = sorted(chunk_rows, key=lambda row: row["legacy_rank"])
+            if any(
+                left["relevance_score"] < right["relevance_score"]
+                for left, right in zip(legacy_rows, legacy_rows[1:])
+                if VERDICT_ORDER[left["verdict"]] == VERDICT_ORDER[right["verdict"]]
+            ):
+                order_checks["legacy_order_is_not"] = True
 
     pairs_path = root / "eval" / "pairs.jsonl"
     with pairs_path.open("w", encoding="utf-8") as fh:
         for qid, docid, grade in qrels:
-            key = (qid, docid)
-            if key in collected:
-                verdict, unknown, violated, suppressed = collected[key]
-                fh.write(
-                    json.dumps(
-                        {
-                            "query_id": qid,
-                            "nct_id": docid,
-                            "grade": grade,
-                            "verdict": verdict,
-                            "unknown_count": unknown,
-                            "violated_count": violated,
-                            "exclusion_suppressed": suppressed,
-                        }
-                    )
-                    + "\n"
-                )
+            if qid not in included:
+                continue
+            for row in rows_by_query.get(qid, []):
+                if row["nct_id"] == docid:
+                    fh.write(json.dumps(row) + "\n")
+                    break
 
     grade_counts = {2: 0, 1: 0, 0: 0}
     for grade, *_ in pairs:
@@ -884,6 +1273,8 @@ def evaluate(collection: str, port: int, limit_queries: int | None = None) -> di
         "eligible_vs_excluded": binary_metrics(pairs, positive=2, negative={1}),
         "excluded_and_eligible_only": binary_metrics(pairs, positive=1, negative={2}),
         "tradeoff": tradeoff_table(pairs, [None, 0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20]),
+        "ranking": ranking_block(rows_by_query),
+        "order_checks": order_checks,
         "per_query": per_query,
     }
 
@@ -898,6 +1289,7 @@ def fmt(value: float | None) -> str:
 def markdown_summary(result: dict) -> str:
     a = result["eligible_vs_all"]
     b = result["eligible_vs_excluded"]
+    ranking = result.get("ranking", {})
     lines = [
         f"collection: {result['collection']}",
         (
@@ -921,6 +1313,83 @@ def markdown_summary(result: dict) -> str:
         lines.append(
             "| {unknown_max} | {predicted_ineligible} | {exclusion_coverage} | "
             "{exclusion_precision} | {false_exclusions} | {false_exclusion_rate} |".format(**row)
+        )
+    if ranking:
+        lines += [
+            "",
+            (
+                f"ranking: {ranking['queries']} queries, {ranking['graded_trials']} graded trials, "
+                f"{ranking['grade_2_trials']} Definitely Relevant"
+            ),
+            "",
+            "| ordering | nDCG@10 | P@10 |",
+            "|---|---|---|",
+        ]
+        for name in ("verdict_order", "relevance_order", "relevance_pure", "random", "oracle"):
+            lines.append(
+                f"| {name} | {ranking['ndcg@10'][name]:.4f} | {ranking['p@10'][name]:.4f} |"
+            )
+        lines += [
+            "",
+            "| paired comparison | metric | delta | 95% CI | wins / losses / ties |",
+            "|---|---|---|---|---|",
+        ]
+        for name, metrics in ranking["paired"].items():
+            for metric, value in metrics.items():
+                lines.append(
+                    f"| {name} | {metric} | {value['delta']:+.4f} | "
+                    f"{value['ci_low']:+.4f} .. {value['ci_high']:+.4f} | "
+                    f"{value['wins']} / {value['losses']} / {value['ties']} |"
+                )
+        decision = ranking["decision"]
+        baseline = decision["verdict_baseline"]
+        lines += [
+            "",
+            (
+                f"decision (DR vs rest, {decision['eligible']} eligible): "
+                f"verdict baseline F1 {baseline['f1']:.4f}, "
+                f"false-exclusion {baseline['false_exclusion_rate']:.1%}"
+            ),
+        ]
+        flag = decision.get("api_on_target")
+        if flag:
+            ci = decision["api_on_target_bootstrap"]
+            delta = decision.get("api_on_target_delta", {})
+            lines.append(
+                f"API decision relevance.on_target: F1 {flag['f1']:.4f} "
+                f"[{ci['ci_low']:.4f}, {ci['ci_high']:.4f}], P {flag['precision']:.3f}, "
+                f"R {flag['recall']:.3f}, false-exclusion {flag['false_exclusion_rate']:.1%} "
+                f"({flag['false_exclusions']} of {decision['eligible']})"
+            )
+            if delta:
+                lines.append(
+                    f"F1 delta vs the verdict decision: {delta['delta']:+.4f} "
+                    f"[{delta['ci_low']:+.4f}, {delta['ci_high']:+.4f}], "
+                    f"{delta['wins']} / {delta['losses']} / {delta['ties']} queries"
+                )
+        best = decision.get("best_f1_under_false_exclusion_budget")
+        if best:
+            lines.append(
+                f"best F1 under <=5% false exclusion (relevance cut {best['threshold']:.3f}): "
+                f"F1 {best['f1']:.4f}, P {best['precision']:.3f}, R {best['recall']:.3f}, "
+                f"false-exclusion {best['false_exclusion_rate']:.1%} ({best['false_exclusions']} misses)"
+            )
+        filtered = decision.get("best_f1_verdict_filtered")
+        if filtered:
+            lines.append(
+                f"best F1 with the verdict filter (cut {filtered['threshold']:.3f}): "
+                f"F1 {filtered['f1']:.4f}, false-exclusion {filtered['false_exclusion_rate']:.1%}"
+            )
+        if "bootstrap_best" in decision:
+            ci = decision["bootstrap_best"]
+            lines.append(
+                f"best-cut F1 bootstrap over queries: {ci['f1']:.4f} "
+                f"[{ci['ci_low']:.4f}, {ci['ci_high']:.4f}]"
+            )
+        checks = result.get("order_checks", {})
+        lines.append(
+            f"order checks: relevance order by score = {checks.get('relevance_order_is_by_score')}, "
+            f"legacy order differs = {checks.get('legacy_order_is_not')}"
         )
     return "\n".join(lines)
 
