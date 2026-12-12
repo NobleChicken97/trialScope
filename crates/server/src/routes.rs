@@ -937,11 +937,12 @@ mod tests {
     use super::{ServerConfig, router, router_with_config};
     use crate::fixtures::{
         TEST_ADMIN_TOKEN, TEST_MODEL, state_from_docs, state_from_docs_and_rules,
-        state_from_docs_reranked, swap_fixture, test_state, tiny_docs,
+        state_from_docs_reranked, swap_fixture, test_state, tiny_docs, tiny_rules,
     };
     use crate::logging::LogBuffer;
     use crate::matching::{self, MatchRequest};
     use crate::rate_limit::RateLimiter;
+    use crate::records::{Mode, RecordStoreBuilder};
     use crate::state::AppState;
     use crate::swap::ServerState;
 
@@ -1136,6 +1137,108 @@ mod tests {
         assert!(body.contains("NCT00000001"), "{body}");
         assert!(body.contains("\"safety\""), "{body}");
         assert!(body.contains("\"explanation\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn search_results_carry_a_structured_brief() {
+        let mut docs = tiny_docs();
+        docs[1]["start_date"] = serde_json::json!("2019-08-26");
+        docs[1]["completion_date"] = serde_json::json!("2021-07-30");
+        docs[1]["study_type"] = serde_json::json!("INTERVENTIONAL");
+        docs[1]["enrollment"] = serde_json::json!(24);
+        docs[1]["sex"] = serde_json::json!("ALL");
+        docs[1]["healthy_volunteers"] = serde_json::json!(false);
+        docs[1]["outcomes"] = serde_json::json!([
+            {"kind": "primary", "measure": "Change in HbA1c"},
+            {"kind": "secondary", "measure": "Change in weight"}
+        ]);
+        let mut rules = tiny_rules();
+        rules[1]["criteria"][0]["confidence"] = serde_json::json!(0.4);
+        let (_dir, state) = state_from_docs_and_rules(&docs, &rules);
+        let app = router(server(state));
+        let (status, body) = get(&app, "/api/v1/search?q=diabetes").await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_str(&body).expect("search JSON");
+        let result = value["results"]
+            .as_array()
+            .expect("results array")
+            .iter()
+            .find(|result| result["nct_id"] == "NCT00000002")
+            .expect("NCT00000002 returned");
+        let brief = &result["brief"];
+        assert_eq!(brief["status"], "COMPLETED");
+        assert_eq!(brief["start_date"], "2019-08-26");
+        assert_eq!(brief["completion_date"], "2021-07-30");
+        assert_eq!(brief["study_type"], "INTERVENTIONAL");
+        assert_eq!(brief["enrollment"], 24);
+        assert_eq!(brief["countries"], serde_json::json!(["Canada"]));
+        assert_eq!(brief["conditions"], serde_json::json!(["Diabetes"]));
+        assert_eq!(
+            brief["interventions"],
+            serde_json::json!([{"name": "Metformin", "type": "DRUG"}])
+        );
+        assert_eq!(brief["summary"], "Metformin in type 2 diabetes.");
+        assert_eq!(
+            brief["criteria"],
+            serde_json::json!({"inclusion": 1, "exclusion": 1, "low_confidence": 1})
+        );
+        assert_eq!(brief["sex"], "ALL");
+        assert_eq!(brief["healthy_volunteers"], false);
+        assert_eq!(
+            brief["primary_outcomes"],
+            serde_json::json!(["Change in HbA1c"])
+        );
+    }
+
+    #[tokio::test]
+    async fn search_reports_a_null_brief_when_the_record_cannot_be_read() {
+        let (dir, mut state) = state_from_docs(&tiny_docs());
+        let empty_store = RecordStoreBuilder::new(&dir.path().join("empty-store"), Mode::Indexed)
+            .expect("empty record store")
+            .finish()
+            .expect("sealed record store");
+        Arc::get_mut(&mut state).expect("unique state").records = empty_store;
+
+        let app = router(server(state));
+        let (status, body) = get(&app, "/api/v1/search?q=breast").await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_str(&body).expect("search JSON");
+        let results = value["results"].as_array().expect("results array");
+        assert!(!results.is_empty(), "{body}");
+        for result in results {
+            assert!(result["brief"].is_null(), "{body}");
+            assert_eq!(result["snippet"], "", "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn match_entries_carry_a_structured_brief() {
+        let mut docs = tiny_docs();
+        docs[0]["start_date"] = serde_json::json!("2020-01-02");
+        let (_dir, state) = state_from_docs(&docs);
+        let app = router(server(state));
+        let body = serde_json::json!({
+            "nct_ids": ["NCT00000001"],
+            "age_years": 45,
+            "sex": "female",
+            "conditions": ["breast cancer"],
+        })
+        .to_string();
+        let (status, body) = post_json(&app, "/api/v1/match", &body).await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_str(&body).expect("match JSON");
+        let entry = value["likely_eligible"]
+            .as_array()
+            .expect("group array")
+            .iter()
+            .find(|entry| entry["nct_id"] == "NCT00000001")
+            .expect("NCT00000001 evaluated");
+        assert_eq!(entry["brief"]["status"], "RECRUITING");
+        assert_eq!(entry["brief"]["start_date"], "2020-01-02");
+        assert_eq!(
+            entry["brief"]["conditions"],
+            serde_json::json!(["Breast Cancer"])
+        );
     }
 
     #[tokio::test]

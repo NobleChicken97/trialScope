@@ -18,6 +18,7 @@ use browspriv_eligibility::{
 use serde::{Deserialize, Serialize};
 
 use crate::SAFETY_STATEMENT;
+use crate::brief::ResultBrief;
 use crate::profile::{self, ExtractedField};
 use crate::search::{self, SearchError};
 use crate::state::AppState;
@@ -338,6 +339,9 @@ pub struct MatchEntry {
     pub nct_id: String,
     /// Brief registry title.
     pub title: String,
+    /// Structured result-card fields, or null when the stored record cannot
+    /// be read.
+    pub brief: Option<ResultBrief>,
     /// `likely_eligible`, `possibly_eligible` or `likely_ineligible`.
     pub verdict: &'static str,
     /// Criteria that could not be decided from the profile.
@@ -530,6 +534,12 @@ fn ranked(
             })
             .collect();
         let title = meta.brief_title.clone().unwrap_or_default();
+        let brief = state
+            .record(&nct_id)
+            .ok()
+            .flatten()
+            .and_then(|raw| ResultBrief::from_record_text(&raw))
+            .map(|brief| brief.with_rules(Some(rules)));
         let relevance = relevance_of(state, profile, &nct_id, &title, relevance_config);
         ranked.push((
             trial.verdict,
@@ -538,6 +548,7 @@ fn ranked(
             MatchEntry {
                 nct_id,
                 title,
+                brief,
                 verdict: verdict_key(trial.verdict),
                 unknown_count: trial.unknown_count,
                 violated_count: trial.violated_count,

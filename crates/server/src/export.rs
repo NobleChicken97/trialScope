@@ -90,6 +90,7 @@ mod tests {
             phase: None,
             conditions: Vec::new(),
             snippet: snippet.to_owned(),
+            brief: None,
             score,
             explanation: Explanation::default(),
         }

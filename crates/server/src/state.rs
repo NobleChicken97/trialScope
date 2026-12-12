@@ -744,6 +744,9 @@ fn result_set_bytes(results: &[SearchResult]) -> usize {
         for term in &result.explanation.terms {
             total += term.term.capacity() + term.field.capacity();
         }
+        if let Some(brief) = &result.brief {
+            total += brief.retained_bytes();
+        }
         if let Some(reranker) = &result.explanation.reranker {
             total += reranker.top_features.capacity()
                 * std::mem::size_of::<crate::search::RerankerFeature>();
@@ -902,6 +905,7 @@ mod tests {
             phase: None,
             conditions: Vec::new(),
             snippet: String::new(),
+            brief: None,
             score: 0.0,
             explanation: Explanation::default(),
         }

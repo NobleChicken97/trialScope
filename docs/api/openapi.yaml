@@ -693,7 +693,7 @@ components:
 
     SearchResult:
       type: object
-      required: [nct_id, title, status, phase, conditions, snippet, score, explanation]
+      required: [nct_id, title, status, phase, conditions, snippet, brief, score, explanation]
       properties:
         nct_id:
           type: string
@@ -716,6 +716,11 @@ components:
         snippet:
           type: string
           description: Best-window snippet with `<mark>` highlights.
+        brief:
+          oneOf:
+            - $ref: '#/components/schemas/ResultBrief'
+            - type: 'null'
+          description: Structured result-card fields, or null when the stored record cannot be read.
         score:
           type: number
           format: float
@@ -736,6 +741,26 @@ components:
         phase: NA
         conditions: [Breast Cancer Risk]
         snippet: … of Web-based Nursing Navigator Programme on <mark>Breast</mark> <mark>Cancer</mark> Screening Behaviors in Women at High Risk of <mark>Breast</mark> <mark>Cancer</mark>
+        brief:
+          status: ACTIVE_NOT_RECRUITING
+          phase: NA
+          study_type: INTERVENTIONAL
+          start_date: '2019-08-26'
+          completion_date: '2021-07-30'
+          last_update_date: '2020-07-23'
+          enrollment: 24
+          countries: [United States]
+          conditions: [Breast Cancer Risk]
+          interventions:
+            - name: Education and Exercise Program
+              type: BEHAVIORAL
+          summary: The purpose of this two phase study is to develop and assess a program for low income adults with Type 2 Diabetes.
+          criteria: {inclusion: 5, exclusion: 1, low_confidence: 2}
+          age_min_days: 6575
+          age_max_days: null
+          sex: ALL
+          healthy_volunteers: false
+          primary_outcomes: [Change in habits measured using the Self-Report Habit Index]
         score: 7.866969
         explanation:
           terms:
@@ -751,6 +776,123 @@ components:
               tf: 2
               contribution: 2.9521196
               weight: 1.0
+
+    ResultBrief:
+      type: object
+      description: |
+        Structured trial data for a result card, assembled from the stored
+        record. Every property is present; an absent registry value is `null`
+        for a scalar and `[]` for a list. The whole object is `null` only when
+        the stored record cannot be read.
+      required: [status, phase, study_type, start_date, completion_date, last_update_date, enrollment, countries, conditions, interventions, summary, criteria, age_min_days, age_max_days, sex, healthy_volunteers, primary_outcomes]
+      properties:
+        status:
+          type: [string, 'null']
+          description: Recruitment status as reported by the registry.
+          example: COMPLETED
+        phase:
+          type: [string, 'null']
+          description: Phase string as reported by the registry.
+          example: NA
+        study_type:
+          type: [string, 'null']
+          description: Study type as reported by the registry.
+          example: INTERVENTIONAL
+        start_date:
+          type: [string, 'null']
+          description: Registry start date (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`).
+          example: '2019-08-26'
+        completion_date:
+          type: [string, 'null']
+          description: Registry completion date.
+          example: '2021-07-30'
+        last_update_date:
+          type: [string, 'null']
+          description: Registry last-update date.
+          example: '2020-07-23'
+        enrollment:
+          type: [integer, 'null']
+          format: int64
+          minimum: 0
+          maximum: 4294967295
+          description: Target enrollment, or null when absent or outside the `u32` range.
+          example: 24
+        countries:
+          type: array
+          description: Cleaned country names, deduplicated case-insensitively and capped at 12.
+          items:
+            type: string
+          example: [United States]
+        conditions:
+          type: array
+          description: Cleaned condition names, deduplicated case-insensitively and capped at 12.
+          items:
+            type: string
+          example: [Type 2 Diabetes]
+        interventions:
+          type: array
+          description: Cleaned interventions, deduplicated by lowercased name and capped at 8.
+          items:
+            type: object
+            required: [name, type]
+            properties:
+              name:
+                type: string
+                description: Intervention name.
+                example: Education and Exercise Program
+              type:
+                type: [string, 'null']
+                description: Registry intervention type, or null when absent.
+                example: BEHAVIORAL
+        summary:
+          type: [string, 'null']
+          description: |
+            Cleaned registry summary, capped at 320 characters at a sentence
+            boundary; `null` when empty. Never falls back to `description`.
+        criteria:
+          type: object
+          description: Eligibility criterion counts.
+          required: [inclusion, exclusion, low_confidence]
+          properties:
+            inclusion:
+              type: integer
+              minimum: 0
+              description: Criteria that include patients.
+            exclusion:
+              type: integer
+              minimum: 0
+              description: Criteria that exclude patients.
+            low_confidence:
+              type: integer
+              minimum: 0
+              description: Criteria whose parser confidence is below 0.5.
+        age_min_days:
+          type: [integer, 'null']
+          format: int64
+          minimum: 0
+          maximum: 4294967295
+          description: Minimum age in whole days, or null when absent.
+          example: 6575
+        age_max_days:
+          type: [integer, 'null']
+          format: int64
+          minimum: 0
+          maximum: 4294967295
+          description: Maximum age in whole days, or null when absent.
+        sex:
+          type: [string, 'null']
+          description: Registry sex eligibility code (for example `ALL`), or null.
+          example: ALL
+        healthy_volunteers:
+          type: [boolean, 'null']
+          description: Whether the registry accepts healthy volunteers, or null.
+          example: false
+        primary_outcomes:
+          type: array
+          description: Cleaned primary outcome measures, capped at 2.
+          items:
+            type: string
+          example: [Change in habits measured using the Self-Report Habit Index]
 
     TermExplanation:
       type: object
@@ -886,7 +1028,7 @@ components:
     MatchGroupEntry:
       type: object
       description: One grouped match result.
-      required: [nct_id, title, verdict, unknown_count, violated_count, explanation, safety]
+      required: [nct_id, title, brief, verdict, unknown_count, violated_count, explanation, safety]
       properties:
         nct_id:
           type: string
@@ -895,6 +1037,11 @@ components:
         title:
           type: string
           description: Brief registry title.
+        brief:
+          oneOf:
+            - $ref: '#/components/schemas/ResultBrief'
+            - type: 'null'
+          description: Structured result-card fields, or null when the stored record cannot be read.
         verdict:
           type: string
           enum: [likely_eligible, possibly_eligible, likely_ineligible]
@@ -957,6 +1104,26 @@ components:
         likely_eligible:
           - nct_id: NCT01042548
             title: Proteomics and Radiomics Research of Breast Cancer Markers in Tissue, Interstitial Fluid and Serum
+            brief:
+              status: COMPLETED
+              phase: NA
+              study_type: INTERVENTIONAL
+              start_date: '2019-08-26'
+              completion_date: '2021-07-30'
+              last_update_date: '2020-07-23'
+              enrollment: 24
+              countries: [United States]
+              conditions: [Breast Cancer]
+              interventions:
+                - name: Education and Exercise Program
+                  type: BEHAVIORAL
+              summary: The purpose of this two phase study is to develop and assess a program for low income adults with Type 2 Diabetes.
+              criteria: {inclusion: 5, exclusion: 1, low_confidence: 2}
+              age_min_days: 6575
+              age_max_days: null
+              sex: ALL
+              healthy_volunteers: false
+              primary_outcomes: [Change in habits measured using the Self-Report Habit Index]
             verdict: likely_eligible
             unknown_count: 2
             violated_count: 0
@@ -971,6 +1138,7 @@ components:
         possibly_eligible:
           - nct_id: NCT03400215
             title: Gradient-Echo Spectroscopic Imaging Study of Saturated Fat and Breast Cancer
+            brief: null
             verdict: possibly_eligible
             unknown_count: 9
             violated_count: 0
@@ -985,6 +1153,7 @@ components:
         likely_ineligible:
           - nct_id: NCT07014553
             title: Effect of Web-based Nursing Navigator Programme on Breast Cancer Screening Behaviors in Women at High Risk of Breast Cancer
+            brief: null
             verdict: likely_ineligible
             unknown_count: 8
             violated_count: 2

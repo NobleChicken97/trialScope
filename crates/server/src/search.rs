@@ -50,6 +50,7 @@ use browspriv_indexer::for_each_token;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::brief::ResultBrief;
 use crate::ranking::RankingConfig;
 use crate::snippet::{SNIPPET_MAX_CHARS, make_snippet};
 use crate::state::AppState;
@@ -221,6 +222,9 @@ pub struct SearchResult {
     pub conditions: Vec<String>,
     /// Best-window snippet with `<mark>` highlights.
     pub snippet: String,
+    /// Structured result-card fields, or null when the stored record cannot
+    /// be read.
+    pub brief: Option<ResultBrief>,
     /// Final ranking score: BM25F, or the reranker score when `rerank` is on.
     pub score: f32,
     /// Per-term ranking explanation.
@@ -707,13 +711,25 @@ pub fn search_with_options(
             .get(&doc_id)
             .copied()
             .unwrap_or(Field::Summary);
+        let raw = state.record_by_id(doc_id).ok().flatten();
+        let value = raw
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
+        let (snippet, brief) = match &value {
+            Some(value) => (
+                build_snippet_from_value(value, field, &snippet_terms),
+                Some(ResultBrief::from_record(value).with_rules(state.rules.get(&meta.nct_id))),
+            ),
+            None => (String::new(), None),
+        };
         results.push(SearchResult {
             nct_id: meta.nct_id.clone(),
             title: meta.brief_title.clone().unwrap_or_default(),
             status: meta.status.clone(),
             phase: meta.phase.clone(),
             conditions: meta.conditions.clone(),
-            snippet: build_snippet(state, doc_id, field, &snippet_terms),
+            snippet,
+            brief,
             score,
             explanation,
         });
@@ -1537,20 +1553,16 @@ fn doc_index(doc_id: u32) -> usize {
     doc_id as usize
 }
 
-/// Builds the snippet of `doc_id` from the matched field, preferring the
-/// snippet order among the fields that matched.
+/// Builds the snippet of one parsed record, preferring the snippet order
+/// among the fields that matched.
 ///
 /// The record is decoded on demand for the top results only, so snippets do
 /// not require every record to stay resident.
-fn build_snippet(state: &AppState, doc_id: u32, field: Field, terms: &[String]) -> String {
-    let Some(raw) = state.record_by_id(doc_id).ok().flatten() else {
-        return String::new();
-    };
-    let value: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+fn build_snippet_from_value(value: &Value, field: Field, terms: &[String]) -> String {
     let text = field
-        .extract(&value)
-        .or_else(|| Field::Summary.extract(&value))
-        .or_else(|| Field::BriefTitle.extract(&value))
+        .extract(value)
+        .or_else(|| Field::Summary.extract(value))
+        .or_else(|| Field::BriefTitle.extract(value))
         .unwrap_or_default();
     make_snippet(&text, terms, SNIPPET_MAX_CHARS)
 }
