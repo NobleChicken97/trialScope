@@ -58,7 +58,7 @@ Measured on the 9,000-study registry sample. Every number here is traceable to a
 | Trials indexed | 9,000 (API sample; registry total is larger) |
 | Registry snapshot date | 2026-12-06 |
 | Index size | 24.3 MB with positions for 9,000 trials (20.7 MB without, +17.4%); 21.2 MB with positions before the 2026-12-09 analyzer unification |
-| Search latency (warm, WSL2 on Windows) | 9k sample: p50 0.3-4.1 ms, p95 max 8.0 ms (CP8). Full registry (615k, CP-SERVING stage 4): short queries p50 11.2-12.8 / p95 14.6-24.0 ms; long natural-language queries p50 51.7-53.9 / p95 95.1-120.2 ms (median 100.1). The 40 ms target is met for short queries and **not** met for long queries |
+| Search latency (warm, WSL2 on Windows) | 9k sample: p50 0.3-4.1 ms, p95 max 8.0 ms (CP8). Full registry (615k, CP-SERVING stage 4): short queries p50 11.2-12.8 / p95 14.6-24.0 ms, **target p95 <= 40 ms (met)**; long natural-language queries p50 51.7-53.9 / p95 95.1-120.2 ms (median 100.1), **interim target p95 <= 150 ms (met)**, 40 ms stretch goal **not met**. Per-class targets: [docs/benchmarks/latency-targets.md](docs/benchmarks/latency-targets.md) |
 | nDCG@10 vs Lucene BM25 | nfcorpus 0.3096 vs 0.3218; scifact 0.6715 vs 0.6789 (Porter analysis) |
 | **nDCG@10 on TREC Clinical Trials 2021** (375,580 trials, 75 patient queries, 35,832 judgments) | **0.4349 vs Lucene 0.3644 at matched k1/b** for the shipped system (+0.0706 [0.027, 0.115], p=0.0024), and 0.3652 vs 0.2928 at Lucene's default parameters. The gain is the served rule that scores a repeated query term once, not a better BM25: at Lucene's own query-term-frequency weighting our engine is 0.0302 behind (0.3342 vs 0.3644) |
 | nDCG@10 with reranker (CV) | nfcorpus no gain; scifact +0.0339 ± 0.0266 (paired t = 2.85) |

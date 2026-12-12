@@ -35,7 +35,7 @@ December work. Evidence-backed state:
 |---|---|---|
 | Design T1-T8 | **DONE** | 257 web tests, browser and axe checks, commits `db62044` and earlier |
 | Wave 0.3 TREC evaluation | **DONE** | TREC CT 2021 nDCG@10 0.4349 vs Lucene 0.3644, +0.0706 [0.027, 0.115], p=0.0024 (`README.md`) |
-| Serving scale (stages 0-4) | **PARTIAL** | short queries meet 40 ms p95; long queries p95 95.1-120.2 ms at 615,411 studies (`docs/logs/CP-SERVING.md`) |
+| Serving scale (stages 0-4) | **PARTIAL** | short queries meet the 40 ms p95 target; long queries p95 95.1-120.2 ms at 615,411 studies, meeting the interim 150 ms class target but not the 40 ms stretch (`docs/logs/CP-SERVING.md`, `docs/benchmarks/latency-targets.md`) |
 | Eligibility success bar | **MET** | F1 0.1710, false exclusion 4.54% (bar 0.15 / 5%) (`docs/benchmarks/eligibility-trec-pm.md`) |
 | 0.5.2 one scorer | **DONE** | duplicate retriever deleted, segment index in the engine (commit `3132e3f`) |
 | 0.5.4 security hardening | **DONE** | `docs/logs/CP12-SECURITY-APPLIED.md` |
@@ -53,6 +53,27 @@ Two decisions follow from this:
    transparency. Patient-facing acquisition waits for a named reviewer, an
    editorial policy and reviewed content; see the YMYL guardrails in the growth
    plan.
+
+## Court re-evaluation (2026-12-13)
+
+A six-juror trial on "full-registry latency as the next major investment"
+returned **GUILTY, 6-0**. The diagnosis is sound; the case asked for a cycle
+before it had evidence. The full verdict and vote table:
+[docs/research/COURT-FULL-REGISTRY-2026-12-13.md](research/COURT-FULL-REGISTRY-2026-12-13.md).
+
+Conditions for acquittal:
+
+1. Measure real query shapes (length buckets, no query text) and publish the
+   share of long natural-language searches, with abandonment evidence.
+2. Price the full-registry deploy: one named instance, its monthly cost, and
+   whether it fits the ~10 USD/month alarm.
+3. Rewrite the latency claim around per-class targets, stating the measured
+   long-query miss instead of a single 40 ms promise.
+
+Plan change: **product/growth/measurement is the next major wave.** Full
+registry serving stays a measured, evidence-triggered option, not the default
+next cycle. The long-query research report is an input to that later decision.
+This supersedes the "serving scale first" choice of 2026-12-11.
 
 ## Phase decision (court-ordered, 2026-12-11)
 
@@ -75,8 +96,9 @@ things were named. All three are now named:
 Plan of record: docs/research/SERVING-ARCHITECTURE.md (design (a): a
 PostingsSource trait implemented by InMemoryIndex and a new SegmentIndex, BM25F
 Block-Max WAND in the engine, exact global DfCache, server's duplicate retriever
-deleted). Gate: warm p95 <= 40 ms at 615k, served==evaluated parity green, the
-100k differential green, index format unchanged.
+deleted). Gate: short-class p95 <= 40 ms and long-class p95 <= 150 ms interim
+at 615k (the 40 ms stretch stays unmet and public), served==evaluated parity
+green, the 100k differential green, index format unchanged.
 
 ## Principles
 

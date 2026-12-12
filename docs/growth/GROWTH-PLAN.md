@@ -1,9 +1,9 @@
 # TrialScope growth plan
 
-Status: **G0 started 2026-12-12.** This document is the re-evaluation of the
-programme after the design, motion and SEO pass. It does not replace
-[the roadmap](../ROADMAP.md); it adds the growth track and states what the
-evidence now supports.
+Status: **G0 started 2026-12-12; re-evaluated by court 2026-12-13.** This
+document is the re-evaluation of the programme after the design, motion and SEO
+pass. It does not replace [the roadmap](../ROADMAP.md); it adds the growth
+track and states what the evidence now supports.
 
 ## Decision summary
 
@@ -13,18 +13,19 @@ evidence now supports.
    That collection grades topical relevance (Definitely/Partially Relevant),
    not clinical eligibility, so the result supports ranking and explanation,
    not a medical decision.
-2. **The remaining engineering gap is long-query latency at full registry
-   scale.** Short queries meet the 40 ms p95 target; long natural-language
-   queries measure p95 95.1-120.2 ms at 615,411 studies
-   (`docs/logs/CP-SERVING.md`). This is real work, but it is not a prerequisite
-   for showing the product to users: the deployed demo (9,000 studies) serves
-   p50 0.3-4.1 ms and p95 8.0 ms.
-3. **Growth now runs in parallel with engineering, not after it.** The product
-   has been live since December 2026 with no acquisition surface: no clean URLs,
-   no shareable state, no analytics, and a README titled `browsPriv` with no
-   demo link. Those are cheaper to fix than another serving stage and they
-   produce the evidence that decides whether full-registry serving is worth its
-   ~2 GB memory cost.
+2. **The long-query gap is real, but not the next major investment.** Short
+   queries meet the 40 ms p95 target; long natural-language queries measure
+   p95 95.1-120.2 ms at 615,411 studies (`docs/logs/CP-SERVING.md`). A
+   2026-12-13 court found the case for spending the next cycle there
+   **guilty, 6-0**, because there is no measured demand and the hosting cost is
+   unpriced. Its conditions: measure real query shapes, price the deploy, and
+   publish per-class targets
+   ([verdict](../research/COURT-FULL-REGISTRY-2026-12-13.md)).
+3. **Product/growth/measurement is the next major wave.** The product is live
+   with no product analytics, no accounts and no acquisition measurement. That
+   is the evidence gap that decides whether full-registry serving or
+   patient-facing content is worth its cost. Growth is not a parallel
+   afterthought; it is the next cycle.
 4. **The first audience is technical, not patients.** The differentiator is
    transparency: criterion-level verdicts, explanations, and published
    measurements that include losses. Builders and researchers can evaluate that
