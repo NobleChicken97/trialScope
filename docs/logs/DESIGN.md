@@ -2056,3 +2056,22 @@ the headline starts at y=234 instead of the previous ~400, no horizontal
 overflow, and the pipeline is visible in the first screen. Existing hero tests
 are structural and unchanged; the full web suite (408 tests at the time) and
 build passed before the T14 commit.
+
+## T15 demand panel (2026-12-13)
+
+The About page's `StatsPanel` now shows the court's demand evidence:
+- six query-length bars (1, 2, 3-4, 5-8, 9-16, 17+ terms), with the long
+  buckets in accent;
+- the long-query share as a percentage;
+- trial views, match requests and trial views per search;
+- a caption that the counts are process-lifetime, aggregate-only and reset on
+  restart, and that a trial view is a fetch, not a unique person.
+
+Types: `StatsResponse.query_shapes` and `.events` are optional, so an older
+server renders the panel as absent rather than empty. Files:
+`web/src/api.ts`, `web/src/components/StatsPanel.tsx`,
+`web/src/test/helpers.ts`, `web/src/components/StatsPanel.test.tsx`,
+`web/src/App.css`, `CHANGELOG.md`.
+
+Verified: 409 web tests, lint and build. The panel is committed under
+`Unreleased` and is **not deployed**; 1.2.0 remains the live release.

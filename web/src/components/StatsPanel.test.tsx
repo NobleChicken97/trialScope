@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { expectNoA11yViolations } from '../test/a11y'
 import { mockApi, statsResponse } from '../test/helpers'
@@ -44,6 +44,20 @@ describe('StatsPanel', () => {
     expect(container.querySelector('.latency-axis')).toHaveTextContent(
       '≤ 100 ms',
     )
+  })
+
+  it('renders aggregate demand and the long-query share', async () => {
+    mockApi()
+    render(<StatsPanel />)
+
+    await screen.findByText('2.5 ms')
+    const demand = screen.getByRole('region', { name: 'Search demand' })
+    const figures = demand.querySelector('.demand-figures') as HTMLElement
+    expect(within(demand).getByText('10.0%')).toBeInTheDocument()
+    expect(within(figures).getByText('5')).toBeInTheDocument()
+    expect(within(figures).getByText('2')).toBeInTheDocument()
+    expect(within(figures).getByText('1 in 4')).toBeInTheDocument()
+    expect(demand.querySelectorAll('.demand-bar')).toHaveLength(6)
   })
 
   it('repeats the histogram as a visible text summary', async () => {

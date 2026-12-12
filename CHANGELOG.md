@@ -8,6 +8,13 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+### Added
+
+- The About page now surfaces aggregate demand from `/api/v1/stats`: the
+  query-length distribution, the long-query share, trial views, match requests
+  and trial views per search. Counts are process-lifetime and aggregate-only;
+  the panel says so.
+
 ## [1.2.0] - 2026-12-13
 
 The data-presentation, trust and measurement release.

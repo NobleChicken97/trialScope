@@ -155,6 +155,30 @@ export interface Latency {
   buckets: Array<[number, number]>
 }
 
+/** One fixed query-length bucket in `/api/v1/stats`. */
+export interface QueryShapeBucket {
+  /** Fixed label (`1`, `2`, `3-4`, `5-8`, `9-16`, `17+`). */
+  label: string
+  /** Successful searches in this bucket since process start. */
+  count: number
+}
+
+/** Aggregate search demand by query length. */
+export interface QueryShapes {
+  /** Sum of the bucket counts. */
+  total: number
+  /** Six fixed buckets, in server order. */
+  buckets: QueryShapeBucket[]
+}
+
+/** Aggregate demand counters from `/api/v1/stats`. */
+export interface DemandEvents {
+  /** Successful trial-detail views. */
+  trial_views: number
+  /** Successful match requests. */
+  match_requests: number
+}
+
 /** Body of GET /api/v1/stats. */
 export interface StatsResponse {
   /** Number of indexed documents. */
@@ -169,6 +193,10 @@ export interface StatsResponse {
   segments: number
   /** Request latency summary from the duration histogram. */
   latency: Latency
+  /** Aggregate query-length demand; absent on older servers. */
+  query_shapes?: QueryShapes
+  /** Aggregate trial-view/match demand; absent on older servers. */
+  events?: DemandEvents
   /** Safety statement. */
   safety: string
 }

@@ -100,6 +100,21 @@ export const statsResponse: StatsResponse = {
       [100, 100],
     ],
   },
+  query_shapes: {
+    total: 20,
+    buckets: [
+      { label: '1', count: 8 },
+      { label: '2', count: 5 },
+      { label: '3-4', count: 3 },
+      { label: '5-8', count: 2 },
+      { label: '9-16', count: 1 },
+      { label: '17+', count: 1 },
+    ],
+  },
+  events: {
+    trial_views: 5,
+    match_requests: 2,
+  },
   safety: SAFETY,
 }
 

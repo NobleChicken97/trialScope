@@ -1,6 +1,11 @@
 import { useEffect, useId, useState } from 'react'
 import { getStats, isAbortError } from '../api'
-import type { Latency, StatsResponse } from '../api'
+import type {
+  DemandEvents,
+  Latency,
+  QueryShapes,
+  StatsResponse,
+} from '../api'
 
 /** Milliseconds with one decimal, matching the server's f64 values. */
 function formatMs(value: number): string {
@@ -88,6 +93,120 @@ function LatencyHistogram({ latency }: { latency: Latency }) {
         {formatMs(latency.p99_ms)}. Observations per bucket: {bucketSummary}.
       </figcaption>
     </figure>
+  )
+}
+
+/** Buckets that count as long natural-language queries. */
+const LONG_BUCKETS = new Set(['9-16', '17+'])
+
+/**
+ * Aggregate demand by query length and trial/match counters.
+ *
+ * Process-lifetime counts only: this is a demand signal, not user tracking.
+ * The long-query share is the court's headline number; it is computed from
+ * the bucket counts, never from query text.
+ */
+function DemandPanel({
+  shapes,
+  events,
+}: {
+  shapes?: QueryShapes
+  events?: DemandEvents
+}) {
+  if (!shapes && !events) return null
+  const total = shapes?.total ?? 0
+  const buckets = shapes?.buckets ?? []
+  const longCount = buckets
+    .filter((bucket) => LONG_BUCKETS.has(bucket.label))
+    .reduce((sum, bucket) => sum + bucket.count, 0)
+  const longShare = total > 0 ? (longCount / total) * 100 : 0
+  const max = Math.max(...buckets.map((bucket) => bucket.count), 0)
+  const trialViews = events?.trial_views
+  const ratio =
+    total > 0 && trialViews !== undefined ? trialViews / total : null
+  const ratioLabel =
+    ratio === null
+      ? 'Not measured'
+      : ratio >= 1
+        ? `${ratio.toFixed(1)}x`
+        : ratio === 0
+          ? '0'
+          : `1 in ${Math.round(1 / ratio)}`
+
+  return (
+    <section className="demand" aria-labelledby="demand-heading">
+      <div className="demand__head">
+        <h3 id="demand-heading">Search demand</h3>
+        <p className="mono-label demand__note">Since process start</p>
+      </div>
+
+      {shapes && total > 0 && (
+        <>
+          <p className="mono-label demand-bars__caption">Terms per search</p>
+          <ul className="demand-bars" aria-label="Searches by query length">
+            {buckets.map((bucket) => (
+              <li
+                key={bucket.label}
+                className={
+                  LONG_BUCKETS.has(bucket.label)
+                    ? 'demand-bar demand-bar--long'
+                    : 'demand-bar'
+                }
+              >
+                <span className="mono-label demand-bar__label">
+                  {bucket.label}
+                </span>
+                <span className="demand-bar__track" aria-hidden="true">
+                  <span
+                    className="demand-bar__fill"
+                    style={{
+                      width: `${max > 0 ? (bucket.count / max) * 100 : 0}%`,
+                    }}
+                  />
+                </span>
+                <span className="demand-bar__count">
+                  {bucket.count.toLocaleString()}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {(!shapes || total === 0) && (
+        <p className="hint">No searches measured since the server started.</p>
+      )}
+
+      <dl className="demand-figures">
+        <div>
+          <dt>Long-query share</dt>
+          <dd>{total > 0 ? `${longShare.toFixed(1)}%` : 'Not measured'}</dd>
+        </div>
+        <div>
+          <dt>Trial views</dt>
+          <dd>
+            {trialViews === undefined ? 'Not measured' : trialViews.toLocaleString()}
+          </dd>
+        </div>
+        <div>
+          <dt>Match requests</dt>
+          <dd>
+            {events?.match_requests === undefined
+              ? 'Not measured'
+              : events.match_requests.toLocaleString()}
+          </dd>
+        </div>
+        <div>
+          <dt>Trial views per search</dt>
+          <dd>{ratioLabel}</dd>
+        </div>
+      </dl>
+
+      <p className="hint demand__note-copy">
+        Aggregate counts since the process started; they reset on restart. No
+        query text, profile or IP is stored. A trial view is a successful
+        record fetch, not a unique person.
+      </p>
+    </section>
   )
 }
 
@@ -183,6 +302,8 @@ export function StatsPanel() {
               <LatencyHistogram latency={stats.latency} />
             </section>
           )}
+
+          <DemandPanel shapes={stats.query_shapes} events={stats.events} />
         </>
       )}
     </section>
