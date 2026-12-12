@@ -37,6 +37,37 @@ pub const DURATION_BUCKETS: [(&str, u64); 8] = [
     ("1", 1000),
 ];
 
+/// Query-length bucket labels, by whitespace-delimited term count.
+///
+/// Fixed by the 2026-12-13 court condition: search demand must be measurable
+/// by query length without recording the query. The labels are the inclusive
+/// term-count range each bucket covers; the last one is open-ended.
+pub const QUERY_SHAPE_BUCKETS: [&str; 6] = ["1", "2", "3-4", "5-8", "9-16", "17+"];
+
+/// One query-length bucket: its fixed label and the demand counted in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueryShapeBucket {
+    /// Label from [`QUERY_SHAPE_BUCKETS`], e.g. `3-4`.
+    pub label: &'static str,
+    /// Successful searches whose query fell in this bucket.
+    pub count: u64,
+}
+
+/// Aggregate search demand by query length: six counters and their sum.
+///
+/// This snapshot is the whole of what the server retains about query shape.
+/// It carries no query text, no raw term count, no IP address, no profile and
+/// no per-user identifier: it is a distribution over a fixed set of buckets,
+/// and a single bucket holds at least one search, so nothing narrower than the
+/// bucket can be recovered from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryShapeSnapshot {
+    /// Sum of the bucket counts.
+    pub total: u64,
+    /// One entry per bucket, in [`QUERY_SHAPE_BUCKETS`] order.
+    pub buckets: Vec<QueryShapeBucket>,
+}
+
 /// Assumed page size for `/proc/self/statm`, in bytes.
 ///
 /// 4 KiB is the page size on the `x86_64` WSL2 target and on the common Linux
@@ -105,6 +136,12 @@ pub struct Metrics {
     cache_misses: AtomicU64,
     /// `rate_limited_total`.
     rate_limited: AtomicU64,
+    /// Successful search demand by whitespace-delimited term count.
+    ///
+    /// Process-lifetime only: the counters start at zero when the process
+    /// starts and are lost on restart. They follow the other counters across
+    /// an index swap because the registry itself is carried over.
+    query_shapes: [AtomicU64; QUERY_SHAPE_BUCKETS.len()],
     /// Value of the `index_version{version}` info gauge; replaced on a hot
     /// index swap without resetting the counters above.
     index_version: RwLock<String>,
@@ -124,6 +161,7 @@ impl Metrics {
             cache_hits: AtomicU64::new(0),
             cache_misses: AtomicU64::new(0),
             rate_limited: AtomicU64::new(0),
+            query_shapes: std::array::from_fn(|_| AtomicU64::new(0)),
             index_version: RwLock::new(index_version.into()),
         }
     }
@@ -188,6 +226,40 @@ impl Metrics {
     /// Counts one request rejected by the rate limiter.
     pub fn rate_limited(&self) {
         self.rate_limited.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts one successful search query by its whitespace-delimited term
+    /// count.
+    ///
+    /// Only the bucket index is retained: the term count itself is dropped as
+    /// the bucket is chosen, so no query text, length or IP address can reach
+    /// the registry. A zero-term query is ignored; the search handler rejects
+    /// one before it gets here.
+    pub fn query_shape(&self, terms: usize) {
+        let Some(slot) = query_shape_bucket(terms) else {
+            return;
+        };
+        self.query_shapes[slot].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Aggregate search demand by query length since process start.
+    ///
+    /// Bucket counts are non-cumulative and `total` is their sum, so the
+    /// snapshot is aggregate-only: it says how many searches were short or
+    /// long, never which ones.
+    #[must_use]
+    pub fn query_shape_snapshot(&self) -> QueryShapeSnapshot {
+        let mut total = 0_u64;
+        let buckets: Vec<QueryShapeBucket> = QUERY_SHAPE_BUCKETS
+            .iter()
+            .zip(&self.query_shapes)
+            .map(|(label, slot)| {
+                let count = slot.load(Ordering::Relaxed);
+                total = total.saturating_add(count);
+                QueryShapeBucket { label, count }
+            })
+            .collect();
+        QueryShapeSnapshot { total, buckets }
     }
 
     /// Latency summary of the request-duration histogram, aggregated over
@@ -338,6 +410,21 @@ impl Metrics {
     }
 }
 
+/// Bucket index of a whitespace-delimited term count, or `None` for zero.
+///
+/// The boundaries match [`QUERY_SHAPE_BUCKETS`]: 1, 2, 3-4, 5-8, 9-16, 17+.
+fn query_shape_bucket(terms: usize) -> Option<usize> {
+    match terms {
+        0 => None,
+        1 => Some(0),
+        2 => Some(1),
+        3..=4 => Some(2),
+        5..=8 => Some(3),
+        9..=16 => Some(4),
+        _ => Some(5),
+    }
+}
+
 /// Estimated value at quantile `q` (`0.0..=1.0`) from cumulative buckets.
 ///
 /// The rank `q * count` is interpolated linearly inside the bucket that
@@ -433,7 +520,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::time::Duration;
 
-    use super::{DURATION_BUCKETS, Metrics, escape_label};
+    use super::{DURATION_BUCKETS, Metrics, QUERY_SHAPE_BUCKETS, escape_label};
 
     /// One parsed exposition sample: name, labels and value.
     type Sample = (String, BTreeMap<String, String>, f64);
@@ -703,6 +790,36 @@ mod tests {
             "{}",
             snapshot.p50_ms
         );
+    }
+
+    #[test]
+    fn query_shape_buckets_cover_every_term_count() {
+        let metrics = Metrics::new("v-test");
+        for terms in 1..=17 {
+            metrics.query_shape(terms);
+        }
+        // Zero terms never reaches the registry: the handler rejects it first.
+        metrics.query_shape(0);
+
+        let snapshot = metrics.query_shape_snapshot();
+        assert_eq!(snapshot.total, 17);
+        let labels: Vec<&str> = snapshot.buckets.iter().map(|bucket| bucket.label).collect();
+        assert_eq!(labels, QUERY_SHAPE_BUCKETS);
+        let counts: Vec<u64> = snapshot.buckets.iter().map(|bucket| bucket.count).collect();
+        // Over 1..=17: 1, 2, 3-4, 5-8, 9-16, 17+.
+        assert_eq!(counts, vec![1, 1, 2, 4, 8, 1]);
+        assert_eq!(
+            counts.iter().sum::<u64>(),
+            snapshot.total,
+            "total is the sum of the buckets"
+        );
+
+        // A long natural-language query lands in the open-ended bucket, which
+        // already holds the 17-term observation above.
+        metrics.query_shape(1_000);
+        let after = metrics.query_shape_snapshot();
+        assert_eq!(after.total, 18);
+        assert_eq!(after.buckets.last().map(|bucket| bucket.count), Some(2));
     }
 
     #[test]

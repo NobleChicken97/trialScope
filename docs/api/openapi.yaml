@@ -1504,7 +1504,7 @@ components:
 
     StatsResponse:
       type: object
-      required: [documents, index_version, snapshot_date, terms, segments, latency, safety]
+      required: [documents, index_version, snapshot_date, terms, segments, latency, query_shapes, safety]
       properties:
         documents:
           type: integer
@@ -1526,6 +1526,8 @@ components:
           description: Number of segments.
         latency:
           $ref: '#/components/schemas/Latency'
+        query_shapes:
+          $ref: '#/components/schemas/QueryShapes'
         safety:
           $ref: '#/components/schemas/Safety'
       example:
@@ -1540,7 +1542,84 @@ components:
           p99_ms: 18.2
           count: 42
           buckets: [[1, 12], [5, 30], [10, 37], [20, 41], [40, 42], [100, 42], [300, 42], [1000, 42]]
+        query_shapes:
+          total: 123
+          buckets:
+            - label: '1'
+              count: 10
+            - label: '2'
+              count: 20
+            - label: '3-4'
+              count: 30
+            - label: '5-8'
+              count: 40
+            - label: '9-16'
+              count: 20
+            - label: '17+'
+              count: 3
         safety: Informational and educational project. Not a medical device and not medical advice.
+
+    QueryShapes:
+      type: object
+      description: |
+        Aggregate search demand by query length: six fixed buckets and their
+        sum, counted per successful `/api/v1/search` request, including cache
+        hits. A request rejected before or by the search handler does not
+        count, and neither does an empty query.
+
+        Aggregate-only: the server keeps these six counters and nothing else
+        about a query's shape. No query text, raw term count, IP address,
+        profile or per-user identifier is stored or logged, so the histogram
+        measures demand without surveillance. Counts live for the lifetime of
+        the process and reset when it restarts.
+      required: [total, buckets]
+      properties:
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Sum of the bucket counts.
+        buckets:
+          type: array
+          description: |
+            One entry per bucket, in this order: `1`, `2`, `3-4`, `5-8`,
+            `9-16`, `17+` whitespace-delimited terms in the query.
+          minItems: 6
+          maxItems: 6
+          items:
+            $ref: '#/components/schemas/QueryShapeBucket'
+      example:
+        total: 123
+        buckets:
+          - label: '1'
+            count: 10
+          - label: '2'
+            count: 20
+          - label: '3-4'
+            count: 30
+          - label: '5-8'
+            count: 40
+          - label: '9-16'
+            count: 20
+          - label: '17+'
+            count: 3
+
+    QueryShapeBucket:
+      type: object
+      required: [label, count]
+      properties:
+        label:
+          type: string
+          enum: ['1', '2', '3-4', '5-8', '9-16', '17+']
+          description: Bucket label, the inclusive term-count range it covers.
+        count:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Successful searches whose query term count fell in this bucket.
+      example:
+        label: '3-4'
+        count: 30
 
     Latency:
       type: object

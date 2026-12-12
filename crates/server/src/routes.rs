@@ -30,7 +30,7 @@ use crate::SAFETY_STATEMENT;
 use crate::export;
 use crate::logging::{LogEvent, Logger, RequestContext};
 use crate::matching;
-use crate::metrics::LatencySnapshot;
+use crate::metrics::{LatencySnapshot, QueryShapeSnapshot};
 use crate::profile;
 use crate::rate_limit::{self, RateDecision, RateLimiter};
 use crate::search::{self, AttributeFilter, FilterMode, SearchResult, SexFilter};
@@ -239,8 +239,50 @@ pub struct StatsResponse {
     pub segments: usize,
     /// Request latency summary from the duration histogram.
     pub latency: LatencyResponse,
+    /// Search demand by query length, aggregate only.
+    pub query_shapes: QueryShapesResponse,
     /// Safety statement.
     pub safety: &'static str,
+}
+
+/// One fixed query-length bucket.
+#[derive(Debug, Serialize)]
+pub struct QueryShapeBucketResponse {
+    /// Bucket label: `1`, `2`, `3-4`, `5-8`, `9-16` or `17+` terms.
+    pub label: &'static str,
+    /// Successful searches in this bucket since process start.
+    pub count: u64,
+}
+
+/// Search demand by query length: six bucket counts and their sum.
+///
+/// Aggregate-only by design, and the only shape data the server keeps: it
+/// never records query text, raw term counts, IP addresses, profiles or any
+/// per-user identifier. This is the 2026-12-13 court condition implemented as
+/// measurement without surveillance: how many searches were short or long,
+/// never which ones. Counts are process-lifetime and reset on restart.
+#[derive(Debug, Serialize)]
+pub struct QueryShapesResponse {
+    /// Sum of the bucket counts.
+    pub total: u64,
+    /// One entry per fixed bucket, in contract order.
+    pub buckets: Vec<QueryShapeBucketResponse>,
+}
+
+impl From<QueryShapeSnapshot> for QueryShapesResponse {
+    fn from(snapshot: QueryShapeSnapshot) -> Self {
+        Self {
+            total: snapshot.total,
+            buckets: snapshot
+                .buckets
+                .into_iter()
+                .map(|bucket| QueryShapeBucketResponse {
+                    label: bucket.label,
+                    count: bucket.count,
+                })
+                .collect(),
+        }
+    }
 }
 
 /// Latency summary derived from the request-duration histogram.
@@ -510,6 +552,12 @@ async fn search_handler(
         }
     };
 
+    // Demand is counted here: after the query passed validation and after
+    // either the cache or a fresh search produced results, so a cache hit
+    // still counts demand while a rejected request does not. Only the bucket
+    // index survives; the query text never reaches the registry.
+    state.metrics.query_shape(query.split_whitespace().count());
+
     let results = match params.sort.unwrap_or_default() {
         SortParam::Relevance => results,
         sort => Arc::new(search::sort_results(
@@ -637,8 +685,14 @@ async fn trial_handler(
     }
 }
 
-/// Stats handler: counts, index version, snapshot date, segment count and the
-/// latency summary of the request-duration histogram.
+/// Stats handler: counts, index version, snapshot date, segment count, the
+/// latency summary of the request-duration histogram and the aggregate query
+/// shape of successful searches.
+///
+/// `query_shapes` is deliberately surveillance-free: six fixed counters by
+/// query length, with no query text, IP address, profile or per-user
+/// identifier anywhere in the response or the registry behind it. Counts last
+/// for the life of the process and reset on restart.
 async fn stats_handler(State(shared): State<Arc<ServerState>>) -> Json<StatsResponse> {
     let state = shared.active();
     Json(StatsResponse {
@@ -648,6 +702,7 @@ async fn stats_handler(State(shared): State<Arc<ServerState>>) -> Json<StatsResp
         terms: state.term_count,
         segments: state.segments.len(),
         latency: state.metrics.latency_snapshot().into(),
+        query_shapes: state.metrics.query_shape_snapshot().into(),
         safety: SAFETY_STATEMENT,
     })
 }
@@ -1649,6 +1704,135 @@ mod tests {
             cumulative.windows(2).all(|pair| pair[0] <= pair[1]),
             "{cumulative:?}"
         );
+    }
+
+    /// `query_shapes` from `/api/v1/stats`: labels, counts and total.
+    async fn query_shapes(app: &Router) -> (Vec<String>, Vec<u64>, u64) {
+        let (status, body) = get(app, "/api/v1/stats").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let value: serde_json::Value = serde_json::from_str(&body).expect("stats JSON");
+        let shapes = &value["query_shapes"];
+        let buckets = shapes["buckets"].as_array().expect("buckets array");
+        let labels = buckets
+            .iter()
+            .map(|bucket| bucket["label"].as_str().expect("label").to_owned())
+            .collect();
+        let counts = buckets
+            .iter()
+            .map(|bucket| bucket["count"].as_u64().expect("count"))
+            .collect();
+        (labels, counts, shapes["total"].as_u64().expect("total"))
+    }
+
+    #[tokio::test]
+    async fn stats_counts_search_demand_by_query_length() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+
+        // One, two, five and twenty whitespace-delimited terms.
+        let cases = [
+            ("breast", 1_usize),
+            ("breast cancer", 2),
+            ("breast cancer trial phase three", 5),
+            (
+                "breast cancer trial phase three randomized double blind placebo \
+                 controlled study of a new treatment for adults with advanced disease",
+                20,
+            ),
+        ];
+        for (query, terms) in cases {
+            assert_eq!(query.split_whitespace().count(), terms, "{query}");
+            let uri = format!("/api/v1/search?q={}", query.replace(' ', "%20"));
+            let (status, body) = get(&app, &uri).await;
+            assert_eq!(status, StatusCode::OK, "{query}: {body}");
+        }
+
+        let (labels, counts, total) = query_shapes(&app).await;
+        assert_eq!(labels, ["1", "2", "3-4", "5-8", "9-16", "17+"]);
+        // 1 and 2 terms, nothing in 3-4, the 5-term query, nothing in 9-16,
+        // and the 20-term query in the open-ended bucket.
+        assert_eq!(counts, vec![1, 1, 0, 1, 0, 1]);
+        assert_eq!(total, 4);
+        assert_eq!(counts.iter().sum::<u64>(), total);
+    }
+
+    #[tokio::test]
+    async fn cached_searches_still_count_query_shape_demand() {
+        let (_dir, state) = test_state();
+        let app = router(server(Arc::clone(&state)));
+
+        for _ in 0..2 {
+            let (status, _) = get(&app, "/api/v1/search?q=breast%20cancer").await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        assert_eq!(state.cache_len(), 1, "the second request is a cache hit");
+
+        let (_, counts, total) = query_shapes(&app).await;
+        assert_eq!(total, 2, "a cache hit is still demand");
+        assert_eq!(counts, vec![0, 2, 0, 0, 0, 0]);
+    }
+
+    #[tokio::test]
+    async fn rejected_searches_do_not_count_query_shape_demand() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+
+        for uri in [
+            "/api/v1/search",
+            "/api/v1/search?q=",
+            "/api/v1/search?q=%20%20",
+            "/api/v1/search?q=breast&rerank=on",
+        ] {
+            let (status, body) = get(&app, uri).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        }
+        let long = "a".repeat(super::MAX_QUERY_CHARS + 1);
+        let (status, _) = get(&app, &format!("/api/v1/search?q={long}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (labels, counts, total) = query_shapes(&app).await;
+        assert_eq!(labels, ["1", "2", "3-4", "5-8", "9-16", "17+"]);
+        assert_eq!(counts, vec![0; 6]);
+        assert_eq!(total, 0);
+    }
+
+    #[tokio::test]
+    async fn stats_query_shapes_match_the_contract() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+
+        let (status, body) = get(&app, "/api/v1/stats").await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_str(&body).expect("stats JSON");
+        assert_eq!(
+            value["query_shapes"],
+            serde_json::json!({
+                "total": 0,
+                "buckets": [
+                    {"label": "1", "count": 0},
+                    {"label": "2", "count": 0},
+                    {"label": "3-4", "count": 0},
+                    {"label": "5-8", "count": 0},
+                    {"label": "9-16", "count": 0},
+                    {"label": "17+", "count": 0}
+                ]
+            })
+        );
+
+        // The field is additive: every field the endpoint served before is
+        // still there.
+        for field in [
+            "documents",
+            "index_version",
+            "snapshot_date",
+            "terms",
+            "segments",
+            "latency",
+            "safety",
+        ] {
+            assert!(!value[field].is_null(), "stats lost {field}: {body}");
+        }
+        assert!(value["latency"]["buckets"].is_array(), "{body}");
     }
 
     #[tokio::test]
