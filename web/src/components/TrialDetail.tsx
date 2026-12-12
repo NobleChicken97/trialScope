@@ -2,15 +2,28 @@ import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { ApiError, getTrial, isAbortError } from '../api'
 import type { EligibleCriterion, TrialRecord } from '../api'
+import {
+  briefFromRecord,
+  briefSentence,
+  formatAgeRange,
+  formatDate,
+  formatEnrollment,
+  formatSex,
+  formatStudyType,
+  outcomeItems,
+  registryUrl,
+} from '../lib/brief'
+import type { OutcomeItem } from '../lib/brief'
 import { formatKind } from '../lib/criteria'
 import {
   MAX_PARSED_CRITERIA,
   buildEligibilitySegments,
 } from '../lib/eligibility'
 import type { EligibilitySegment } from '../lib/eligibility'
-import { formatAge, formatPhase, formatSex } from '../lib/format'
+import { formatPhase } from '../lib/format'
 import { useReveal } from '../lib/reveal'
 import { routeHref } from '../lib/router'
+import { ChipList } from './ChipList'
 import { CriteriaSchematic } from './CriteriaSchematic'
 import { StatusBadge } from './StatusBadge'
 
@@ -25,26 +38,8 @@ interface LoadFailure {
   notFound: boolean
 }
 
-/** Registry URL of a trial. */
-function registryUrl(nctId: string): string {
-  return `https://clinicaltrials.gov/study/${encodeURIComponent(nctId)}`
-}
-
-/**
- * Renders the registry age range as one phrase, or `null` when the record
- * carries neither bound. The API stores ages in days.
- */
-function formatAgeRange(
-  min: number | null | undefined,
-  max: number | null | undefined,
-): string | null {
-  const hasMin = min !== null && min !== undefined
-  const hasMax = max !== null && max !== undefined
-  if (!hasMin && !hasMax) return null
-  if (hasMin && !hasMax) return `${formatAge(min)} and older`
-  if (!hasMin && hasMax) return `Up to ${formatAge(max)}`
-  return `${formatAge(min)} to ${formatAge(max)}`
-}
+/** Characters of an outcome description shown before a disclosure. */
+const DESCRIPTION_LIMIT = 180
 
 /** One key/value row of the specification column. */
 function SpecRow({
@@ -64,6 +59,15 @@ function SpecRow({
       </dd>
     </div>
   )
+}
+
+/** Yes/no/missing for a boolean registry field. */
+function formatHealthyVolunteers(
+  value: boolean | null | undefined,
+): string {
+  if (value === true) return 'Yes'
+  if (value === false) return 'No'
+  return 'Not reported'
 }
 
 /** Geometry of the two-column sheet while the record is in flight. */
@@ -237,6 +241,31 @@ function EligibilitySchematic({
   )
 }
 
+/** One outcome: measure, time frame and a description behind a disclosure. */
+function OutcomeRow({ item }: { item: OutcomeItem }) {
+  const long =
+    item.description !== null && item.description.length > DESCRIPTION_LIMIT
+  return (
+    <li className="outcome-item">
+      <p className="outcome-measure">{item.measure}</p>
+      {item.timeFrame !== null && (
+        <p className="outcome-frame">
+          <span className="mono-label">Time frame</span> {item.timeFrame}
+        </p>
+      )}
+      {item.description !== null &&
+        (long ? (
+          <details className="outcome-description">
+            <summary>Description</summary>
+            <p>{item.description}</p>
+          </details>
+        ) : (
+          <p className="outcome-description">{item.description}</p>
+        ))}
+    </li>
+  )
+}
+
 /** Modal dialog showing the full normalized record of one trial. */
 export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
   const [trial, setTrial] = useState<TrialRecord | null>(null)
@@ -324,10 +353,38 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
     trial?.eligibility_text ?? '',
     trial?.eligible_criteria ?? [],
   )
-  const ageRange = formatAgeRange(trial?.min_age, trial?.max_age)
   const hasEligibility = Boolean(
     trial?.eligibility_text || criteria.length > 0,
   )
+  const brief = trial
+    ? trial.brief ?? briefFromRecord(trial)
+    : null
+  const sentence = brief ? briefSentence({ brief }) : ''
+  const conditions = brief?.conditions ?? []
+  const interventions = brief?.interventions ?? []
+  const interventionDetails = trial?.interventions ?? []
+  const countries = brief?.countries ?? []
+  const outcomes = trial ? outcomeItems(trial) : []
+  const primaryOutcomes = outcomes.filter((item) => item.kind === 'primary')
+  const secondaryOutcomes = outcomes.filter(
+    (item) => item.kind === 'secondary',
+  )
+  const arms = trial?.arms ?? []
+  const parsedTotal =
+    (brief?.criteria.inclusion ?? 0) + (brief?.criteria.exclusion ?? 0)
+  const whereClauses = brief
+    ? [
+        brief.start_date
+          ? `Started ${formatDate(brief.start_date, 'day')}`
+          : '',
+        brief.completion_date
+          ? `Completed ${formatDate(brief.completion_date, 'day')}`
+          : '',
+        brief.last_update_date
+          ? `Last updated ${formatDate(brief.last_update_date, 'day')}`
+          : '',
+      ].filter(Boolean)
+    : []
 
   return (
     <div
@@ -412,132 +469,389 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
           </div>
         )}
 
-        {trial && (
+        {trial && brief && (
           <div className="trial-sheet__body">
             <section
               className="trial-spec"
               aria-labelledby="trial-spec-heading"
             >
               <h3 id="trial-spec-heading" className="mono-label">
-                Specification
+                At a glance
               </h3>
+              {sentence !== '' && (
+                <p className="trial-brief-sentence">{sentence}</p>
+              )}
+              {(conditions.length > 0 || interventions.length > 0) && (
+                <div className="trial-brief-chips">
+                  {conditions.length > 0 && (
+                    <ChipList
+                      items={conditions}
+                      label="Conditions"
+                      limit={12}
+                    />
+                  )}
+                  {interventions.length > 0 && (
+                    <ChipList
+                      items={interventions.map(
+                        (intervention) => intervention.name,
+                      )}
+                      label="Interventions"
+                      limit={12}
+                    />
+                  )}
+                </div>
+              )}
               <dl className="spec-table">
                 <SpecRow label="NCT ID">{trial.nct_id}</SpecRow>
-                {trial.status && (
+                {brief.status && (
                   <SpecRow label="Status" mono={false}>
-                    <StatusBadge status={trial.status} />
+                    <StatusBadge status={brief.status} />
                   </SpecRow>
                 )}
-                {trial.phase && (
-                  <SpecRow label="Phase">{formatPhase(trial.phase)}</SpecRow>
+                {brief.phase && (
+                  <SpecRow label="Phase">{formatPhase(brief.phase)}</SpecRow>
                 )}
-                {trial.study_type && (
-                  <SpecRow label="Study type">{trial.study_type}</SpecRow>
+                {brief.study_type && (
+                  <SpecRow label="Study type">
+                    {formatStudyType(brief.study_type)}
+                  </SpecRow>
                 )}
-                {trial.enrollment !== undefined && (
+                {brief.enrollment !== null && (
                   <SpecRow label="Enrollment">
-                    {trial.enrollment.toLocaleString()}
+                    {formatEnrollment(brief.enrollment)}
                   </SpecRow>
                 )}
-                {ageRange && <SpecRow label="Age">{ageRange}</SpecRow>}
-                {trial.sex && (
-                  <SpecRow label="Sex">{formatSex(trial.sex)}</SpecRow>
-                )}
-                {trial.conditions && trial.conditions.length > 0 && (
-                  <SpecRow label="Conditions">
-                    {trial.conditions.join(', ')}
+                {brief.start_date && (
+                  <SpecRow label="Start">
+                    {formatDate(brief.start_date, 'day')}
                   </SpecRow>
                 )}
-                {trial.countries && trial.countries.length > 0 && (
-                  <SpecRow label="Countries">
-                    {trial.countries.join(', ')}
+                {brief.completion_date && (
+                  <SpecRow label="Completion">
+                    {formatDate(brief.completion_date, 'day')}
                   </SpecRow>
                 )}
-                {trial.last_update_date && (
+                {(brief.age_min_days !== null ||
+                  brief.age_max_days !== null) && (
+                  <SpecRow label="Age">
+                    {formatAgeRange(brief.age_min_days, brief.age_max_days)}
+                  </SpecRow>
+                )}
+                {brief.sex && (
+                  <SpecRow label="Sex">{formatSex(brief.sex)}</SpecRow>
+                )}
+                {brief.healthy_volunteers !== null && (
+                  <SpecRow label="Healthy volunteers">
+                    {formatHealthyVolunteers(brief.healthy_volunteers)}
+                  </SpecRow>
+                )}
+                {countries.length > 0 && (
+                  <SpecRow label="Countries">{countries.join(', ')}</SpecRow>
+                )}
+                {brief.last_update_date && (
                   <SpecRow label="Last updated">
-                    {trial.last_update_date}
+                    {formatDate(brief.last_update_date, 'day')}
                   </SpecRow>
                 )}
                 {trial.snapshot_date && (
                   <SpecRow label="Registry snapshot">
-                    {trial.snapshot_date}
+                    {formatDate(trial.snapshot_date, 'day')}
                   </SpecRow>
                 )}
               </dl>
             </section>
 
             <div className="trial-content">
+              {(conditions.length > 0 ||
+                interventions.length > 0 ||
+                arms.length > 0) && (
+                <section
+                  className="trial-section"
+                  aria-labelledby="trial-studied-heading"
+                >
+                  <h3
+                    id="trial-studied-heading"
+                    className="trial-section-title"
+                  >
+                    What is being studied
+                  </h3>
+                  <dl className="trial-facts">
+                    {conditions.length > 0 && (
+                      <div className="trial-facts__item">
+                        <dt>Conditions</dt>
+                        <dd>{conditions.join(', ')}</dd>
+                      </div>
+                    )}
+                    {interventions.length > 0 && (
+                      <div className="trial-facts__item">
+                        <dt>Interventions</dt>
+                        <dd>
+                          {interventions
+                            .map((intervention) => intervention.name)
+                            .join(', ')}
+                        </dd>
+                      </div>
+                    )}
+                    {arms.length > 0 && (
+                      <div className="trial-facts__item">
+                        <dt>Arms</dt>
+                        <dd>
+                          {arms.length}{' '}
+                          {arms.length === 1 ? 'registered arm' : 'registered arms'}
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
+                </section>
+              )}
+
+              <section
+                className="trial-section eligibility-panel"
+                aria-labelledby="trial-eligibility-heading"
+              >
+                <h3
+                  id="trial-eligibility-heading"
+                  className="trial-section-title"
+                >
+                  Who can join
+                </h3>
+                <dl className="trial-facts">
+                  <div className="trial-facts__item">
+                    <dt>Age</dt>
+                    <dd>
+                      {formatAgeRange(
+                        brief.age_min_days,
+                        brief.age_max_days,
+                      )}
+                    </dd>
+                  </div>
+                  <div className="trial-facts__item">
+                    <dt>Sex</dt>
+                    <dd>{formatSex(brief.sex)}</dd>
+                  </div>
+                  <div className="trial-facts__item">
+                    <dt>Healthy volunteers</dt>
+                    <dd>
+                      {formatHealthyVolunteers(brief.healthy_volunteers)}
+                    </dd>
+                  </div>
+                  <div className="trial-facts__item">
+                    <dt>Parsed criteria</dt>
+                    <dd>
+                      {parsedTotal} ({brief.criteria.inclusion} inclusion,{' '}
+                      {brief.criteria.exclusion} exclusion)
+                      {brief.criteria.low_confidence > 0
+                        ? `; ${brief.criteria.low_confidence} low confidence`
+                        : ''}
+                    </dd>
+                  </div>
+                </dl>
+                {hasEligibility ? (
+                  <>
+                    <p className="trial-section-note">
+                      {trial.eligibility_text
+                        ? 'The registered text is the source of truth. Parsed spans are underlined and numbered; the list is the parser\'s reading of the same text.'
+                        : 'The registry record carries no eligibility text; only the parsed criteria are available.'}
+                    </p>
+                    <EligibilitySchematic
+                      text={trial.eligibility_text ?? ''}
+                      segments={segments}
+                      criteria={criteria}
+                    />
+                  </>
+                ) : (
+                  <p className="hint">
+                    This record carries no eligibility text and no parsed
+                    criteria.
+                  </p>
+                )}
+              </section>
+
+              {outcomes.length > 0 && (
+                <section
+                  className="trial-section"
+                  aria-labelledby="trial-outcomes-heading"
+                >
+                  <h3
+                    id="trial-outcomes-heading"
+                    className="trial-section-title"
+                  >
+                    What is measured
+                  </h3>
+                  {primaryOutcomes.length > 0 && (
+                    <div className="outcome-group">
+                      <h4 className="mono-label outcome-group__title">
+                        Primary outcomes ({primaryOutcomes.length})
+                      </h4>
+                      <ul className="outcome-list" aria-label="Primary outcomes">
+                        {primaryOutcomes.map((item, index) => (
+                          <OutcomeRow
+                            key={`${item.measure}-${index}`}
+                            item={item}
+                          />
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {secondaryOutcomes.length > 0 && (
+                    <div className="outcome-group">
+                      <h4 className="mono-label outcome-group__title">
+                        Secondary outcomes ({secondaryOutcomes.length})
+                      </h4>
+                      <ul
+                        className="outcome-list"
+                        aria-label="Secondary outcomes"
+                      >
+                        {secondaryOutcomes.map((item, index) => (
+                          <OutcomeRow
+                            key={`${item.measure}-${index}`}
+                            item={item}
+                          />
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {(countries.length > 0 || whereClauses.length > 0) && (
+                <section
+                  className="trial-section"
+                  aria-labelledby="trial-where-heading"
+                >
+                  <h3
+                    id="trial-where-heading"
+                    className="trial-section-title"
+                  >
+                    Where and when
+                  </h3>
+                  {countries.length > 0 && (
+                    <ChipList
+                      items={countries}
+                      label="Countries"
+                      limit={12}
+                    />
+                  )}
+                  {whereClauses.length > 0 && (
+                    <p className="trial-where">
+                      {whereClauses.join(' · ')}
+                    </p>
+                  )}
+                </section>
+              )}
+
               {trial.summary && (
                 <section
                   className="trial-prose"
                   aria-labelledby="trial-summary-heading"
                 >
-                  <h3 id="trial-summary-heading" className="trial-section-title">
-                    Summary
+                  <h3
+                    id="trial-summary-heading"
+                    className="trial-section-title"
+                  >
+                    Registry summary
                   </h3>
                   <p>{trial.summary}</p>
                 </section>
               )}
 
-              {trial.description && trial.description !== trial.summary && (
-                <section
-                  className="trial-prose"
-                  aria-labelledby="trial-description-heading"
-                >
-                  <h3
-                    id="trial-description-heading"
-                    className="trial-section-title"
+              {trial.description &&
+                trial.description !== trial.summary && (
+                  <section
+                    className="trial-prose"
+                    aria-labelledby="trial-description-heading"
                   >
-                    Description
-                  </h3>
-                  <p>{trial.description}</p>
-                </section>
-              )}
+                    <h3
+                      id="trial-description-heading"
+                      className="trial-section-title"
+                    >
+                      Full registry description
+                    </h3>
+                    <details className="trial-disclosure">
+                      <summary>Read the full description</summary>
+                      <p>{trial.description}</p>
+                    </details>
+                  </section>
+                )}
 
-              {hasEligibility && (
+              {(interventionDetails.length > 0 ||
+                interventions.length > 0 ||
+                arms.length > 0) && (
                 <section
-                  className="eligibility-panel"
-                  aria-labelledby="trial-eligibility-heading"
-                >
-                  <h3
-                    id="trial-eligibility-heading"
-                    className="trial-section-title"
-                  >
-                    Eligibility criteria
-                  </h3>
-                  <p className="trial-section-note">
-                    {trial.eligibility_text
-                      ? 'The registered text is the source of truth. Parsed spans are underlined and numbered; the list is the parser\'s reading of the same text.'
-                      : 'The registry record carries no eligibility text; only the parsed criteria are available.'}
-                  </p>
-                  <EligibilitySchematic
-                    text={trial.eligibility_text ?? ''}
-                    segments={segments}
-                    criteria={criteria}
-                  />
-                </section>
-              )}
-
-              {trial.interventions && trial.interventions.length > 0 && (
-                <section
-                  className="trial-prose"
+                  className="trial-section"
                   aria-labelledby="trial-interventions-heading"
                 >
                   <h3
                     id="trial-interventions-heading"
                     className="trial-section-title"
                   >
-                    Interventions
+                    Interventions and arms
                   </h3>
-                  <ul className="trial-interventions">
-                    {trial.interventions.map((intervention, index) => (
-                      <li key={`${intervention.name ?? 'intervention'}-${index}`}>
-                        {[intervention.type, intervention.name]
-                          .filter(Boolean)
-                          .join(': ')}
-                      </li>
-                    ))}
-                  </ul>
+                  {interventionDetails.length > 0 ? (
+                    <div className="trial-subsection">
+                      <h4 className="mono-label trial-subheading">
+                        Interventions
+                      </h4>
+                      <ul className="trial-interventions">
+                        {interventionDetails.map((intervention, index) => (
+                          <li key={`${intervention.name ?? 'intervention'}-${index}`}>
+                            <span className="trial-intervention__type">
+                              {intervention.type ?? 'Intervention'}
+                            </span>{' '}
+                            {intervention.name ?? 'Untitled intervention'}
+                            {intervention.description && (
+                              <p className="trial-intervention__description">
+                                {intervention.description}
+                              </p>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : (
+                    interventions.length > 0 && (
+                      <div className="trial-subsection">
+                        <h4 className="mono-label trial-subheading">
+                          Interventions
+                        </h4>
+                        <ul className="trial-interventions">
+                          {interventions.map((intervention) => (
+                            <li key={`${intervention.type ?? ''}-${intervention.name}`}>
+                              <span className="trial-intervention__type">
+                                {intervention.type ?? 'Intervention'}
+                              </span>{' '}
+                              {intervention.name}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )
+                  )}
+                  {arms.length > 0 && (
+                    <div className="trial-subsection">
+                      <h4 className="mono-label trial-subheading">Arms</h4>
+                      <ul className="trial-arms">
+                        {arms.map((arm, index) => (
+                          <li key={`${arm.label ?? 'arm'}-${index}`}>
+                            <p className="trial-arm__head">
+                              <span className="mono-label">
+                                {arm.type ?? 'Arm'}
+                              </span>{' '}
+                              {arm.label ?? `Arm ${index + 1}`}
+                            </p>
+                            {arm.description && <p>{arm.description}</p>}
+                            {arm.intervention_names &&
+                              arm.intervention_names.length > 0 && (
+                                <p className="hint">
+                                  Interventions:{' '}
+                                  {arm.intervention_names.join(', ')}
+                                </p>
+                              )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </section>
               )}
 

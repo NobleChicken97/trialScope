@@ -143,6 +143,14 @@
   border-bottom: 1px solid var(--color-accent);
   padding: 0 0.08em;
 }
+/* Query highlights in a title use the same rule, not the browser's yellow. */
+.result-title mark,
+.compact-table__title mark {
+  background: var(--color-accent-soft);
+  color: var(--color-text);
+  border-bottom: 1px solid var(--color-accent);
+  padding: 0 0.05em;
+}
 .result-actions {
   display: flex;
   flex-wrap: wrap;
@@ -229,6 +237,321 @@
 .reranker-panel h4 {
   margin-bottom: var(--space-1);
 }
+/* Brief card: status/phase/type flags, template sentence, four facts,
+   condition and intervention chips, matched-field note and eligibility
+   preview. Everything sits on the same ruled sheet as the earlier entry. */
+.result-card__flags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin: 0 0 var(--space-2);
+}
+.result-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.5rem;
+  border: var(--border-hairline);
+  border-radius: var(--radius-pill);
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.result-brief {
+  max-width: var(--measure);
+  margin: 0 0 var(--space-3);
+  color: var(--color-text);
+}
+.fact-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0;
+  margin: 0 0 var(--space-3);
+  border-top: var(--border-hairline-strong);
+  border-bottom: var(--border-hairline);
+}
+.fact-strip__item {
+  min-width: 0;
+  padding: var(--space-2) var(--space-3) var(--space-2) 0;
+}
+.fact-strip__item dt {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-mono);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--color-text-subtle);
+}
+.fact-strip__item dd {
+  margin: 0.1rem 0 0;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  color: var(--color-text);
+}
+.result-chips {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+}
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0.15rem 0.5rem;
+  border: var(--border-hairline);
+  border-radius: var(--radius-pill);
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  line-height: var(--leading-mono);
+  letter-spacing: 0.02em;
+  overflow-wrap: anywhere;
+}
+.chip--more {
+  min-height: 1.5rem;
+  background: transparent;
+  border-style: dashed;
+  color: var(--color-text);
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--color-border-strong);
+  text-underline-offset: 0.25em;
+}
+.chip--more:hover:not(:disabled) {
+  border-color: var(--color-accent-soft-border);
+  color: var(--color-accent-text);
+  text-decoration-color: var(--color-accent-text);
+}
+.result-match {
+  margin: 0 0 var(--space-3);
+  padding-top: var(--space-3);
+  border-top: var(--border-hairline);
+}
+.result-match__label {
+  margin: 0 0 var(--space-1);
+  color: var(--color-text-subtle);
+}
+.result-match .snippet {
+  margin-bottom: var(--space-1);
+}
+.result-match__fields {
+  margin: 0;
+}
+.eligibility-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin: 0 0 var(--space-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  line-height: var(--leading-mono);
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+}
+.eligibility-preview > * + *::before {
+  content: '·';
+  margin-right: var(--space-3);
+  color: var(--color-text-subtle);
+}
+.result-actions a.result-external {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.5rem;
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  font-weight: var(--weight-medium);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: var(--color-border-strong);
+  text-underline-offset: 0.4em;
+}
+.result-actions a.result-external:hover {
+  color: var(--color-accent-text);
+  text-decoration-color: var(--color-accent-text);
+}
+.results-column {
+  min-width: 0;
+}
+/* Result-view switch: a small segmented mono control between the stat strip
+   and the export row. The selected side is marked by a rule, not a fill. */
+.result-view {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.result-view__label {
+  color: var(--color-text-subtle);
+}
+.result-view__controls {
+  display: inline-flex;
+  border: var(--border-hairline-strong);
+  border-radius: var(--radius-control);
+  overflow: hidden;
+}
+.result-view__button {
+  min-height: 1.5rem;
+  padding: 0.25rem 0.7rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  font-weight: var(--weight-medium);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.result-view__button + .result-view__button {
+  border-left: var(--border-hairline);
+}
+.result-view__button:hover:not(:disabled) {
+  background: var(--color-surface-2);
+  color: var(--color-text);
+}
+.result-view__button[aria-pressed='true'] {
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  box-shadow: inset 0 -2px 0 var(--color-accent);
+}
+/* Compact results: one ruled table that scrolls inside its own region. The
+   region takes focus so the arrow keys can scroll it at any width. */
+.compact-results__hint {
+  display: none;
+}
+@media (max-width: 767px) {
+  .compact-results__hint {
+    display: block;
+    margin: var(--space-4) 0 0;
+  }
+}
+.compact-results {
+  max-width: 100%;
+  margin-top: var(--space-5);
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  border-top: var(--border-hairline-strong);
+  border-bottom: var(--border-hairline);
+}
+.compact-table {
+  width: 100%;
+  min-width: 44rem;
+  border-collapse: collapse;
+  font-size: var(--text-small);
+}
+.compact-table th,
+.compact-table td {
+  padding: 0.6rem 0.75rem 0.6rem 0;
+  border-bottom: var(--border-hairline);
+  text-align: left;
+  vertical-align: top;
+}
+.compact-table thead th {
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-mono);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--color-text-subtle);
+  white-space: nowrap;
+}
+.compact-table tbody th {
+  font-weight: var(--weight-regular);
+}
+.compact-table tbody tr:last-child th,
+.compact-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.compact-table__rank {
+  width: 3.25rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-accent-text);
+}
+.compact-table tbody .compact-table__rank {
+  font-weight: var(--weight-bold);
+}
+.compact-table__trial {
+  min-width: 12rem;
+}
+.compact-table__title {
+  display: inline-block;
+  min-height: 1.5rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-weight: var(--weight-semibold);
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--color-border-strong);
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+.compact-table__title:hover {
+  color: var(--color-accent-text);
+  text-decoration-color: var(--color-accent-text);
+}
+.compact-table__id {
+  display: block;
+  margin-top: 0.2rem;
+}
+.compact-table__number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.compact-table__nowrap {
+  white-space: nowrap;
+}
+.compact-table__conditions {
+  display: block;
+  max-width: 100%;
+  margin-top: 0.2rem;
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: var(--text-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.compact-table th.compact-table__number,
+.compact-table td.compact-table__number {
+  text-align: right;
+}
+@media (min-width: 768px) {
+  .fact-strip {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .fact-strip__item + .fact-strip__item {
+    padding-left: var(--space-3);
+    border-left: var(--border-hairline);
+  }
+}
+
 /* Two columns from tablet up: the mono gutter holds a fixed measure, the
    body takes the rest. */
 @media (min-width: 768px) {
@@ -611,6 +934,209 @@
   letter-spacing: 0.04em;
   color: var(--color-text-subtle);
 }
+
+/* Trial brief: the sentence and chips above the specification table. */
+.trial-brief-sentence {
+  max-width: var(--measure);
+  margin: var(--space-2) 0 var(--space-3);
+  color: var(--color-text);
+}
+
+.trial-brief-chips {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-4);
+}
+
+.trial-section {
+  min-width: 0;
+}
+
+/* Key/value facts used by "What is being studied" and "Who can join". */
+.trial-facts {
+  display: grid;
+  margin: 0 0 var(--space-4);
+  border-top: 1px solid var(--color-border-strong);
+}
+
+.trial-facts__item {
+  display: grid;
+  grid-template-columns: minmax(6.5rem, 9rem) minmax(0, 1fr);
+  gap: var(--space-2) var(--space-3);
+  align-items: baseline;
+  padding: var(--space-2) 0;
+  border-bottom: var(--border-hairline);
+}
+
+.trial-facts__item dt {
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-mono);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--color-text-subtle);
+}
+
+.trial-facts__item dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Outcomes: primary and secondary groups, measure first, description last. */
+.outcome-group + .outcome-group {
+  margin-top: var(--space-5);
+}
+
+.outcome-group__title {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-subtle);
+}
+
+.outcome-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: var(--border-hairline);
+}
+
+.outcome-item {
+  padding: var(--space-3) 0;
+  border-bottom: var(--border-hairline);
+}
+
+.outcome-measure {
+  max-width: var(--measure);
+  margin: 0;
+  font-weight: var(--weight-semibold);
+}
+
+.outcome-frame {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-small);
+  color: var(--color-text-muted);
+}
+
+.outcome-frame .mono-label {
+  margin-right: 0.4em;
+  color: var(--color-text-subtle);
+}
+
+.outcome-description {
+  max-width: var(--measure);
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-small);
+  color: var(--color-text-muted);
+}
+
+details.outcome-description > summary {
+  width: fit-content;
+  min-height: 1.5rem;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-text-subtle);
+}
+
+/* Long registry description: a disclosure that keeps its text in the DOM. */
+.trial-disclosure {
+  max-width: var(--measure);
+  border-top: var(--border-hairline);
+  padding-top: var(--space-2);
+}
+
+.trial-disclosure > summary {
+  width: fit-content;
+  min-height: 1.5rem;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  font-weight: var(--weight-medium);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+
+.trial-disclosure > summary:hover {
+  color: var(--color-accent-text);
+}
+
+.trial-disclosure p {
+  margin: var(--space-3) 0 0;
+}
+
+/* Interventions and arms: the registry's own labels, set as a short list. */
+.trial-subsection + .trial-subsection {
+  margin-top: var(--space-4);
+}
+
+.trial-subheading {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-subtle);
+}
+
+.trial-intervention__type {
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-text-subtle);
+}
+
+.trial-intervention__description {
+  max-width: var(--measure);
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-muted);
+}
+
+.trial-arms {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: var(--border-hairline);
+}
+
+.trial-arms li {
+  padding: var(--space-3) 0;
+  border-bottom: var(--border-hairline);
+  font-size: var(--text-small);
+  color: var(--color-text-muted);
+}
+
+.trial-arm__head {
+  margin: 0 0 var(--space-1);
+  color: var(--color-text);
+  font-weight: var(--weight-semibold);
+}
+
+.trial-arm__head .mono-label {
+  margin-right: 0.4em;
+  color: var(--color-text-subtle);
+}
+
+.trial-arms p {
+  max-width: var(--measure);
+  margin: var(--space-1) 0 0;
+}
+
+.trial-where {
+  margin: var(--space-3) 0 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  line-height: 1.5;
+  color: var(--color-text-muted);
+}
+
+@media (min-width: 768px) {
+  .trial-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--space-5);
+  }
+}
+
 
 .criteria-source {
   margin: 0 0 var(--space-5);
@@ -1687,6 +2213,29 @@
   font-weight: var(--weight-semibold);
   line-height: 1.15;
   letter-spacing: var(--tracking-heading);
+}
+
+.match-card__brief {
+  max-width: var(--measure);
+  margin: 0;
+  color: var(--color-text);
+}
+
+.match-card__flags,
+.match-card__actions {
+  margin: 0;
+}
+
+.match-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+
+.fact-strip--match {
+  margin-top: var(--space-2);
+  margin-bottom: var(--space-1);
 }
 
 /* Expanded criteria: kind, result glyph and word, confidence, text. */
@@ -2767,6 +3316,18 @@
   .eligibility-text {
     max-height: none;
     overflow: visible;
+  }
+
+  /* Disclosures print open: the full registry description and long outcome
+     descriptions are part of the record, not a screen-only interaction. */
+  .trial-disclosure > summary,
+  .outcome-description > summary {
+    display: none;
+  }
+
+  .trial-disclosure > p,
+  .outcome-description > p {
+    display: block;
   }
 
   .parsed-item {

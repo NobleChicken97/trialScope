@@ -7,7 +7,7 @@ import { TrialDetail } from './TrialDetail'
 
 /** The specification column, named by its heading. */
 function specColumn() {
-  return screen.getByRole('region', { name: 'Specification' })
+  return screen.getByRole('region', { name: 'At a glance' })
 }
 
 /** The parsed-criteria list, named by its heading. */
@@ -33,21 +33,26 @@ describe('TrialDetail specification column', () => {
     expect(spec.getByText('Phase')).toBeInTheDocument()
     expect(spec.getByText('Phase 2')).toBeInTheDocument()
     expect(spec.getByText('Study type')).toBeInTheDocument()
-    expect(spec.getByText('INTERVENTIONAL')).toBeInTheDocument()
+    expect(spec.getByText('Interventional')).toBeInTheDocument()
     expect(spec.getByText('Enrollment')).toBeInTheDocument()
     expect(spec.getByText('120')).toBeInTheDocument()
+    expect(spec.getByText('Start')).toBeInTheDocument()
+    expect(spec.getByText('14 Dec 2018')).toBeInTheDocument()
+    expect(spec.getByText('Completion')).toBeInTheDocument()
+    expect(spec.getByText('31 Dec 2024')).toBeInTheDocument()
     expect(spec.getByText('Age')).toBeInTheDocument()
-    expect(spec.getByText('18 years and older')).toBeInTheDocument()
+    expect(spec.getByText('18+')).toBeInTheDocument()
     expect(spec.getByText('Sex')).toBeInTheDocument()
-    expect(spec.getByText('All')).toBeInTheDocument()
-    expect(spec.getByText('Conditions')).toBeInTheDocument()
+    expect(spec.getByText('All sexes')).toBeInTheDocument()
+    expect(spec.getByText('Healthy volunteers')).toBeInTheDocument()
+    expect(spec.getByText('No')).toBeInTheDocument()
     expect(spec.getByText('Breast cancer')).toBeInTheDocument()
     expect(spec.getByText('Countries')).toBeInTheDocument()
     expect(spec.getByText('Belgium')).toBeInTheDocument()
     expect(spec.getByText('Last updated')).toBeInTheDocument()
-    expect(spec.getByText('2026-10-01')).toBeInTheDocument()
+    expect(spec.getByText('1 Oct 2026')).toBeInTheDocument()
     expect(spec.getByText('Registry snapshot')).toBeInTheDocument()
-    expect(spec.getByText('2026-11-01')).toBeInTheDocument()
+    expect(spec.getByText('1 Nov 2026')).toBeInTheDocument()
   })
 
   it('omits every row the record does not carry', async () => {
@@ -67,8 +72,11 @@ describe('TrialDetail specification column', () => {
       'Phase',
       'Study type',
       'Enrollment',
+      'Start',
+      'Completion',
       'Age',
       'Sex',
+      'Healthy volunteers',
       'Conditions',
       'Countries',
       'Last updated',
@@ -269,6 +277,121 @@ describe('TrialDetail states and footer', () => {
     )
     expect(link).toHaveAttribute('rel', 'noreferrer noopener')
     expect(screen.getByText(/not a medical device/i)).toBeInTheDocument()
+  })
+})
+
+describe('TrialDetail structured brief', () => {
+  it('orders the sheet: glance, studied, eligibility, outcomes, where, summary, description, interventions', async () => {
+    mockApi()
+    render(<TrialDetail nctId="NCT01234567" onClose={vi.fn()} />)
+    await screen.findByText(/Inclusion Criteria/)
+
+    const titles = screen
+      .getAllByRole('heading', { level: 3 })
+      .map((heading) => heading.textContent)
+    expect(titles).toEqual([
+      'At a glance',
+      'What is being studied',
+      'Who can join',
+      'What is measured',
+      'Where and when',
+      'Registry summary',
+      'Full registry description',
+      'Interventions and arms',
+    ])
+    expect(
+      screen.getByText(
+        'A recruiting phase 2 interventional trial for Breast cancer. ' +
+          '120 participants; ran Dec 2018 to Dec 2024; Belgium.',
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('summarizes who can join and keeps the parsed schematic', async () => {
+    mockApi()
+    render(<TrialDetail nctId="NCT01234567" onClose={vi.fn()} />)
+    await screen.findByText(/Inclusion Criteria/)
+
+    const join = screen.getByRole('region', { name: 'Who can join' })
+    expect(within(join).getByText('18+')).toBeInTheDocument()
+    expect(within(join).getByText('All sexes')).toBeInTheDocument()
+    expect(within(join).getByText('No')).toBeInTheDocument()
+    expect(
+      within(join).getByText('2 (2 inclusion, 0 exclusion)'),
+    ).toBeInTheDocument()
+    // The source text and the numbered parser reading both stay.
+    expect(within(join).getByText(/Inclusion Criteria/)).toBeInTheDocument()
+    expect(parsedList()).toBeInTheDocument()
+  })
+
+  it('lists primary and secondary outcomes with a long-description disclosure', async () => {
+    mockApi()
+    render(<TrialDetail nctId="NCT01234567" onClose={vi.fn()} />)
+    await screen.findByText(/Inclusion Criteria/)
+
+    const measured = screen.getByRole('region', { name: 'What is measured' })
+    expect(
+      within(measured).getByRole('heading', { name: 'Primary outcomes (1)' }),
+    ).toBeInTheDocument()
+    expect(
+      within(measured).getByRole('heading', { name: 'Secondary outcomes (1)' }),
+    ).toBeInTheDocument()
+    expect(within(measured).getByText('Overall survival')).toBeInTheDocument()
+    expect(
+      within(measured).getByText('From enrolment to 24 months'),
+    ).toBeInTheDocument()
+    const disclosure = measured.querySelector('details')
+    expect(disclosure).not.toBeNull()
+    expect(disclosure).not.toHaveAttribute('open')
+    expect(
+      within(measured).getByText(/proportion of participants alive/i),
+    ).toBeInTheDocument()
+  })
+
+  it('states where and when, and keeps the full description in the DOM', async () => {
+    mockApi()
+    render(<TrialDetail nctId="NCT01234567" onClose={vi.fn()} />)
+    await screen.findByText(/Inclusion Criteria/)
+
+    const where = screen.getByRole('region', { name: 'Where and when' })
+    expect(within(where).getByText('Belgium')).toBeInTheDocument()
+    expect(where).toHaveTextContent(
+      'Started 14 Dec 2018 · Completed 31 Dec 2024 · Last updated 1 Oct 2026',
+    )
+
+    const description = screen.getByRole('region', {
+      name: 'Full registry description',
+    })
+    const details = description.querySelector('details')
+    expect(details).not.toBeNull()
+    expect(details).not.toHaveAttribute('open')
+    expect(
+      within(description).getByText(/longer registry description/i),
+    ).toBeInTheDocument()
+  })
+
+  it('lists intervention and arm definitions', async () => {
+    mockApi()
+    render(<TrialDetail nctId="NCT01234567" onClose={vi.fn()} />)
+    await screen.findByText(/Inclusion Criteria/)
+
+    const section = screen.getByRole('region', {
+      name: 'Interventions and arms',
+    })
+    expect(
+      within(section).getByText('Example therapy'),
+    ).toBeInTheDocument()
+    expect(
+      within(section).getByText('Example therapy arm'),
+    ).toBeInTheDocument()
+    expect(
+      within(section).getByText('Participants receive the example therapy.'),
+    ).toBeInTheDocument()
+    expect(
+      within(section).getByText('A test drug given once daily.'),
+    ).toBeInTheDocument()
+    expect(within(section).getByText('EXPERIMENTAL')).toBeInTheDocument()
+    expect(within(section).getByText('DRUG')).toBeInTheDocument()
   })
 })
 

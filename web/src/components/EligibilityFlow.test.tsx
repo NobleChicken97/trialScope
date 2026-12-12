@@ -64,6 +64,44 @@ describe('EligibilityFlow', () => {
     }
   })
 
+  it('keeps every wide verdict label inside the drawing at 1280', () => {
+    const { container } = render(
+      <main>
+        <EligibilityFlow />
+      </main>,
+    )
+
+    const wide = container.querySelector('.eligibility--wide')!
+    const viewBox = (wide.getAttribute('viewBox') ?? '')
+      .split(/\s+/)
+      .map(Number)
+    expect(viewBox).toEqual([0, 0, 600, 300])
+
+    const box = wide.querySelector('.elig-node--accent rect')!
+    const boxRight =
+      Number(box.getAttribute('x')) + Number(box.getAttribute('width'))
+    // The verdict column ends before the canvas edge, leaving a margin.
+    expect(boxRight).toBeLessThanOrEqual(viewBox[2] - 10)
+
+    const labels = [
+      'LIKELY ELIGIBLE',
+      'POSSIBLY ELIGIBLE',
+      'LIKELY INELIGIBLE',
+    ]
+    for (const label of labels) {
+      const text = Array.from(wide.querySelectorAll('text')).find(
+        (node) => node.textContent === label,
+      )
+      expect(text, label).toBeDefined()
+      const x = Number(text!.getAttribute('x'))
+      // 0.625rem mono at the shared tracking: 6.9px per character. The
+      // estimate is deliberately pessimistic; the browser audit measured
+      // the real glyphs at 1280.
+      const estimate = x + label.length * 6.9
+      expect(estimate, label).toBeLessThanOrEqual(boxRight - 4)
+    }
+  })
+
   it.each(['dark', 'light'] as const)(
     'passes axe in the %s theme',
     async (theme) => {

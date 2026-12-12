@@ -175,7 +175,10 @@ describe('MatchPage', () => {
 
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(within(card).getByText('Age')).toBeInTheDocument()
-    expect(within(card).getByText('Satisfied')).toBeInTheDocument()
+    const evaluated = within(card).getByRole('list', {
+      name: 'Evaluated criteria',
+    })
+    expect(within(evaluated).getByText('Satisfied')).toBeInTheDocument()
     expect(within(card).getByText('confidence 0.90')).toBeInTheDocument()
     expect(
       within(card).getByText(/age 45 is within 18-75/),

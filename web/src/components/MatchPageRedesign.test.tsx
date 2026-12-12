@@ -138,7 +138,10 @@ describe('MatchPage verdict panels', () => {
     await user.click(within(card).getByRole('button', { name: 'Show criteria' }))
 
     expect(within(card).getByText('Age')).toBeInTheDocument()
-    expect(within(card).getByText('Satisfied')).toBeInTheDocument()
+    const evaluated = within(card).getByRole('list', {
+      name: 'Evaluated criteria',
+    })
+    expect(within(evaluated).getByText('Satisfied')).toBeInTheDocument()
     expect(within(card).getByText('confidence 0.90')).toHaveClass(
       'confidence-chip',
     )

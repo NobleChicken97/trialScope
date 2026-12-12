@@ -21,8 +21,8 @@ describe('TrialDetail', () => {
     expect(screen.getByRole('dialog')).toHaveAttribute('aria-busy', 'true')
 
     expect(await screen.findByText(/Inclusion Criteria/)).toBeInTheDocument()
-    expect(screen.getByText('Belgium')).toBeInTheDocument()
-    expect(screen.getByText('18 years and older')).toBeInTheDocument()
+    expect(screen.getAllByText('Belgium').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('18+').length).toBeGreaterThan(0)
     expect(
       screen.getByRole('link', { name: 'View on ClinicalTrials.gov' }),
     ).toHaveAttribute('href', 'https://clinicaltrials.gov/study/NCT01234567')

@@ -126,7 +126,7 @@ export default function App() {
           {route === 'search' && <SearchPage onOpenTrial={openTrial} />}
           {route === 'match' && (
             <div className="container page-content">
-              <MatchPage />
+              <MatchPage onOpenTrial={openTrial} />
             </div>
           )}
           {route === 'about' && (

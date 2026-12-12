@@ -1,7 +1,15 @@
 import { useId, useState } from 'react'
 import type { MatchEntry } from '../api'
+import {
+  briefSentence,
+  factItems,
+  formatStudyType,
+} from '../lib/brief'
 import { formatKind, isUnknown, parseCriterionLine } from '../lib/criteria'
 import type { CriterionLine } from '../lib/criteria'
+import { formatPhase } from '../lib/format'
+import { ChipList } from './ChipList'
+import { StatusBadge } from './StatusBadge'
 
 /** Characters of criterion text shown before the expand toggle. */
 const TEXT_LIMIT = 140
@@ -71,7 +79,16 @@ function CriterionRow({ line }: { line: CriterionLine }) {
 }
 
 /** One matched trial as a hairline row with an expandable criterion list. */
-export function MatchResultCard({ entry }: { entry: MatchEntry }) {
+interface MatchResultCardProps {
+  entry: MatchEntry
+  /** Opens the trial sheet, when the page provides a handler. */
+  onOpenTrial?: (nctId: string) => void
+}
+
+export function MatchResultCard({
+  entry,
+  onOpenTrial,
+}: MatchResultCardProps) {
   const [open, setOpen] = useState(false)
   const titleId = useId()
   const panelId = useId()
@@ -79,11 +96,27 @@ export function MatchResultCard({ entry }: { entry: MatchEntry }) {
   const lines = entry.explanation.map(parseCriterionLine)
   const unknown = lines.filter(isUnknown)
   const decided = lines.filter((line) => !isUnknown(line))
+  const satisfied = lines.filter((line) => line.result === 'Satisfied').length
+  const brief = entry.brief ?? null
+  const sentence = briefSentence(entry)
+  const facts = factItems(entry)
+  const phase = brief?.phase ?? null
+  const hasPhase = Boolean(phase && phase.trim().toUpperCase() !== 'NA')
+  const studyType =
+    brief?.study_type && formatStudyType(brief.study_type) !== 'Not reported'
+      ? formatStudyType(brief.study_type)
+      : ''
 
   return (
     <article className="match-card" aria-labelledby={titleId}>
       <p className="match-card__meta">
         <span className="nct-id">{entry.nct_id}</span>
+        {brief && (
+          <span className="match-figure">
+            <span className="mono-label">Satisfied</span>
+            <span className="match-figure__value">{satisfied}</span>
+          </span>
+        )}
         <span className="match-figure">
           <span className="mono-label">Violated</span>
           <span className="match-figure__value">{entry.violated_count}</span>
@@ -94,19 +127,67 @@ export function MatchResultCard({ entry }: { entry: MatchEntry }) {
         </span>
       </p>
 
+      {brief && (brief.status || hasPhase || studyType !== '') && (
+        <p className="result-card__flags match-card__flags">
+          {brief.status && <StatusBadge status={brief.status} />}
+          {hasPhase && (
+            <span className="result-tag">{formatPhase(phase)}</span>
+          )}
+          {studyType !== '' && <span className="result-tag">{studyType}</span>}
+        </p>
+      )}
+
       <h3 id={titleId} className="match-card-title">
         {entry.title || 'Untitled trial'}
       </h3>
 
-      <button
-        type="button"
-        className="criteria-toggle"
-        aria-expanded={open}
-        aria-controls={open ? panelId : undefined}
-        onClick={() => setOpen((value) => !value)}
-      >
-        {open ? 'Hide criteria' : 'Show criteria'}
-      </button>
+      {brief && (
+        <>
+          {sentence !== '' && (
+            <p className="match-card__brief">{sentence}</p>
+          )}
+          {facts.length > 0 && (
+            <dl className="fact-strip fact-strip--match">
+              {facts.map((fact) => (
+                <div className="fact-strip__item" key={fact.label}>
+                  <dt>{fact.label}</dt>
+                  <dd>{fact.value}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          {brief.conditions.length > 0 && (
+            <ChipList
+              items={brief.conditions}
+              label="Conditions"
+              limit={4}
+              cap={12}
+              expandable
+            />
+          )}
+        </>
+      )}
+
+      <div className="match-card__actions">
+        {onOpenTrial && (
+          <button
+            type="button"
+            className="criteria-toggle"
+            onClick={() => onOpenTrial(entry.nct_id)}
+          >
+            View trial brief
+          </button>
+        )}
+        <button
+          type="button"
+          className="criteria-toggle"
+          aria-expanded={open}
+          aria-controls={open ? panelId : undefined}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {open ? 'Hide criteria' : 'Show criteria'}
+        </button>
+      </div>
 
       {open && (
         <div id={panelId} className="criteria-panel">

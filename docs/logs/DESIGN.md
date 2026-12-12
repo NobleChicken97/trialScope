@@ -1302,3 +1302,245 @@ updates it, so mobile browser chrome matches the chosen palette.
   fallback is the checked-in Terraform path in `docs/logs/SEO.md`), social
   card unfurls from the public crawlers, print output, and Safari/Firefox
   rendering. The browser data came from fixtures, not the Rust API.
+
+# Design track T10: trial brief cards, compact table and the verdict fit
+
+- Date: 2026-12-12
+- Repo: /root/projects/trialscope (WSL2 Ubuntu; browser audit from Windows
+  headless Chrome driven over CDP by Node 26)
+- Scope: `web/**` and this log only. No Rust, Python, infra, API document,
+  README or version file change; no new dependency and no commit. The API
+  contract for `brief` was implemented client-side against the agreed shape
+  and verified with a same-origin fixture, because the Rust stream that emits
+  the field is running in parallel.
+
+## What changed
+
+### Result cards (`ResultCard.tsx`)
+
+- A result with a `brief` now opens with the status badge, phase tag and
+  study-type tag; the title; one template sentence; a four-column fact strip
+  (Started, Completed or Last update, Enrollment, Location); condition and
+  intervention chips (3 + 2 before `+N more`, cap 12); a `Why it matched`
+  rule with the server snippet and the matched-field labels; an eligibility
+  preview (criteria parsed, low confidence, age, sex); and the actions
+  `View trial brief`, `Ranking detail` and `ClinicalTrials.gov ↗`.
+- The score and the BM25 table moved behind `Ranking detail`, collapsed by
+  default. The main row never shows a raw score.
+- A result without a `brief` keeps the earlier title/meta/snippet layout,
+  including the score, so older servers and existing fixtures still render a
+  complete entry. The primary action keeps the name `View trial brief`
+  because the trial sheet supplies the brief from the record.
+- The title is highlighted from the raw query through React nodes. Query
+  terms are escaped, deduplicated and matched case-insensitively; no
+  `dangerouslySetInnerHTML`, and one-character terms and `field:value`
+  filters are ignored. Mark styling follows the snippet accent rule rather
+  than the browser's yellow.
+
+### Compact results (`CompactResults.tsx`, `SearchPage.tsx`)
+
+- A `Brief | Compact` switch sits between the stat strip and the export row,
+  in a labelled `role="group"` with two `aria-pressed` buttons. The choice is
+  saved under `trialscope-result-view` with guarded `getItem`/`setItem`, and
+  defaults to `brief`.
+- `CompactResults` is one `<table>` with a caption, eight columns (Rank,
+  Trial, Status, Phase, Start, Enrollment, Conditions, Criteria) and a title
+  button per row. It is wrapped in a labelled `role="region"` with
+  `tabIndex={0}`; the region itself scrolls horizontally, so a phone gets a
+  sideways table instead of a page-wide one.
+- Filters, URL state, export controls and the sort control are untouched.
+
+### Trial sheet (`TrialDetail.tsx`)
+
+- The left column is now `At a glance`: template sentence, condition and
+  intervention chips, and the fields the record carries (status, phase,
+  study type, enrollment, start, completion, age, sex, healthy volunteers,
+  countries, last update, registry snapshot). Study type, dates, enrollment,
+  age, sex and healthy volunteers use the shared brief formatters.
+- The right column follows the requested order: What is being studied
+  (conditions, interventions, arm count), Who can join (age, sex, healthy
+  volunteers, parsed-criteria counts and the existing eligibility schematic
+  with the raw registry text and numbered spans), What is measured (primary
+  then secondary outcomes, measure, time frame, short description or a
+  disclosure for long text), Where and when, Registry summary, Full registry
+  description (collapsed `<details>`, text kept in the DOM), Interventions
+  and arms, then the unchanged registry link and safety wording.
+- Loading, error, focus trap, Escape and the restore-focus path are
+  unchanged. Empty rows are still omitted rather than printed as `Not
+  reported`; a minimal record renders At a glance (NCT ID), the Who can join
+  facts, and the registry summary, with no empty sections.
+
+### Match cards (`MatchResultCard.tsx`)
+
+- A briefed match entry adds the template sentence, the same fact strip and
+  condition chips. The meta row shows three counts: Satisfied (derived from
+  the parsed explanation lines), Violated and Unknown (the server counts).
+  The criteria disclosure, source text, reason lines, verdict wording and
+  safety language are unchanged. Without a brief the card is the earlier
+  two-count layout.
+
+### Eligibility flow (`EligibilityFlow.tsx`)
+
+- The wide drawing stays on a 600-unit canvas so its 10px mono labels keep
+  their near-1:1 size at 1280. The Check node narrows from 150 to 135 units
+  and the Verdict node moves from x=480/w=110 to x=455/w=135, with its
+  labels at x=463. The longest label now ends inside the accent box with
+  room to spare; no word is clipped. The narrow drawing at 360 was already
+  wide enough and is unchanged.
+
+## Data contract
+
+```ts
+interface ResultBrief {
+  status: string | null
+  phase: string | null
+  study_type: string | null
+  start_date: string | null
+  completion_date: string | null
+  last_update_date: string | null
+  enrollment: number | null
+  countries: string[]
+  conditions: string[]
+  interventions: Array<{ name: string; type: string | null }>
+  summary: string | null
+  criteria: { inclusion: number; exclusion: number; low_confidence: number }
+  age_min_days: number | null
+  age_max_days: number | null
+  sex: string | null
+  healthy_volunteers: boolean | null
+  primary_outcomes: string[]
+}
+```
+
+- `brief?: ResultBrief | null` is additive on `SearchResult` and
+  `MatchEntry`; every existing field is unchanged.
+- `TrialRecord` gains optional `start_date`, `completion_date`, `outcomes`,
+  `arms` and `brief` so the sheet can read the record the server already
+  stores. `briefFromRecord` builds the same shape from the record when the
+  endpoint does not send a brief; criteria below `0.75` confidence count as
+  low confidence.
+- Display rules: ISO dates at `month` or `day` precision (`2019`,
+  `Aug 2019`, `26 Aug 2019`), missing values `Not reported`, malformed
+  values returned raw; enrollment grouped `1,234` without `Intl`; study type
+  and sex normalized; age `18+`, `18–65`, `Up to 65`; one country or
+  `N countries`.
+- `briefSentence` is a template, not a generator: status + phase + study
+  type + up to two conditions, then enrollment, start/completion and
+  country count. It never says planned or actual enrollment. Conditions over
+  the length budget fall back to one, then none, before any hard cut.
+- `highlightText` returns React nodes (`createElement('mark')`); the
+  registry text and the reader's query are always escaped.
+- `matchedFields` maps `brief_title`/`title` to `title`, keeps known fields
+  and turns other fields into words (`mesh_terms` -> `mesh terms`), joined
+  with `and`.
+- `outcomeItems` returns primary rows first, then secondary, and skips other
+  kinds or empty rows.
+
+## Responsive rules
+
+- 360: fact strip 2x2; chips wrap; the compact region is 328px wide around
+  a 744px table, and the document stays 360/360. The trial sheet stacks.
+- 768: fact strip four columns; trial facts two columns.
+- 1024: trial sheet returns to the specification/content columns; match
+  layout unchanged.
+- 1280: the compact table fits its 760px column (760/760) with no sideways
+  scroll; the eligibility wide drawing is shown at 10px labels.
+- 1536 and 1920: container widths unchanged.
+- Magenta remains reserved for the primary CTAs, the selected view rule,
+  ranks/key markers, focus and the existing snippet/title highlight. No new
+  colour token or dependency.
+
+## Accessibility
+
+- The view switch is a labelled group of real buttons with `aria-pressed`;
+  it is keyboard operable and remembers its choice.
+- The compact table is a named table inside a named, focusable scroll
+  region. Arrow keys scroll it at 360 (measured 40px after one ArrowRight)
+  and the page itself never scrolls sideways.
+- Result titles remain the heading and the accessible name of each article;
+  the rank keeps its visually hidden label; status keeps text plus glyph.
+- Chips are lists; the external trial link names its new-tab behaviour and
+  uses `rel="noreferrer noopener"`.
+- The trial sheet keeps one `h2`, ordered `h3` sections and `h4` groups; the
+  raw eligibility text and source spans are untouched, and disclosures keep
+  their text in the DOM.
+- The EligibilityFlow remains two labelled `role="img"` drawings with
+  `title`/`desc`; all three verdict labels are inside the drawing at 1280
+  and 360.
+
+## Verification
+
+- `npm run lint` -> clean (ESLint 9.39.5, `--max-warnings=0` also clean).
+- `npm test` -> 42 files, 347 tests passed (was 39 files, 292 tests). New
+  files: `lib/brief.test.ts` (28), `components/CompactResults.test.tsx` (5),
+  `styles/briefLayout.test.ts` (5); additions to ResultCard (+6), SearchPage
+  (+3), TrialDetailRedesign (+5), MatchResultCard (+2), EligibilityFlow (+1).
+- `npm run build` -> green (`tsc -b` + Vite 5.4.21, 76 modules). CSS 99.23 kB
+  raw / 15.41 kB gzip; JS 284.57 kB raw / 84.35 kB gzip. Fonts unchanged.
+- Production build served from a Windows Node static server on
+  `localhost:8080` with a same-origin fixture API that sends `brief` on two
+  of three search hits and on match entries, plus one legacy hit without it.
+  The trial endpoint returned one rich, one moderate and one minimal record.
+  This is the fixture the Rust stream will replace; the live API was not
+  queried during this pass.
+- 35 measured scenarios plus a four-check follow-up:
+  - 20 axe runs across `/`, `/search` (brief and compact) and `/match` at 360
+    and 1280 in dark and light, plus the trial sheet at 360 and 1280 in both
+    themes: 0 violations. The 168 `color-contrast` incompletes are the
+    pre-existing SVG-text cases and aria-hidden glyphs/arrows, not failed
+    text blocks.
+  - 0 elements past the viewport outside `.compact-results`; document width
+    equalled the viewport at every measured page and width.
+  - Compact region: 328/744 at 360 (scrolls) and 760/760 at 1280 (fits);
+    keyboard ArrowRight moved it 40px. No page-level overflow.
+  - Trial sheet: 1135/1135 at 1280 and 360/360 at 360; no element crossed the
+    dialog edge.
+  - Eligibility: at 1280 the wide drawing is `display: block` on
+    `0 0 600 300`; all three verdict labels are inside the SVG (right edge
+    1151 of 1171) at 10px. At 360 the narrow drawing is shown and all three
+    labels are inside (right edge 176 of 344) at 10px.
+  - Result cards: 3 cards = 2 brief + 1 legacy fallback at both widths and
+    themes; chips showed `+2 more` in each list; the preview read
+    `24 criteria parsed`, `3 low confidence`, `18+`, `All sexes`.
+  - Match cards: Satisfied 1 / Violated 0 / Unknown 1 at both widths and
+    themes, with the recent brief sentence and four facts.
+  - Keyboard order at 1280: skip -> wordmark -> nav -> theme -> hero CTAs ->
+    search field/button -> filters -> disclosures -> copy link -> sort ->
+    Brief -> Compact; no trap or unexpected control.
+  - Screenshots (local temp, not committed): search brief/compact at 360 and
+    1280 in dark and light, the legacy card, rich and minimal trial sheets,
+    match cards, and the eligibility drawing at both widths.
+- Not verified: the real Rust API responses (the fixture carries `brief`),
+  print output with the new disclosures, Safari/Firefox rendering, and a live
+  deployment (no deploy in scope).
+
+## Intended assertion updates
+
+- `ResultCard.test.tsx`, `SearchPageRedesign.test.tsx`, `App.test.tsx`:
+  `Why this result` -> `Ranking detail`/`Hide ranking detail`;
+  `View trial details` -> `View trial brief`.
+- `TrialDetailRedesign.test.tsx`: region `Specification` -> `At a glance`;
+  study type `Interventional`; start `14 Dec 2018`; completion
+  `31 Dec 2024`; age `18+`; sex `All sexes`; last update `1 Oct 2026`;
+  snapshot `1 Nov 2026`; the minimal-record omission list gains Start,
+  Completion and Healthy volunteers.
+- `TrialDetail.test.tsx`: age `18 years and older` -> `18+`; Belgium is
+  scoped with `getAllByText` because the country now also appears in the
+  Where and when chips.
+- `MatchPage.test.tsx`, `MatchPageRedesign.test.tsx`: the word `Satisfied`
+  is scoped to the evaluated-criteria list, because the card now also shows
+  a Satisfied count.
+- `test/helpers.ts`: search result and match entries carry `brief`; the trial
+  record carries start, completion, outcomes, an arm and healthy volunteers.
+- `lib/format.ts`: `formatPhase` lost its redundant second replacement,
+  which inserted a second space in `Phase  2`. Testing Library's whitespace
+  normalizer had hidden the text defect; the brief sentence made it visible.
+
+## What was left alone
+
+- No change to the search or match request shapes, the safety wording, the
+  verdict wording, the raw eligibility text, the source-span logic, the
+  export path, URL state, the filter rail, motion hooks or the breakpoint
+  ladder.
+- The `brief` field is optional everywhere, so an older server continues to
+  render the earlier cards and the trial sheet derives its brief locally.

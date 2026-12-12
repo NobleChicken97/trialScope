@@ -34,7 +34,10 @@ export function formatPhase(phase: string | null | undefined): string {
   if (!phase || phase.trim() === '' || phase.trim().toUpperCase() === 'NA') {
     return 'Not applicable'
   }
-  return phase.trim().replace(/^phase\s*/i, 'Phase ').replace(/^PHASE/i, 'Phase ')
+  // One replacement handles both spellings: the case-insensitive pattern
+  // already consumes a leading "PHASE" and its optional space. A second
+  // replace matched the result again and inserted a second space.
+  return phase.trim().replace(/^phase\s*/i, 'Phase ')
 }
 
 /** Formats an age stored in days as years, e.g. 6575 -> "18 years". */

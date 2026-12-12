@@ -1,6 +1,7 @@
 import { vi } from 'vitest'
 import type {
   MatchResponse,
+  ResultBrief,
   SearchResponse,
   StatsResponse,
   TrialRecord,
@@ -55,6 +56,25 @@ export const searchResponse: SearchResponse = {
           },
         ],
       },
+      brief: {
+        status: 'RECRUITING',
+        phase: 'PHASE2',
+        study_type: 'INTERVENTIONAL',
+        start_date: '2019-08-26',
+        completion_date: '2021-07',
+        last_update_date: '2026-11-01',
+        enrollment: 1234,
+        countries: ['United States'],
+        conditions: ['Breast cancer'],
+        interventions: [{ name: 'Example therapy', type: 'DRUG' }],
+        summary: 'A registry summary of the example therapy trial.',
+        criteria: { inclusion: 12, exclusion: 3, low_confidence: 1 },
+        age_min_days: 6575,
+        age_max_days: null,
+        sex: 'ALL',
+        healthy_volunteers: false,
+        primary_outcomes: ['Overall survival'],
+      },
     },
   ],
   took_ms: 7,
@@ -83,6 +103,26 @@ export const statsResponse: StatsResponse = {
   safety: SAFETY,
 }
 
+const matchBrief: ResultBrief = {
+  status: 'RECRUITING',
+  phase: 'PHASE2',
+  study_type: 'INTERVENTIONAL',
+  start_date: '2020-01',
+  completion_date: '2024-12',
+  last_update_date: '2026-11-01',
+  enrollment: 240,
+  countries: ['Belgium', 'France'],
+  conditions: ['Breast cancer'],
+  interventions: [{ name: 'Example therapy', type: 'DRUG' }],
+  summary: 'A registry summary of the matched trial.',
+  criteria: { inclusion: 14, exclusion: 4, low_confidence: 2 },
+  age_min_days: 6575,
+  age_max_days: 27394,
+  sex: 'ALL',
+  healthy_volunteers: false,
+  primary_outcomes: ['Progression-free survival'],
+}
+
 export const matchResponse: MatchResponse = {
   likely_eligible: [
     {
@@ -104,6 +144,7 @@ export const matchResponse: MatchResponse = {
         },
       ],
       safety: SAFETY,
+      brief: matchBrief,
     },
   ],
   possibly_eligible: [
@@ -121,6 +162,12 @@ export const matchResponse: MatchResponse = {
         },
       ],
       safety: SAFETY,
+      brief: {
+        ...matchBrief,
+        conditions: ['Type 2 diabetes'],
+        enrollment: 80,
+        countries: ['United States'],
+      },
     },
   ],
   likely_ineligible: [
@@ -138,6 +185,12 @@ export const matchResponse: MatchResponse = {
         },
       ],
       safety: SAFETY,
+      brief: {
+        ...matchBrief,
+        conditions: ['Asthma'],
+        enrollment: 60,
+        countries: ['Germany'],
+      },
     },
   ],
   extracted: [],
@@ -154,6 +207,8 @@ export const trialResponse: TrialRecord = {
   conditions: ['Breast cancer'],
   countries: ['Belgium'],
   summary: 'A test record for the detail view.',
+  description:
+    'A longer registry description used by the trial sheet. It keeps enough text to read as a paragraph while staying distinct from the summary above.',
   eligibility_text: 'Inclusion Criteria: adults with breast cancer.',
   eligible_criteria: [
     {
@@ -178,8 +233,41 @@ export const trialResponse: TrialRecord = {
   sex: 'ALL',
   study_type: 'INTERVENTIONAL',
   enrollment: 120,
+  healthy_volunteers: false,
+  start_date: '2018-12-14',
+  completion_date: '2024-12-31',
   last_update_date: '2026-10-01',
   snapshot_date: '2026-11-01',
+  interventions: [
+    {
+      name: 'Example therapy',
+      type: 'DRUG',
+      description: 'A test drug given once daily.',
+    },
+  ],
+  arms: [
+    {
+      label: 'Example therapy arm',
+      type: 'EXPERIMENTAL',
+      description: 'Participants receive the example therapy.',
+      intervention_names: ['DRUG: Example therapy'],
+    },
+  ],
+  outcomes: [
+    {
+      kind: 'primary',
+      measure: 'Overall survival',
+      time_frame: 'From enrolment to 24 months',
+      description:
+        'The proportion of participants alive at 24 months. This description is deliberately long so the trial sheet puts it behind a disclosure control while keeping every word in the document.',
+    },
+    {
+      kind: 'secondary',
+      measure: 'Quality of life',
+      time_frame: 'Week 12',
+      description: 'A short questionnaire score.',
+    },
+  ],
   safety: SAFETY,
 }
 

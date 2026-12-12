@@ -15,6 +15,7 @@ import type { SearchUrlState } from '../lib/urlstate'
 import { routeHref } from '../lib/router'
 import { useReveal } from '../lib/reveal'
 import { AdvancedOptions } from './AdvancedOptions'
+import { CompactResults } from './CompactResults'
 import { CopyLinkButton } from './CopyLinkButton'
 import { Filters } from './Filters'
 import { Hero } from './Hero'
@@ -32,6 +33,28 @@ interface SearchOptions {
 }
 /** Formats the export buttons offer, in display order. */
 const EXPORT_FORMATS: SearchFormat[] = ['json', 'csv', 'trec']
+/** Result layouts the page can show. */
+type ResultView = 'brief' | 'compact'
+/** Local storage key of the chosen result layout. */
+const RESULT_VIEW_KEY = 'trialscope-result-view'
+/** Reads the saved layout; storage may be unavailable (private mode). */
+function readResultView(): ResultView {
+  try {
+    return window.localStorage.getItem(RESULT_VIEW_KEY) === 'compact'
+      ? 'compact'
+      : 'brief'
+  } catch {
+    return 'brief'
+  }
+}
+/** Saves the chosen layout, ignoring storage that refuses writes. */
+function writeResultView(view: ResultView): void {
+  try {
+    window.localStorage.setItem(RESULT_VIEW_KEY, view)
+  } catch {
+    // The page still switches; only the memory of the choice is lost.
+  }
+}
 /** Splits URL state into the fields the page keeps in separate state. */
 function optionsOf(state: SearchUrlState): SearchOptions {
   return {
@@ -75,6 +98,8 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
   /** True when a new response has a different result set, so only genuinely
    *  new results play the staggered entrance. */
   const [animateResults, setAnimateResults] = useState(false)
+  /** Brief cards or the compact table; remembered across visits. */
+  const [view, setView] = useState<ResultView>(readResultView)
   const inFlight = useRef<AbortController | null>(null)
   const resultSignature = useRef('')
   const effectiveQuery = composeQuery(query, filters)
@@ -173,6 +198,11 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
     : response
       ? `${results.length} result${results.length === 1 ? '' : 's'} for “${effectiveQuery}” in ${response.took_ms} ms`
       : 'Enter a search term to see trials.'
+  /** Switches the result layout and remembers the choice. */
+  function changeView(next: ResultView) {
+    setView(next)
+    writeResultView(next)
+  }
   /** Flushes the pending URL write and returns the absolute link. */
   function copyLink(): string {
     writeHashParams(
@@ -289,6 +319,31 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
                 void runSearch(query, filters, { ...options, sort })
               }
             />
+            <div className="result-view">
+              <span className="mono-label result-view__label">Result view</span>
+              <div
+                className="result-view__controls"
+                role="group"
+                aria-label="Result view"
+              >
+                <button
+                  type="button"
+                  className="result-view__button"
+                  aria-pressed={view === 'brief'}
+                  onClick={() => changeView('brief')}
+                >
+                  Brief
+                </button>
+                <button
+                  type="button"
+                  className="result-view__button"
+                  aria-pressed={view === 'compact'}
+                  onClick={() => changeView('compact')}
+                >
+                  Compact
+                </button>
+              </div>
+            </div>
             <div className="export-actions" role="group" aria-label="Export results">
               <span className="mono-label export-label">Export</span>
               {EXPORT_FORMATS.map((format) => (
@@ -361,7 +416,7 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
               </div>
             )}
             {loading && <ResultsSkeleton />}
-            {!loading && results.length > 0 && (
+            {!loading && results.length > 0 && view === 'brief' && (
               <section
                 className="results"
                 aria-label="Search results"
@@ -373,9 +428,17 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
                     result={result}
                     rank={index + 1}
                     onOpenTrial={onOpenTrial}
+                    query={query}
                   />
                 ))}
               </section>
+            )}
+            {!loading && results.length > 0 && view === 'compact' && (
+              <CompactResults
+                results={results}
+                onOpenTrial={onOpenTrial}
+                query={query}
+              />
             )}
             <StatsPanel />
           </div>

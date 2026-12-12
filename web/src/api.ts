@@ -65,6 +65,51 @@ export interface Explanation {
   reranker?: RerankerExplanation
 }
 
+/**
+ * Structured summary of a trial, returned beside a search hit or match entry.
+ *
+ * The server builds it from the stored record so the client can render a
+ * brief without a second request. Every field is nullable: the registry does
+ * not carry all of them for every trial. This is an additive field, so older
+ * servers that do not send it still produce valid responses.
+ */
+export interface ResultBrief {
+  /** Recruitment status, as stored (`RECRUITING`). */
+  status: string | null
+  /** Phase string, as stored (`PHASE2`). */
+  phase: string | null
+  /** Study type, as stored (`INTERVENTIONAL`). */
+  study_type: string | null
+  /** ISO start date: `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. */
+  start_date: string | null
+  /** ISO completion date, in the same forms as `start_date`. */
+  completion_date: string | null
+  /** ISO date of the last registry update. */
+  last_update_date: string | null
+  /** Number of participants the record reports. */
+  enrollment: number | null
+  /** Country names the trial runs in. */
+  countries: string[]
+  /** Condition names. */
+  conditions: string[]
+  /** Interventions with their registry type, when stated. */
+  interventions: Array<{ name: string; type: string | null }>
+  /** Registry summary paragraph. */
+  summary: string | null
+  /** Parsed-criterion counts from the eligibility rule set. */
+  criteria: { inclusion: number; exclusion: number; low_confidence: number }
+  /** Minimum age in days, as stored. */
+  age_min_days: number | null
+  /** Maximum age in days, as stored. */
+  age_max_days: number | null
+  /** Sex the trial accepts (`ALL`, `FEMALE`, `MALE`). */
+  sex: string | null
+  /** Whether the registry accepts healthy volunteers. */
+  healthy_volunteers: boolean | null
+  /** Primary outcome measure names. */
+  primary_outcomes: string[]
+}
+
 /** One ranked search hit. */
 export interface SearchResult {
   /** ClinicalTrials.gov identifier. */
@@ -83,6 +128,8 @@ export interface SearchResult {
   score: number
   /** Per-term ranking explanation. */
   explanation: Explanation
+  /** Structured summary for the brief card; absent on older servers. */
+  brief?: ResultBrief | null
 }
 
 /** Body of GET /api/v1/search. */
@@ -157,8 +204,26 @@ export interface TrialRecord {
   study_type?: string
   enrollment?: number
   healthy_volunteers?: boolean
+  /** ISO start date, in the form the registry stores. */
+  start_date?: string | null
+  /** ISO completion date, in the form the registry stores. */
+  completion_date?: string | null
   last_update_date?: string
   snapshot_date?: string
+  /** Outcomes in record order, each with kind, measure and description. */
+  outcomes?: Array<{
+    kind?: string
+    measure?: string
+    time_frame?: string
+    description?: string
+  }>
+  /** Registry arm definitions. */
+  arms?: Array<{
+    label?: string
+    type?: string
+    description?: string
+    intervention_names?: string[]
+  }>
   interventions?: Array<{
     name?: string
     type?: string
@@ -166,6 +231,8 @@ export interface TrialRecord {
   }>
   /** Parsed eligibility criteria, capped at 500 and sorted by span start. */
   eligible_criteria?: EligibleCriterion[]
+  /** Structured summary, when the server includes one for this endpoint. */
+  brief?: ResultBrief | null
   /** Safety statement added by the server. */
   safety?: string
   [field: string]: unknown
@@ -299,6 +366,8 @@ export interface MatchEntry {
   explanation: MatchExplanation[]
   /** Safety statement. */
   safety: string
+  /** Structured summary for the card; absent on older servers. */
+  brief?: ResultBrief | null
 }
 
 /** Grouped response of POST /api/v1/match. */

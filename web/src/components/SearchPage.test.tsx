@@ -415,3 +415,102 @@ describe('SearchPage', () => {
     expect(screen.getByLabelText('Search clinical trials')).toHaveFocus()
   })
 })
+
+describe('SearchPage result view', () => {
+  it('starts on the brief cards and switches to the compact table', async () => {
+    window.localStorage.clear()
+    mockApi()
+    const user = userEvent.setup()
+    const { container } = render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByText('1,000')
+
+    await user.type(
+      screen.getByLabelText('Search clinical trials'),
+      'breast cancer',
+    )
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByRole('heading', { name: /example therapy/i })
+
+    const briefButton = screen.getByRole('button', { name: 'Brief' })
+    const compactButton = screen.getByRole('button', { name: 'Compact' })
+    expect(briefButton).toHaveAttribute('aria-pressed', 'true')
+    expect(compactButton).toHaveAttribute('aria-pressed', 'false')
+    expect(container.querySelector('.result-card')).not.toBeNull()
+
+    await user.click(compactButton)
+
+    expect(briefButton).toHaveAttribute('aria-pressed', 'false')
+    expect(compactButton).toHaveAttribute('aria-pressed', 'true')
+    expect(
+      screen.getByRole('region', { name: 'Compact search results' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('table', { name: /compact view/i }),
+    ).toBeInTheDocument()
+    expect(container.querySelector('.result-card')).toBeNull()
+    expect(window.localStorage.getItem('trialscope-result-view')).toBe(
+      'compact',
+    )
+  })
+
+  it('restores the compact view from storage', async () => {
+    window.localStorage.setItem('trialscope-result-view', 'compact')
+    mockApi()
+    const user = userEvent.setup()
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByText('1,000')
+    await user.type(
+      screen.getByLabelText('Search clinical trials'),
+      'breast cancer',
+    )
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+
+    expect(
+      await screen.findByRole('region', { name: 'Compact search results' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Compact' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+  })
+
+  it('switches with the keyboard and survives unavailable storage', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('storage disabled')
+    })
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('storage disabled')
+    })
+    mockApi()
+    const user = userEvent.setup()
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByText('1,000')
+    await user.type(
+      screen.getByLabelText('Search clinical trials'),
+      'breast cancer',
+    )
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByRole('heading', { name: /example therapy/i })
+
+    const compact = screen.getByRole('button', { name: 'Compact' })
+    compact.focus()
+    await user.keyboard('{Enter}')
+
+    expect(compact).toHaveAttribute('aria-pressed', 'true')
+    expect(
+      screen.getByRole('region', { name: 'Compact search results' }),
+    ).toBeInTheDocument()
+  })
+})

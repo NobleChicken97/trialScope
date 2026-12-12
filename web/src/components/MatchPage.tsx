@@ -510,6 +510,8 @@ interface MatchGroupProps {
   entries: MatchEntry[]
   wording: string
   safety: string
+  /** Opens the trial sheet from a match card, when the page provides it. */
+  onOpenTrial?: (nctId: string) => void
 }
 
 /**
@@ -526,6 +528,7 @@ function MatchGroup({
   entries,
   wording,
   safety,
+  onOpenTrial,
 }: MatchGroupProps) {
   const headingId = useId()
   return (
@@ -563,6 +566,7 @@ function MatchGroup({
             <MatchResultCard
               key={`${entry.nct_id}-${entry.verdict}`}
               entry={entry}
+              onOpenTrial={onOpenTrial}
             />
           ))}
         </div>
@@ -574,7 +578,12 @@ function MatchGroup({
 }
 
 /** Match mode: profile form, client validation and grouped eligibility results. */
-export function MatchPage() {
+interface MatchPageProps {
+  /** Opens the trial sheet from a match card, when the app provides it. */
+  onOpenTrial?: (nctId: string) => void
+}
+
+export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
   const [initial] = useState(() =>
     matchStateFromParams(hashParams(window.location.hash)),
   )
@@ -1192,6 +1201,7 @@ export function MatchPage() {
                     entries={response.likely_eligible}
                     wording={response.wording}
                     safety={response.safety}
+                    onOpenTrial={onOpenTrial}
                   />
                   <MatchGroup
                     title="Possibly eligible"
@@ -1202,6 +1212,7 @@ export function MatchPage() {
                     entries={response.possibly_eligible}
                     wording={response.wording}
                     safety={response.safety}
+                    onOpenTrial={onOpenTrial}
                   />
                   <MatchGroup
                     title="Likely ineligible"
@@ -1212,6 +1223,7 @@ export function MatchPage() {
                     entries={response.likely_ineligible}
                     wording={response.wording}
                     safety={response.safety}
+                    onOpenTrial={onOpenTrial}
                   />
                 </div>
               </>

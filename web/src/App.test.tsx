@@ -107,7 +107,7 @@ describe('App', () => {
       'breast cancer{Enter}',
     )
     await user.click(
-      await screen.findByRole('button', { name: 'View trial details' }),
+      await screen.findByRole('button', { name: 'View trial brief' }),
     )
 
     const dialog = await screen.findByRole('dialog')
@@ -141,7 +141,7 @@ describe('App', () => {
       'breast cancer{Enter}',
     )
     await user.click(
-      await screen.findByRole('button', { name: 'View trial details' }),
+      await screen.findByRole('button', { name: 'View trial brief' }),
     )
     await screen.findByText(/Inclusion Criteria/)
 
@@ -171,7 +171,7 @@ describe('App', () => {
       'breast cancer{Enter}',
     )
     const trigger = await screen.findByRole('button', {
-      name: 'View trial details',
+      name: 'View trial brief',
     })
     await user.click(trigger)
     await screen.findByRole('dialog')

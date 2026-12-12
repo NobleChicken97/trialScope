@@ -49,7 +49,7 @@ describe('ResultCard editorial entry', () => {
   it('toggles a mono why-panel with term, field and contribution', async () => {
     const user = userEvent.setup()
     render(<ResultCard result={result} onOpenTrial={vi.fn()} />)
-    const toggle = screen.getByRole('button', { name: 'Why this result' })
+    const toggle = screen.getByRole('button', { name: 'Ranking detail' })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
     await user.click(toggle)
@@ -66,7 +66,7 @@ describe('ResultCard editorial entry', () => {
       within(table).getByRole('cell', { name: '1.200' }),
     ).toBeInTheDocument()
     await user.click(
-      screen.getByRole('button', { name: 'Hide why this result' }),
+      screen.getByRole('button', { name: 'Hide ranking detail' }),
     )
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
   })

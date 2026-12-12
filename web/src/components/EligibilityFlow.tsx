@@ -95,9 +95,11 @@ function WideFlow() {
         <path d="M172 144 H278" />
       </g>
 
-      {/* 03 Three-valued check. */}
+      {/* 03 Three-valued check. Narrowed to 135 units to give the verdict
+          column the width its longest label needs inside the 600-unit
+          canvas, without scaling the whole drawing down. */}
       <g className="elig-node">
-        <rect x={310} y={44} width={150} height={148} />
+        <rect x={310} y={44} width={135} height={148} />
       </g>
       <StageLabel x={322} y={66} kicker="03 / CHECK" name="Check" />
       <g className="elig-row elig-row--satisfied">
@@ -137,21 +139,24 @@ function WideFlow() {
         </text>
       </g>
 
-      {/* 04 Verdict. */}
+      {/* 04 Verdict. The column is wider than the check node and starts
+          earlier, so "LIKELY INELIGIBLE" fits without clipping at 1280 where
+          this drawing replaces the stacked one. The canvas stays 600 units so
+          the labels keep their intended ~10px size. */}
       <g className="elig-node elig-node--accent">
-        <rect x={480} y={54} width={110} height={128} />
+        <rect x={455} y={54} width={135} height={128} />
       </g>
-      <StageLabel x={492} y={76} kicker="04 / VERDICT" name="Verdict" />
-      <text x={492} y={120} className="schematic-note schematic-note--strong">
+      <StageLabel x={463} y={76} kicker="04 / VERDICT" name="Verdict" />
+      <text x={463} y={120} className="schematic-note schematic-note--strong">
         LIKELY ELIGIBLE
       </text>
-      <text x={492} y={136} className="schematic-note">
+      <text x={463} y={136} className="schematic-note">
         POSSIBLY ELIGIBLE
       </text>
-      <text x={492} y={152} className="schematic-note">
+      <text x={463} y={152} className="schematic-note">
         LIKELY INELIGIBLE
       </text>
-      <rect x={492} y={164} width={6} height={6} className="elig-marker" />
+      <rect x={463} y={164} width={6} height={6} className="elig-marker" />
 
       {/* Flow between stages. */}
       <g className="schematic-line">
@@ -167,9 +172,9 @@ function WideFlow() {
           className="schematic-draw"
           pathLength={1}
         />
-        <path d="M460 118 H474" className="schematic-draw" pathLength={1} />
+        <path d="M445 118 H451" className="schematic-draw" pathLength={1} />
         <path
-          d="M469 113 L474 118 L469 123"
+          d="M446 113 L451 118 L446 123"
           className="schematic-draw"
           pathLength={1}
         />
