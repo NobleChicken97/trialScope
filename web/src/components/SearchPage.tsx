@@ -2,7 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, fetchSearchExport, isAbortError, searchTrials } from '../api'
 import type { SearchFormat, SearchResponse, SearchSort } from '../api'
 import type { FilterValues } from '../lib/filters'
-import { EMPTY_FILTERS, composeQuery, searchParams } from '../lib/filters'
+import {
+  EMPTY_FILTERS,
+  activeFilters,
+  composeQuery,
+  searchParams,
+} from '../lib/filters'
 import { downloadBlob, exportFilename } from '../lib/export'
 import {
   URL_WRITE_DELAY_MS,
@@ -35,6 +40,8 @@ interface SearchOptions {
 const EXPORT_FORMATS: SearchFormat[] = ['json', 'csv', 'trec']
 /** Result layouts the page can show. */
 type ResultView = 'brief' | 'compact'
+/** Media query that turns the filter rail into a side column. */
+const DESKTOP_RAIL_QUERY = '(min-width: 1024px)'
 /** Local storage key of the chosen result layout. */
 const RESULT_VIEW_KEY = 'trialscope-result-view'
 /** Reads the saved layout; storage may be unavailable (private mode). */
@@ -54,6 +61,16 @@ function writeResultView(view: ResultView): void {
   } catch {
     // The page still switches; only the memory of the choice is lost.
   }
+}
+/**
+ * Whether the filter rail starts expanded: always on desktop, and always in
+ * environments without `matchMedia` (jsdom, tests), where the rail body must
+ * stay reachable. Below 1024px it starts collapsed so results are not pushed
+ * under the whole filter form.
+ */
+function initialFiltersOpen(): boolean {
+  if (typeof window.matchMedia !== 'function') return true
+  return window.matchMedia(DESKTOP_RAIL_QUERY).matches
 }
 /** Splits URL state into the fields the page keeps in separate state. */
 function optionsOf(state: SearchUrlState): SearchOptions {
@@ -77,8 +94,9 @@ interface SearchPageProps {
  * statistics.
  *
  * Desktop splits the page into a hairline-ruled rail and a results column;
- * below 1024px the rail stacks above the results and its control group
- * becomes a horizontal scroll-snap row.
+ * below 1024px the rail folds to a one-line disclosure so results come before
+ * the whole filter form, and its control group becomes a 2x2 grid (phones) or
+ * a horizontal scroll-snap row (tablets).
  */
 export function SearchPage({ onOpenTrial }: SearchPageProps) {
   const [initial] = useState(readSearchState)
@@ -100,6 +118,8 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
   const [animateResults, setAnimateResults] = useState(false)
   /** Brief cards or the compact table; remembered across visits. */
   const [view, setView] = useState<ResultView>(readResultView)
+  /** Mobile disclosure of the filter rail; desktop ignores it in CSS. */
+  const [filtersOpen, setFiltersOpen] = useState(initialFiltersOpen)
   const inFlight = useRef<AbortController | null>(null)
   const resultSignature = useRef('')
   const effectiveQuery = composeQuery(query, filters)
@@ -193,6 +213,15 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
     return () => window.clearTimeout(timer)
   }, [query, filters, options])
   const results = response?.results ?? []
+  /** Filters and advanced switches the collapsed strip reports as active. */
+  const activeFilterCount =
+    activeFilters(filters).length +
+    (options.rerank ? 1 : 0) +
+    (options.expand ? 1 : 0)
+  const filterCountClass =
+    activeFilterCount === 0
+      ? 'filter-rail__toggle-count'
+      : 'filter-rail__toggle-count filter-rail__toggle-count--active'
   const resultSummary = loading
     ? 'Searching…'
     : response
@@ -271,7 +300,13 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
           <SearchBar
             key={restoreKey}
             initialValue={query}
-            onSearch={(next) => void runSearch(next, filters, options)}
+            onSearch={(next) => {
+              // A text search is the moment the results matter: fold the
+              // mobile rail away so the first studies sit under the query.
+              // Individual filter changes leave the rail open on purpose.
+              if (next.trim() !== '') setFiltersOpen(false)
+              void runSearch(next, filters, options)
+            }}
             busy={loading}
           />
         </section>
@@ -283,26 +318,50 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
             className="filter-rail"
             role="region"
             aria-label="Search filters"
+            data-open={filtersOpen ? 'true' : 'false'}
           >
-            <Filters
-              values={filters}
-              effectiveQuery={effectiveQuery}
-              onChange={(next) => void runSearch(query, next, options)}
-              onClear={() => void runSearch(query, EMPTY_FILTERS, options)}
-              showActiveSummary={false}
-            />
-            <AdvancedOptions
-              values={options}
-              onChange={(next) =>
-                void runSearch(query, filters, { ...options, ...next })
-              }
-            />
-            {rerankUnavailable && (
-              <p className="hint rerank-unavailable" role="status">
-                The reranker is not available on this server.
-              </p>
-            )}
-            <CopyLinkButton getLink={copyLink} />
+            {/* Below 1024px the rail folds to this strip so the results come
+                before the whole filter form. The body stays mounted and the
+                stylesheet collapses it: on desktop the toggle is hidden and
+                the wrapper is layout-transparent, so the rail is unchanged. */}
+            <button
+              type="button"
+              className="filter-rail__toggle"
+              aria-expanded={filtersOpen}
+              aria-controls="filter-rail-body"
+              onClick={() => setFiltersOpen((open) => !open)}
+            >
+              <span className="filter-rail__toggle-label">Filters</span>
+              <span className="filter-rail__toggle-meta">
+                <span className={filterCountClass}>
+                  {activeFilterCount === 0
+                    ? 'No filters active'
+                    : `${activeFilterCount} active`}
+                </span>
+                <span className="filter-rail__chevron" aria-hidden="true" />
+              </span>
+            </button>
+            <div id="filter-rail-body" className="filter-rail__body">
+              <Filters
+                values={filters}
+                effectiveQuery={effectiveQuery}
+                onChange={(next) => void runSearch(query, next, options)}
+                onClear={() => void runSearch(query, EMPTY_FILTERS, options)}
+                showActiveSummary={false}
+              />
+              <AdvancedOptions
+                values={options}
+                onChange={(next) =>
+                  void runSearch(query, filters, { ...options, ...next })
+                }
+              />
+              {rerankUnavailable && (
+                <p className="hint rerank-unavailable" role="status">
+                  The reranker is not available on this server.
+                </p>
+              )}
+              <CopyLinkButton getLink={copyLink} />
+            </div>
           </div>
           <div className="results-column">
             <ResultsHeader

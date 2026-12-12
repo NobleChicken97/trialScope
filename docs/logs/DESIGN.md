@@ -1739,3 +1739,160 @@ a missing trial.
   this pass (the 403 rationale is the one recorded in the research note).
 - Safari/Firefox were not exercised; the fixed-inside-dialog behaviour relies
   on the standard containing-block rule and the `backwards` fill mode.
+
+## T12 mobile filter rail disclosure (2026-12-13)
+
+**Principle.** On a phone the filter form is a refinement tool, not the page's
+opening argument. Below 1024px the rail now folds to one hairline strip, so the
+first result follows the query after a short scroll instead of after status,
+phase, country, age, sex, explanatory copy, advanced options and Copy link.
+The desktop rail is untouched: same column, same sticky behaviour, same
+controls, no toggle.
+
+### Files
+
+- `web/src/components/SearchPage.tsx`: `filtersOpen` state and its
+  `matchMedia('(min-width: 1024px)')` initial value; the count of active
+  filters and advanced switches; the disclosure button and the
+  `#filter-rail-body` wrapper; the fold on a text search.
+- `web/src/index.css`: `.filter-rail__toggle`, its label/readout/chevron,
+  `.filter-rail__body`, the `data-open` rules, the collapsed hairline, the
+  visually hidden legend below 1024px, and the desktop reset. The brief named
+  `web/src/App.css`, but the search page and filter rail styles live in
+  `index.css` (`App.css` begins at `.results-column`), so the new rules sit
+  beside `.filter-rail`.
+- `web/src/components/SearchPage.test.tsx`: one additive desktop-default test.
+- `web/src/components/FilterRail.test.tsx` (new): five phone/tablet
+  behaviour tests and the stylesheet contract.
+- `docs/logs/DESIGN.md`: this section.
+
+### Behaviour
+
+- **Toggle.** A real `<button type="button" class="filter-rail__toggle">`
+  before the body with `aria-expanded={filtersOpen}`,
+  `aria-controls="filter-rail-body"`, a visible mono label `Filters`, the
+  active count (`No filters active` or `N active`) and an 8px CSS chevron
+  (1px borders, rotate 45deg closed / 225deg open, 120ms; the global
+  reduced-motion switch removes the transition). The row is 40px tall, above
+  the 24px target. It is hidden with `display: none` at 1024px and up.
+- **Body.** The existing `Filters`, `AdvancedOptions`, the rerank warning and
+  `CopyLinkButton` are wrapped in `<div id="filter-rail-body"
+  class="filter-rail__body">`. Nothing is conditionally rendered: the body is
+  mounted in every state, so the desktop rail, every existing test lookup and
+  the hash-restore path keep finding the same controls.
+- **Collapse.** Below 1024px `.filter-rail__body` is `display: none` unless
+  the rail carries `data-open="true"`; the collapsed rail adds a bottom
+  hairline and 8px bottom padding, making one ruled strip rather than a card.
+  At 1024px and up the toggle is hidden and
+  `.filter-rail[data-open] .filter-rail__body` is `display: contents`, so the
+  rail's own grid and `gap: var(--space-4)` place the four children exactly as
+  they did before the wrapper existed. The `[data-open]` attribute selector is
+  needed for specificity: the plain `.filter-rail__body` rule would lose to
+  the `[data-open='true']` grid rule.
+- **Initial state.** `filtersOpen` starts true when `window.matchMedia` is
+  unavailable (jsdom, non-browser) or `(min-width: 1024px)` matches; otherwise
+  false. No resize listener: CSS re-expands the rail on the desktop side
+  regardless of the attribute, so a resize cannot hide the desktop rail.
+- **Count.** The strip reports `activeFilters(filters).length` plus one each
+  for `rerank` and `expand`, i.e. the rail's own controls. `k` and `sort` are
+  not counted: `k` has no control on this page and sort belongs to the results
+  header, so counting them would make "N active" disagree with everything
+  visible in the rail.
+- **Search submit.** The `SearchBar` callback (Enter or the 400ms debounced
+  live search) folds the rail when the trimmed query is non-empty. The fold is
+  optimistic on submission rather than after the response, so the skeleton and
+  then the results are the first thing visible; an error renders in the
+  results column that is now on screen. Filter, advanced, clear, sort, view and
+  export changes never fold the rail.
+- **Legend.** Below 1024px the fieldset legend is visually hidden because the
+  toggle already prints `Filters` two lines above it; it stays in the
+  accessibility tree through the clip technique used by `.visually-hidden`.
+- **Focus.** The toggle precedes the body in DOM order and `aria-expanded`
+  mirrors the CSS state. The only fold triggers are the toggle itself and the
+  search bar, both outside the body, so collapsing never removes the focused
+  element. Enter and Space are native `<button>` activation; no focus trap, no
+  roving tabindex.
+
+### Measurements
+
+Production build (`VITE_API_BASE=`) served from a local fixture
+`/api/v1/search|stats` on `127.0.0.1:4180`; headless Chrome 158.0.8127.109
+over CDP:
+
+- **360x800**, `/search#q=diabetes`, three results:
+  - collapsed: rail 66px tall; the results column starts 98px below the rail
+    (66px strip + the existing 32px layout gap) and the first result card sits
+    477px higher on the page than when the rail is open (page top 2281 vs
+    2758). With the rail scrolled to y=120 (clear of the sticky header) the
+    first card starts at y=461 of 800, inside the viewport.
+  - open: rail 544px tall; results column at y=696 and the first card at
+    y=938, below the 800px fold.
+  - the strip reads `FILTERS No filters active`; status + phase give
+    `FILTERS 2 active`; after Clear filters a country change gives
+    `FILTERS 1 active` and the rail stays open; submitting
+    `diabetes type 2` folds it to `aria-expanded="false"` and the strip
+    returns to 66px.
+  - document horizontal overflow `scrollWidth - clientWidth = 0`.
+- **1280x900**: toggle `display: none`; body `display: contents`; rail
+  `position: sticky`; 272px rail beside a 760px results column; 32px between
+  the filter group and Advanced options (16px body gap + the disclosure's
+  16px margin, exactly the pre-T12 rail rhythm); rail height 653px, starting
+  level with the results column.
+- Folding the rail at 360 and then growing the window to 1280 without a
+  reload: `data-open="false"`, body still `display: contents`, toggle still
+  `display: none`, rail still 653px with the filters and Copy link at full
+  height. The desktop reset neutralises the strip.
+- A/B on the desktop rail: forcing the wrapper to `display: grid; gap: 16px`
+  produced identical box numbers (rail 653px; filters top 105, Advanced
+  options 631, Copy link 694; results column left 411; first card page top
+  1857). Hiding it instead collapsed the rail to 17px. The wrapper is
+  layout-transparent by construction and by measurement.
+- Keyboard: focusing the strip and pressing Enter (trusted CDP key event)
+  flips `aria-expanded` false to true, body `display: grid`, and focus stays
+  on the button.
+- axe-core 3.5.6 (the version `jest-axe` pins) in the live page: **0
+  violations** on `/search` at 360 and 1280, dark and light. Incompletes:
+  9 `color-contrast` (aria-hidden CTA arrows, status glyphs and external-link
+  arrows plus fixed-overlay backgrounds axe cannot resolve) and 1
+  `identical-links-same-purpose`; both pre-date T12 and are not violations.
+  The light theme was applied with `documentElement.dataset.theme`, the same
+  path the theme toggle uses.
+- Screenshots in local temp only (not committed): collapsed, open and
+  post-submit at 360 dark, desktop at 1280 dark.
+
+### Verification
+
+- `npm run lint` clean.
+- `npm test`: 47 files, 396 tests pass (6 new: one desktop default in
+  `SearchPage.test.tsx`, five mobile behaviour plus one stylesheet contract in
+  `FilterRail.test.tsx`).
+- `VITE_API_BASE= npm run build` succeeds.
+- No router, App, trial sheet, API, backend, dependency or lockfile change.
+
+### Intended assertion updates
+
+- No existing `SearchPage` assertion changed. Because the body stays mounted,
+  every `getByLabelText`, submit and hash-restore test finds the same controls;
+  the desktop test is additive.
+- New coverage: desktop default (`aria-expanded="true"` where `matchMedia` is
+  absent), mobile start collapsed with the controls still in the DOM,
+  open/close with focus retained, active count and "a filter change does not
+  fold", submit folds, a second search folds again, and the CSS contract
+  (body hidden, `[data-open]` grid, collapsed hairline, desktop toggle hidden
+  and body `display: contents`).
+
+### Left alone / limits
+
+- No `resize` listener. CSS re-expands the rail at 1024px whatever
+  `filtersOpen` says; a later shrink keeps the last choice. One source of
+  truth beats a media-query listener.
+- The 400ms debounced live search counts as a search submission, so the rail
+  also folds when typing starts a search without Enter. Reopening is one tap
+  and loses no state.
+- `@media (max-width: 1023px)` leaves fractional widths between 1023px and
+  1024px with the body collapse but without the extra bottom hairline; the
+  desktop block starts at 1024px, matching the integer breakpoints used
+  elsewhere in the file.
+- Safari and Firefox were not exercised. `display: contents` on a plain
+  wrapper div is the only newer CSS feature used.
+- The browser pass used a local fixture API, not the live registry.

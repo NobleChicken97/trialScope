@@ -414,6 +414,27 @@ describe('SearchPage', () => {
 
     expect(screen.getByLabelText('Search clinical trials')).toHaveFocus()
   })
+
+  it('starts with the filter rail open where matchMedia is unavailable', async () => {
+    mockApi()
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByText('1,000')
+
+    // jsdom has no matchMedia, which is read as "desktop": the rail body is
+    // expanded, the toggle reflects that, and the controls are reachable.
+    const toggle = screen.getByRole('button', {
+      name: /^Filters No filters active$/,
+    })
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(toggle.closest('.filter-rail')).toHaveAttribute('data-open', 'true')
+    expect(document.getElementById('filter-rail-body')).toContainElement(
+      screen.getByLabelText('Status'),
+    )
+  })
 })
 
 describe('SearchPage result view', () => {
