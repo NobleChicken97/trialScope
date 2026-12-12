@@ -66,13 +66,17 @@ const REQUIRED_PROPERTIES: &[(&str, &[&str])] = &[
     ("MatchGroupEntry", &["explanation", "safety"]),
     ("SuggestResponse", &["suggestions", "took_ms", "safety"]),
     ("Suggestion", &["term", "source", "doc_freq"]),
-    ("StatsResponse", &["latency", "safety", "query_shapes"]),
+    (
+        "StatsResponse",
+        &["latency", "safety", "query_shapes", "events"],
+    ),
     (
         "Latency",
         &["p50_ms", "p95_ms", "p99_ms", "count", "buckets"],
     ),
     ("QueryShapes", &["total", "buckets"]),
     ("QueryShapeBucket", &["label", "count"]),
+    ("Events", &["trial_views", "match_requests"]),
 ];
 
 /// HTTP methods a path item may document.

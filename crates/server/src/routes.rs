@@ -30,7 +30,7 @@ use crate::SAFETY_STATEMENT;
 use crate::export;
 use crate::logging::{LogEvent, Logger, RequestContext};
 use crate::matching;
-use crate::metrics::{LatencySnapshot, QueryShapeSnapshot};
+use crate::metrics::{DemandSnapshot, LatencySnapshot, QueryShapeSnapshot};
 use crate::profile;
 use crate::rate_limit::{self, RateDecision, RateLimiter};
 use crate::search::{self, AttributeFilter, FilterMode, SearchResult, SexFilter};
@@ -241,6 +241,8 @@ pub struct StatsResponse {
     pub latency: LatencyResponse,
     /// Search demand by query length, aggregate only.
     pub query_shapes: QueryShapesResponse,
+    /// Successful trial views and match requests, aggregate only.
+    pub events: EventsResponse,
     /// Safety statement.
     pub safety: &'static str,
 }
@@ -281,6 +283,30 @@ impl From<QueryShapeSnapshot> for QueryShapesResponse {
                     count: bucket.count,
                 })
                 .collect(),
+        }
+    }
+}
+
+/// Aggregate demand events: successful trial views and match requests.
+///
+/// Abandonment proxies, not user tracking: two process-lifetime totals behind
+/// which there is no per-trial identifier, no profile, no query text, no IP
+/// address and no cookie. They say how many trial pages were served and how
+/// many matches were answered, never which trial or which person. Counts reset
+/// when the process restarts.
+#[derive(Debug, Serialize)]
+pub struct EventsResponse {
+    /// Trial detail requests that returned a record (HTTP 200).
+    pub trial_views: u64,
+    /// Match requests answered with a response (HTTP 200).
+    pub match_requests: u64,
+}
+
+impl From<DemandSnapshot> for EventsResponse {
+    fn from(snapshot: DemandSnapshot) -> Self {
+        Self {
+            trial_views: snapshot.trial_views,
+            match_requests: snapshot.match_requests,
         }
     }
 }
@@ -598,6 +624,7 @@ async fn match_handler(
     body: Bytes,
 ) -> Response {
     let state = shared.active();
+    // Operations counter: every attempt, including one rejected just below.
     state.metrics.match_request();
     if body.len() > matching::MAX_MATCH_BODY_BYTES {
         return bad_request(&format!(
@@ -632,6 +659,10 @@ async fn match_handler(
                     )
                     .field_u64("k", u64::try_from(outcome.k).unwrap_or(u64::MAX)),
             );
+            // Demand is counted only in this success arm: a rejected body, an
+            // oversized body or a failed match is not demand. Only the total
+            // reaches the registry, never a field of the profile.
+            state.metrics.match_success();
             Json(outcome.response).into_response()
         }
         Err(error) => server_error(&error.to_string()),
@@ -667,7 +698,7 @@ async fn trial_handler(
         Ok(None) => return not_found(&format!("unknown trial: {nct_id}")),
         Err(error) => return server_error(&error.to_string()),
     };
-    match serde_json::from_str::<Value>(&raw) {
+    let response = match serde_json::from_str::<Value>(&raw) {
         Ok(Value::Object(mut record)) => {
             record.insert(
                 "safety".to_owned(),
@@ -681,18 +712,23 @@ async fn trial_handler(
             Json(Value::Object(record)).into_response()
         }
         Ok(other) => Json(other).into_response(),
-        Err(error) => server_error(&format!("stored record is not valid JSON: {error}")),
-    }
+        Err(error) => return server_error(&format!("stored record is not valid JSON: {error}")),
+    };
+    // Demand is counted only here, where the record was found and served, so
+    // this is the 200 path: a 404 or a read/serialization error is not a view.
+    // Only the total is recorded; the NCT id is not part of the registry.
+    state.metrics.trial_view();
+    response
 }
 
 /// Stats handler: counts, index version, snapshot date, segment count, the
-/// latency summary of the request-duration histogram and the aggregate query
-/// shape of successful searches.
+/// latency summary of the request-duration histogram, the aggregate query
+/// shape of successful searches and the aggregate demand events.
 ///
-/// `query_shapes` is deliberately surveillance-free: six fixed counters by
-/// query length, with no query text, IP address, profile or per-user
-/// identifier anywhere in the response or the registry behind it. Counts last
-/// for the life of the process and reset on restart.
+/// `query_shapes` and `events` are deliberately surveillance-free: fixed
+/// counters and two totals, with no query text, IP address, profile, NCT id or
+/// per-user identifier anywhere in the response or the registry behind it.
+/// Counts last for the life of the process and reset on restart.
 async fn stats_handler(State(shared): State<Arc<ServerState>>) -> Json<StatsResponse> {
     let state = shared.active();
     Json(StatsResponse {
@@ -703,6 +739,11 @@ async fn stats_handler(State(shared): State<Arc<ServerState>>) -> Json<StatsResp
         segments: state.segments.len(),
         latency: state.metrics.latency_snapshot().into(),
         query_shapes: state.metrics.query_shape_snapshot().into(),
+        // Aggregate demand proxies, not user tracking: two process-lifetime
+        // totals of successful trial views and match requests. No per-trial
+        // or per-profile data is retained, and the numbers cannot be broken
+        // down by trial, profile, user or IP address.
+        events: state.metrics.demand_snapshot().into(),
         safety: SAFETY_STATEMENT,
     })
 }
@@ -1833,6 +1874,129 @@ mod tests {
             assert!(!value[field].is_null(), "stats lost {field}: {body}");
         }
         assert!(value["latency"]["buckets"].is_array(), "{body}");
+    }
+
+    /// `events` from `/api/v1/stats`: successful trial views and match
+    /// requests.
+    async fn demand_events(app: &Router) -> (u64, u64) {
+        let (status, body) = get(app, "/api/v1/stats").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let value: serde_json::Value = serde_json::from_str(&body).expect("stats JSON");
+        let events = &value["events"];
+        (
+            events["trial_views"].as_u64().expect("trial_views"),
+            events["match_requests"].as_u64().expect("match_requests"),
+        )
+    }
+
+    #[tokio::test]
+    async fn trial_views_count_only_served_records() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+
+        for nct_id in ["NCT00000001", "NCT00000002"] {
+            let (status, body) = get(&app, &format!("/api/v1/trial/{nct_id}")).await;
+            assert_eq!(status, StatusCode::OK, "{nct_id}: {body}");
+        }
+        // A missing trial and a malformed id never reach a record.
+        let (status, _) = get(&app, "/api/v1/trial/NCT99999999").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = get(&app, "/api/v1/trial/%FF").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        assert_eq!(demand_events(&app).await, (2, 0));
+    }
+
+    #[tokio::test]
+    async fn match_requests_count_only_answered_requests() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+        let body = serde_json::json!({
+            "age_years": 30,
+            "sex": "female",
+            "conditions": ["breast cancer"],
+        })
+        .to_string();
+
+        let (status, response) = post_json(&app, "/api/v1/match", &body).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+
+        // Invalid JSON, an invalid enum value and an oversized body all answer
+        // 400 before matching, so none of them is demand.
+        for rejected in [
+            "{not json".to_owned(),
+            r#"{"sex": "unknown-value"}"#.to_owned(),
+            serde_json::json!({ "notes": "a".repeat(matching::MAX_MATCH_BODY_BYTES) }).to_string(),
+        ] {
+            let (status, _) = post_json(&app, "/api/v1/match", &rejected).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+
+        assert_eq!(demand_events(&app).await, (0, 1));
+    }
+
+    #[tokio::test]
+    async fn stats_reports_events_as_aggregate_totals() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+
+        // Exact shape on a fresh process: two totals, nothing else.
+        let (status, body) = get(&app, "/api/v1/stats").await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_str(&body).expect("stats JSON");
+        assert_eq!(
+            value["events"],
+            serde_json::json!({"trial_views": 0, "match_requests": 0})
+        );
+        // Additive: every field the endpoint served before is still there.
+        for field in [
+            "documents",
+            "index_version",
+            "snapshot_date",
+            "terms",
+            "segments",
+            "latency",
+            "query_shapes",
+            "safety",
+        ] {
+            assert!(!value[field].is_null(), "stats lost {field}: {body}");
+        }
+
+        let (status, _) = get(&app, "/api/v1/trial/NCT00000001").await;
+        assert_eq!(status, StatusCode::OK);
+        let profile = serde_json::json!({ "age_years": 30 }).to_string();
+        let (status, _) = post_json(&app, "/api/v1/match", &profile).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, body) = get(&app, "/api/v1/stats").await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_str(&body).expect("stats JSON");
+        assert_eq!(
+            value["events"],
+            serde_json::json!({"trial_views": 1, "match_requests": 1})
+        );
+    }
+
+    #[tokio::test]
+    async fn demand_events_survive_an_index_reload() {
+        let (_dir, shared, pointer) = swap_fixture();
+        let app = router(Arc::clone(&shared));
+
+        let (status, _) = get(&app, "/api/v1/trial/NCT00000001").await;
+        assert_eq!(status, StatusCode::OK);
+        let profile = serde_json::json!({ "age_years": 30 }).to_string();
+        let (status, _) = post_json(&app, "/api/v1/match", &profile).await;
+        assert_eq!(status, StatusCode::OK);
+
+        std::fs::write(&pointer, "vB\n").expect("pointer");
+        let (status, body) =
+            post_with_header(&app, "/admin/reload", "x-admin-token", TEST_ADMIN_TOKEN).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(shared.index_version(), "B");
+
+        // The process-wide registry is carried across the swap, so the demand
+        // totals are not reset by a new index generation.
+        assert_eq!(demand_events(&app).await, (1, 1));
     }
 
     #[tokio::test]

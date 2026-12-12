@@ -1504,7 +1504,7 @@ components:
 
     StatsResponse:
       type: object
-      required: [documents, index_version, snapshot_date, terms, segments, latency, query_shapes, safety]
+      required: [documents, index_version, snapshot_date, terms, segments, latency, query_shapes, events, safety]
       properties:
         documents:
           type: integer
@@ -1528,6 +1528,8 @@ components:
           $ref: '#/components/schemas/Latency'
         query_shapes:
           $ref: '#/components/schemas/QueryShapes'
+        events:
+          $ref: '#/components/schemas/Events'
         safety:
           $ref: '#/components/schemas/Safety'
       example:
@@ -1557,6 +1559,9 @@ components:
               count: 20
             - label: '17+'
               count: 3
+        events:
+          trial_views: 87
+          match_requests: 12
         safety: Informational and educational project. Not a medical device and not medical advice.
 
     QueryShapes:
@@ -1620,6 +1625,41 @@ components:
       example:
         label: '3-4'
         count: 30
+
+    Events:
+      type: object
+      description: |
+        Aggregate demand events: how many trial detail pages were served with a
+        record and how many match requests were answered, as two totals for the
+        lifetime of the process.
+
+        Abandonment proxies for the 2026-12-13 court condition, not user
+        tracking: searches are measured by `QueryShapes`, and these totals show
+        whether a visitor proceeds from a search result to a trial page and from
+        a profile to a match. The server keeps no per-trial identifier, no
+        profile, no query text, no IP address and no cookie beside them, so a
+        count cannot be broken down by trial, profile, user or client. Both
+        count only successful (`200`) responses: a missing trial or a rejected
+        match body does not count. Counts reset when the process restarts.
+      required: [trial_views, match_requests]
+      properties:
+        trial_views:
+          type: integer
+          format: int64
+          minimum: 0
+          description: |
+            Trial detail requests that returned a record (HTTP 200), since
+            process start.
+        match_requests:
+          type: integer
+          format: int64
+          minimum: 0
+          description: |
+            Match requests answered with a response (HTTP 200), since process
+            start. Validation errors are not counted.
+      example:
+        trial_views: 87
+        match_requests: 12
 
     Latency:
       type: object

@@ -68,6 +68,24 @@ pub struct QueryShapeSnapshot {
     pub buckets: Vec<QueryShapeBucket>,
 }
 
+/// Aggregate demand events: successful trial-detail views and successful
+/// match requests, as two process-lifetime totals.
+///
+/// These are the abandonment proxies for the 2026-12-13 court condition:
+/// searches are measured by [`QueryShapeSnapshot`], and these two totals show
+/// whether a visitor proceeds from a result to a trial page and from a profile
+/// to a match. They are totals and nothing else: no query text, profile field,
+/// IP address, NCT id or per-user identifier is stored, and neither counter is
+/// keyed by anything, so no per-trial, per-profile or per-user figure can be
+/// recovered from them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DemandSnapshot {
+    /// Trial detail pages served with a record (HTTP 200).
+    pub trial_views: u64,
+    /// Match requests answered with a response (HTTP 200).
+    pub match_requests: u64,
+}
+
 /// Assumed page size for `/proc/self/statm`, in bytes.
 ///
 /// 4 KiB is the page size on the `x86_64` WSL2 target and on the common Linux
@@ -142,6 +160,21 @@ pub struct Metrics {
     /// starts and are lost on restart. They follow the other counters across
     /// an index swap because the registry itself is carried over.
     query_shapes: [AtomicU64; QUERY_SHAPE_BUCKETS.len()],
+    /// Successful trial-detail views, exposed as `events.trial_views`.
+    ///
+    /// Process-lifetime only, like the query-shape counters, and counted only
+    /// on HTTP 200: a missing trial (404) or a read error (500) is not a view.
+    /// Aggregate-only - no NCT id, IP address, profile or per-user identifier
+    /// is stored beside the total.
+    trial_views: AtomicU64,
+    /// Successful match requests, exposed as `events.match_requests`.
+    ///
+    /// Counted only on HTTP 200, so a rejected, malformed or oversized body is
+    /// not demand. Kept separate from the `match_requests_total` Prometheus
+    /// counter, which counts every attempt for operations. Aggregate-only - no
+    /// profile field, IP address or per-user identifier is stored beside the
+    /// total.
+    successful_matches: AtomicU64,
     /// Value of the `index_version{version}` info gauge; replaced on a hot
     /// index swap without resetting the counters above.
     index_version: RwLock<String>,
@@ -162,6 +195,8 @@ impl Metrics {
             cache_misses: AtomicU64::new(0),
             rate_limited: AtomicU64::new(0),
             query_shapes: std::array::from_fn(|_| AtomicU64::new(0)),
+            trial_views: AtomicU64::new(0),
+            successful_matches: AtomicU64::new(0),
             index_version: RwLock::new(index_version.into()),
         }
     }
@@ -260,6 +295,36 @@ impl Metrics {
             })
             .collect();
         QueryShapeSnapshot { total, buckets }
+    }
+
+    /// Counts one successful trial-detail view.
+    ///
+    /// Called from the trial handler only once the stored record was found and
+    /// serialized, i.e. on the HTTP 200 path. No NCT id is passed in, so none
+    /// can reach the registry.
+    pub fn trial_view(&self) {
+        self.trial_views.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts one match request that was answered with a response.
+    ///
+    /// Called from the match handler only after a profile passed validation
+    /// and produced a result, i.e. on the HTTP 200 path. The profile itself is
+    /// never passed in, so no field of it can reach the registry.
+    pub fn match_success(&self) {
+        self.successful_matches.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Aggregate demand events since process start.
+    ///
+    /// Two totals and nothing else: they say how many trial pages were served
+    /// and how many matches were answered, never which trial or whose profile.
+    #[must_use]
+    pub fn demand_snapshot(&self) -> DemandSnapshot {
+        DemandSnapshot {
+            trial_views: self.trial_views.load(Ordering::Relaxed),
+            match_requests: self.successful_matches.load(Ordering::Relaxed),
+        }
     }
 
     /// Latency summary of the request-duration histogram, aggregated over
@@ -520,7 +585,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::time::Duration;
 
-    use super::{DURATION_BUCKETS, Metrics, QUERY_SHAPE_BUCKETS, escape_label};
+    use super::{DURATION_BUCKETS, DemandSnapshot, Metrics, QUERY_SHAPE_BUCKETS, escape_label};
 
     /// One parsed exposition sample: name, labels and value.
     type Sample = (String, BTreeMap<String, String>, f64);
@@ -820,6 +885,26 @@ mod tests {
         let after = metrics.query_shape_snapshot();
         assert_eq!(after.total, 18);
         assert_eq!(after.buckets.last().map(|bucket| bucket.count), Some(2));
+    }
+
+    #[test]
+    fn demand_events_start_at_zero_and_count_independently() {
+        let metrics = Metrics::new("v-test");
+        let empty = metrics.demand_snapshot();
+        assert_eq!(empty.trial_views, 0);
+        assert_eq!(empty.match_requests, 0);
+
+        metrics.trial_view();
+        metrics.trial_view();
+        metrics.match_success();
+
+        assert_eq!(
+            metrics.demand_snapshot(),
+            DemandSnapshot {
+                trial_views: 2,
+                match_requests: 1,
+            }
+        );
     }
 
     #[test]
