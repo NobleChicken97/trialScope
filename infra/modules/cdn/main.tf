@@ -79,6 +79,33 @@ locals {
   ])
 }
 
+# SPA routing belongs to the site behavior only. A distribution-wide
+# custom_error_response used to rewrite 403/404 to index.html, which also
+# changed API 404s into HTML 200s. This viewer-request function rewrites only
+# extensionless paths on the default (S3) behavior; /api/* has no association,
+# so its status codes reach the client unchanged.
+resource "aws_cloudfront_function" "spa_rewrite" {
+  name    = "${var.name_prefix}-spa-rewrite"
+  runtime = "cloudfront-js-2.0"
+  comment = "Rewrite extensionless site paths to /index.html; leave /api untouched."
+  publish = true
+
+  code = <<-EOT
+    function handler(event) {
+      var request = event.request;
+      var uri = request.uri;
+      if (uri.startsWith('/api/')) {
+        return request;
+      }
+      var last = uri.substring(uri.lastIndexOf('/') + 1);
+      if (last.indexOf('.') === -1) {
+        request.uri = '/index.html';
+      }
+      return request;
+    }
+  EOT
+}
+
 resource "aws_cloudfront_distribution" "site" {
   enabled             = true
   is_ipv6_enabled     = true
@@ -114,6 +141,11 @@ resource "aws_cloudfront_distribution" "site" {
     compress                   = true
     cache_policy_id            = data.aws_cloudfront_cache_policy.optimized.id
     response_headers_policy_id = aws_cloudfront_response_headers_policy.site.id
+
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.spa_rewrite.arn
+    }
   }
 
   dynamic "ordered_cache_behavior" {
@@ -128,19 +160,6 @@ resource "aws_cloudfront_distribution" "site" {
       cache_policy_id          = data.aws_cloudfront_cache_policy.disabled.id
       origin_request_policy_id = data.aws_cloudfront_origin_request_policy.all_viewer.id
     }
-  }
-
-  # SPA routing: unknown paths fall back to index.html.
-  custom_error_response {
-    error_code         = 403
-    response_code      = 200
-    response_page_path = "/index.html"
-  }
-
-  custom_error_response {
-    error_code         = 404
-    response_code      = 200
-    response_page_path = "/index.html"
   }
 
   restrictions {
