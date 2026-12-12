@@ -3002,3 +3002,399 @@ rect.elig-node {
     display: none;
   }
 }
+
+/* T9 interaction and motion layer ----------------------------------------
+   One restrained pass, additive to the existing editorial grammar:
+   - every new animation and transition is authored inside
+     `prefers-reduced-motion: no-preference`; a reader who asks for reduced
+     motion gets the final state with no hidden content;
+   - transform, opacity and stroke-dashoffset only, so nothing reflows;
+   - one-shot only: no loop, no parallax, no scroll listener;
+   - the reveal layer is armed by `html.reveal-ready`, which the JS adds once
+     it is observing, so a no-JS reader never sees hidden content;
+   - accent discipline is unchanged: magenta stays on the CTA fill, the stat
+     band, key numbers, markers and focus. The new hover layers use ink and
+     hairlines. */
+
+/* CTA arrow: a real span, aria-hidden, nudged on hover and focus. */
+.cta-arrow {
+  display: inline-block;
+  margin-left: 0.4em;
+}
+
+/* Nav: the active page grows a 2px accent rule from the left instead of
+   swapping a border colour; the hover rule stays a 1px ink hairline. */
+.nav-link {
+  position: relative;
+}
+
+.nav-link::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--color-accent);
+  transform: scaleX(0);
+  transform-origin: left center;
+}
+
+.nav-link[aria-current='page'] {
+  border-bottom-color: transparent;
+}
+
+.nav-link[aria-current='page']::after {
+  transform: scaleX(1);
+}
+
+/* Disclosure marker: a caret that rotates when the details open. The
+   native triangle is removed so the rotation is the only marker. */
+details > summary {
+  list-style: none;
+}
+
+details > summary::-webkit-details-marker {
+  display: none;
+}
+
+details > summary::after {
+  content: '›';
+  display: inline-block;
+  margin-left: var(--space-2);
+  color: var(--color-text-subtle);
+}
+
+details[open] > summary::after {
+  transform: rotate(90deg);
+}
+
+/* Hero blueprint: a very low-contrast drafting grid, masked so it fades out
+   before the headline, plus four corner ticks on the text measure. Both are
+   decorative, pointer-transparent and cannot overflow (absolute, inset 0). */
+.hero {
+  position: relative;
+  isolation: isolate;
+}
+
+.hero::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, var(--color-border) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--color-border) 1px, transparent 1px);
+  background-size:
+    4rem 4rem,
+    4rem 4rem;
+  opacity: 0.28;
+  -webkit-mask-image: radial-gradient(
+    ellipse at 28% 42%,
+    #000 0%,
+    transparent 70%
+  );
+  mask-image: radial-gradient(ellipse at 28% 42%, #000 0%, transparent 70%);
+}
+
+.hero__inner {
+  position: relative;
+  isolation: isolate;
+}
+
+.hero__inner::before {
+  content: '';
+  position: absolute;
+  inset: calc(var(--space-4) * -1) var(--layout-gutter);
+  z-index: -1;
+  pointer-events: none;
+  background-image:
+    linear-gradient(var(--color-border-strong), var(--color-border-strong)),
+    linear-gradient(var(--color-border-strong), var(--color-border-strong)),
+    linear-gradient(var(--color-border-strong), var(--color-border-strong)),
+    linear-gradient(var(--color-border-strong), var(--color-border-strong)),
+    linear-gradient(var(--color-border-strong), var(--color-border-strong)),
+    linear-gradient(var(--color-border-strong), var(--color-border-strong)),
+    linear-gradient(var(--color-border-strong), var(--color-border-strong)),
+    linear-gradient(var(--color-border-strong), var(--color-border-strong));
+  background-repeat: no-repeat;
+  background-size:
+    1px 1.25rem,
+    1.25rem 1px,
+    1px 1.25rem,
+    1.25rem 1px,
+    1px 1.25rem,
+    1.25rem 1px,
+    1px 1.25rem,
+    1.25rem 1px;
+  background-position:
+    left top,
+    left top,
+    right top,
+    right top,
+    left bottom,
+    left bottom,
+    right bottom,
+    right bottom;
+  opacity: 0.45;
+}
+
+/* The stat band carries a magenta rule just above its edge; it sweeps in
+   from the left when the band enters view. */
+.stat-band {
+  position: relative;
+}
+
+.stat-band__rule {
+  position: absolute;
+  top: -2px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--color-accent);
+  transform-origin: left center;
+}
+
+/* Search empty state: a three-step editorial strip, not a marketing card. */
+.search-empty {
+  margin-top: var(--space-6);
+}
+
+.search-steps {
+  display: grid;
+  gap: var(--space-4);
+  margin: 0;
+  padding: var(--space-4) 0 0;
+  list-style: none;
+  border-top: var(--border-hairline);
+}
+
+.search-step {
+  display: grid;
+  gap: var(--space-1);
+  align-content: start;
+  min-width: 0;
+}
+
+.search-step__index {
+  margin: 0;
+  color: var(--color-accent-text);
+}
+
+.search-step__title {
+  margin: 0;
+  font-size: 1.05rem;
+  letter-spacing: var(--tracking-heading);
+}
+
+.search-step__text {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-small);
+}
+
+.search-empty__links {
+  margin: var(--space-4) 0 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-small);
+}
+
+/* Keyboard hint: the field shortcut is shown from tablet width up, where
+   there is room beside the hint line. */
+.search-kbd {
+  display: none;
+}
+
+.search-kbd kbd {
+  padding: 0 0.3em;
+  border: var(--border-hairline-strong);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-2);
+  font-family: var(--font-mono);
+  font-size: 0.95em;
+  letter-spacing: 0.04em;
+}
+
+@media (min-width: 768px) {
+  .search-steps {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-6);
+  }
+
+  .search-kbd {
+    display: inline;
+  }
+}
+
+/* The motion layer itself. Nothing below this line runs unless the reader
+   allows motion; the reduce switch in styles/base.css is the second gate. */
+@media (prefers-reduced-motion: no-preference) {
+  /* Route change: a 180ms fade and 4px rise around the page content only.
+     The header and footer sit outside .route-frame and never animate. */
+  .route-frame {
+    animation: route-enter 180ms var(--ease-out) backwards;
+  }
+
+  @keyframes route-enter {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  .nav-link::after {
+    transition: transform 200ms var(--ease-out);
+  }
+
+  .cta-arrow {
+    transition: transform 160ms var(--ease-out);
+  }
+
+  .cta:hover .cta-arrow,
+  .cta:focus-visible .cta-arrow,
+  .cta-pill:hover .cta-arrow,
+  .cta-pill:focus-visible .cta-arrow {
+    transform: translateX(2px);
+  }
+
+  /* A pressed control moves 1px, the smallest acknowledgement of the click. */
+  button:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  /* Chips, sort and filter controls change state without a jump. */
+  .active-chip,
+  .active-chip__remove,
+  .clear-filters,
+  .export-button,
+  .filter select,
+  .filter input,
+  .results-header__sort,
+  .criteria-toggle,
+  .link-button {
+    transition:
+      background-color var(--duration-fast) var(--ease-standard),
+      border-color var(--duration-fast) var(--ease-standard),
+      color var(--duration-fast) var(--ease-standard);
+  }
+
+  details > summary::after {
+    transition: transform 160ms var(--ease-standard);
+  }
+
+  /* Results: an eight-step staggered entrance on a new result set only
+     (SearchPage compares the nct_id signature), capped at 154ms of delay. */
+  .results[data-animate='true'] .result-card {
+    animation: result-enter 240ms var(--ease-out) backwards;
+    animation-delay: calc(var(--enter-index, 0) * 22ms);
+  }
+
+  @keyframes result-enter {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  /* Hover lift: 2px, with the hairline above the row strengthening. A row
+     that contains focus lifts too, so the pointer is not the only cue. */
+  .result-card {
+    transition:
+      transform var(--duration-fast) var(--ease-standard),
+      border-color var(--duration-fast) var(--ease-standard);
+  }
+
+  .result-card:hover,
+  .result-card:focus-within {
+    transform: translateY(-2px);
+    border-top-color: var(--color-border-strong);
+  }
+
+  /* Scroll reveal. Only elements the observer owns move; the hidden state
+     exists only while html.reveal-ready is set and never wins over a
+     revealed element. */
+  html.reveal-ready [data-reveal=''] {
+    transition:
+      opacity 240ms var(--ease-out),
+      transform 240ms var(--ease-out);
+  }
+
+  html.reveal-ready [data-reveal='']:not(.is-inview) {
+    opacity: 0;
+    transform: translateY(0.5rem);
+  }
+
+  html.reveal-ready [data-reveal=''].is-inview {
+    opacity: 1;
+    transform: none;
+  }
+
+  /* Schematics: connectors draw once (900ms, pathLength=1), labels fade in
+     after the stroke. Both are stroke/opacity only; geometry never moves. */
+  html.reveal-ready [data-reveal='draw'] .schematic-draw,
+  html.reveal-ready [data-reveal='draw'] .pipeline-draw {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+  }
+
+  html.reveal-ready [data-reveal='draw'].is-inview .schematic-draw,
+  html.reveal-ready [data-reveal='draw'].is-inview .pipeline-draw {
+    stroke-dashoffset: 0;
+    animation: schematic-draw 900ms var(--ease-standard) forwards;
+  }
+
+  html.reveal-ready [data-reveal='draw']:not(.is-inview) svg text {
+    opacity: 0;
+  }
+
+  html.reveal-ready [data-reveal='draw'].is-inview svg text {
+    animation: schematic-label 260ms var(--ease-out) 900ms backwards;
+  }
+
+  @keyframes schematic-draw {
+    from {
+      stroke-dashoffset: 1;
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+
+  @keyframes schematic-label {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  html.reveal-ready .stat-band[data-reveal='rule']:not(.is-inview)
+    .stat-band__rule {
+    transform: scaleX(0);
+  }
+
+  html.reveal-ready
+    .stat-band[data-reveal='rule'].is-inview
+    .stat-band__rule {
+    animation: rule-sweep 320ms var(--ease-out) backwards;
+  }
+
+  @keyframes rule-sweep {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
+    }
+  }
+}

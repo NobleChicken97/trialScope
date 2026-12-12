@@ -12,6 +12,8 @@ import {
   writeHashParams,
 } from '../lib/urlstate'
 import type { SearchUrlState } from '../lib/urlstate'
+import { routeHref } from '../lib/router'
+import { useReveal } from '../lib/reveal'
 import { AdvancedOptions } from './AdvancedOptions'
 import { CopyLinkButton } from './CopyLinkButton'
 import { Filters } from './Filters'
@@ -70,8 +72,15 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
   /** Format of the export in flight, if any. */
   const [exporting, setExporting] = useState<SearchFormat | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
+  /** True when a new response has a different result set, so only genuinely
+   *  new results play the staggered entrance. */
+  const [animateResults, setAnimateResults] = useState(false)
   const inFlight = useRef<AbortController | null>(null)
+  const resultSignature = useRef('')
   const effectiveQuery = composeQuery(query, filters)
+  // New result sets mount new revealed elements (and remove the empty
+  // state), so observe whatever the response render put on the page.
+  useReveal([response])
   const runSearch = useCallback(
     async (
       nextQuery: string,
@@ -105,6 +114,9 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
           nextOptions,
         )
         setResponse(next)
+        const signature = next.results.map((result) => result.nct_id).join('|')
+        setAnimateResults(signature !== resultSignature.current)
+        resultSignature.current = signature
       } catch (caught) {
         if (isAbortError(caught)) return
         // The reranker is optional on the server: a 400 while it was
@@ -194,14 +206,31 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
     }
   }
   /** Focuses the search field; the hero's primary call to action. */
-  function focusSearchField() {
+  const focusSearchField = useCallback(() => {
     const input = document.getElementById('trial-search')
     if (!(input instanceof HTMLElement)) return
     input.focus()
     // jsdom has no layout, so scrollIntoView is absent there; a browser
     // centres the field under the sticky header when it is supported.
     input.scrollIntoView?.({ block: 'center' })
-  }
+  }, [])
+  // `/` jumps to the search field from anywhere on the page, but never
+  // steals the key from a field the reader is already typing in.
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== '/' || event.defaultPrevented) return
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      const target = event.target
+      if (target instanceof HTMLElement) {
+        if (target.isContentEditable) return
+        if (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
+      }
+      event.preventDefault()
+      focusSearchField()
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [focusSearchField])
   return (
     <>
       <Hero onSearch={focusSearchField} />
@@ -288,6 +317,38 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
                 <p>{error}</p>
               </div>
             )}
+            {!loading && response === null && !error && (
+              <div className="search-empty">
+                <ol className="search-steps" data-reveal="">
+                  <li className="search-step">
+                    <p className="mono-label search-step__index">01</p>
+                    <h3 className="search-step__title">Search the registry</h3>
+                    <p className="search-step__text">
+                      A condition, an intervention, or an NCT ID.
+                    </p>
+                  </li>
+                  <li className="search-step">
+                    <p className="mono-label search-step__index">02</p>
+                    <h3 className="search-step__title">Read the ranked studies</h3>
+                    <p className="search-step__text">
+                      Status, phase and the terms that matched.
+                    </p>
+                  </li>
+                  <li className="search-step">
+                    <p className="mono-label search-step__index">03</p>
+                    <h3 className="search-step__title">Check eligibility</h3>
+                    <p className="search-step__text">
+                      Criterion-level verdicts, including unknown.
+                    </p>
+                  </li>
+                </ol>
+                <p className="search-empty__links">
+                  Read <a href={routeHref('about')}>how TrialScope works</a>, or{' '}
+                  <a href={routeHref('match')}>check a profile</a> against trial
+                  criteria.
+                </p>
+              </div>
+            )}
             {response && results.length === 0 && !loading && (
               <div className="results-empty">
                 <p className="mono-label results-empty__label">No matches</p>
@@ -301,7 +362,11 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
             )}
             {loading && <ResultsSkeleton />}
             {!loading && results.length > 0 && (
-              <section className="results" aria-label="Search results">
+              <section
+                className="results"
+                aria-label="Search results"
+                data-animate={animateResults ? 'true' : undefined}
+              >
                 {results.map((result, index) => (
                   <ResultCard
                     key={result.nct_id}

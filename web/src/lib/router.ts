@@ -1,9 +1,16 @@
 /**
- * Tiny hash-based router.
+ * Tiny path router.
  *
- * Hash URLs (`#/match`) need no server rewrite rules, work from a static
- * file host and keep back/forward working, so no router dependency is
- * needed for three pages.
+ * Pages have clean URLs (`/`, `/search`, `/match`, `/about`) so a crawler
+ * and a shared link both address the page itself. Page state (query,
+ * filters, match profile) stays in the URL fragment — `/search#q=diabetes` —
+ * because a fragment is never sent to the server and the project's privacy
+ * rule forbids profile or health text in request logs.
+ *
+ * Old hash links (`#/match`, `#/search?q=...`) are still accepted: the
+ * router resolves them and replaces the history entry with the clean URL,
+ * moving any state into the fragment. `replaceState` fires no event, so the
+ * migration cannot loop.
  */
 import { useEffect, useState } from 'react'
 
@@ -20,36 +27,123 @@ export const ROUTE_LABELS: Record<Route, string> = {
   about: 'About',
 }
 
-/** Hash href of a route. */
+/** Clean path of each route; the search page is the site root. */
+const ROUTE_PATHS: Record<Route, string> = {
+  search: '/',
+  match: '/match',
+  about: '/about',
+}
+
+/** Paths that resolve to a route, including the `/search` state alias. */
+const PATH_ROUTES: Record<string, Route> = {
+  '/': 'search',
+  '/search': 'search',
+  '/match': 'match',
+  '/about': 'about',
+}
+
+/** Event dispatched after an in-app navigation, so `useRoute` can sync. */
+export const NAVIGATE_EVENT = 'trialscope:navigate'
+
+/** Clean href of a route. */
 export function routeHref(route: Route): string {
-  return `#/${route}`
+  return ROUTE_PATHS[route]
+}
+
+/** Pushes (or replaces) a same-origin path and notifies `useRoute`. */
+export function navigate(
+  href: string,
+  options: { replace?: boolean } = {},
+): void {
+  if (options.replace) {
+    window.history.replaceState(null, '', href)
+  } else {
+    window.history.pushState(null, '', href)
+  }
+  window.dispatchEvent(new Event(NAVIGATE_EVENT))
+}
+
+/** Maps a pathname to a route; unknown paths fall back to search. */
+export function routeFromPath(pathname: string): Route {
+  const path = pathname.replace(/\/+$/, '') || '/'
+  return PATH_ROUTES[path] ?? 'search'
 }
 
 /**
- * Maps a location hash to a route.
- *
- * Accepts `#/match`, `#match` and `#/match/anything`; an empty or unknown
- * hash falls back to the search page.
+ * Route named by a legacy `#/match` hash, or `null` when the hash is page
+ * state (`#q=...`, `#p=...`) rather than a route.
  */
-export function parseRoute(hash: string): Route {
-  const name = hash.replace(/^#\/?/, '').split(/[/?]/)[0]
-  return (ROUTES as readonly string[]).includes(name)
-    ? (name as Route)
-    : 'search'
+export function legacyRouteFromHash(hash: string): Route | null {
+  if (!hash.startsWith('#/')) return null
+  const name = hash.slice(2).split(/[/?]/)[0]
+  return (ROUTES as readonly string[]).includes(name) ? (name as Route) : null
 }
 
-/** Current hash route, kept in sync with back/forward navigation. */
+/**
+ * Resolves a route from the pathname, accepting a legacy route hash when the
+ * pathname is the site root (where every pre-clean-URL link pointed).
+ */
+export function parseRoute(pathname: string, hash = ''): Route {
+  const legacy = legacyRouteFromHash(hash)
+  if (legacy !== null && (pathname === '/' || pathname === '/search')) {
+    return legacy
+  }
+  return routeFromPath(pathname)
+}
+
+/**
+ * The clean URL that a legacy hash route should become, or `null` when the
+ * current URL needs no migration. State parameters keep their position
+ * behind the fragment: `#/search?q=x` -> `/search#q=x`.
+ */
+export function legacyCleanUrl(
+  pathname: string,
+  hash: string,
+): string | null {
+  const route = legacyRouteFromHash(hash)
+  if (route === null) return null
+  if (pathname !== '/' && pathname !== '/search') return null
+  const question = hash.indexOf('?')
+  const state = question === -1 ? '' : hash.slice(question + 1)
+  const path = route === 'search' ? '/search' : ROUTE_PATHS[route]
+  return state === '' ? path : `${path}#${state}`
+}
+
+/** Route of the current document, before any legacy migration. */
+function currentRoute(): Route {
+  return parseRoute(window.location.pathname, window.location.hash)
+}
+
+/**
+ * Current route, kept in sync with back/forward navigation and with the
+ * app's own `navigate` helper.
+ *
+ * A `hashchange` that only edits page state does not change the route and so
+ * does not re-render the page; a legacy route hash is migrated in place.
+ */
 export function useRoute(): Route {
   const [route, setRoute] = useState<Route>(() =>
-    parseRoute(window.location.hash),
+    typeof window === 'undefined' ? 'search' : currentRoute(),
   )
 
   useEffect(() => {
-    function handleHashChange() {
-      setRoute(parseRoute(window.location.hash))
+    function sync() {
+      const clean = legacyCleanUrl(window.location.pathname, window.location.hash)
+      if (clean !== null) {
+        window.history.replaceState(null, '', clean)
+      }
+      setRoute(currentRoute())
     }
-    window.addEventListener('hashchange', handleHashChange)
-    return () => window.removeEventListener('hashchange', handleHashChange)
+    window.addEventListener('popstate', sync)
+    window.addEventListener('hashchange', sync)
+    window.addEventListener(NAVIGATE_EVENT, sync)
+    // Normalise a legacy link on first load, before any shared state is read.
+    sync()
+    return () => {
+      window.removeEventListener('popstate', sync)
+      window.removeEventListener('hashchange', sync)
+      window.removeEventListener(NAVIGATE_EVENT, sync)
+    }
   }, [])
 
   return route

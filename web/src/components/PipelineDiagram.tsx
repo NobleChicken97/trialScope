@@ -89,13 +89,15 @@ function FlowArrow({
     <g>
       <path
         d={`M${x1} ${y} H${x2 - 6}`}
-        className="pipeline-line"
+        className="pipeline-line pipeline-draw"
         fill="none"
+        pathLength={1}
       />
       <path
         d={`M${x2 - 6} ${y - 5} L${x2} ${y} L${x2 - 6} ${y + 5}`}
-        className="pipeline-line"
+        className="pipeline-line pipeline-draw"
         fill="none"
+        pathLength={1}
       />
       <text
         x={(x1 + x2) / 2}
@@ -348,8 +350,12 @@ function NarrowDiagram() {
           though each stage is a separate drawing. */}
       {[132, 244, 356].map((y) => (
         <g key={`flow-${y}`} className="pipeline-line">
-          <path d={`M340 ${y} V${y + 22}`} />
-          <path d={`M335 ${y + 17} L340 ${y + 22} L345 ${y + 17}`} />
+          <path d={`M340 ${y} V${y + 22}`} className="pipeline-draw" pathLength={1} />
+          <path
+            d={`M335 ${y + 17} L340 ${y + 22} L345 ${y + 17}`}
+            className="pipeline-draw"
+            pathLength={1}
+          />
         </g>
       ))}
 
@@ -383,7 +389,7 @@ function NarrowDiagram() {
 /** The two schematic variants; the page stylesheet shows one at a time. */
 export function PipelineDiagram() {
   return (
-    <div className="pipeline-figure">
+    <div className="pipeline-figure" data-reveal="draw">
       <WideDiagram />
       <NarrowDiagram />
     </div>

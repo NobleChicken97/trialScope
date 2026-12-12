@@ -263,7 +263,8 @@ describe('SearchPage', () => {
 
     expect(writeText).toHaveBeenCalledTimes(1)
     const copied = writeText.mock.calls[0][0] as string
-    expect(copied).toContain('#/search?q=diabetes')
+    expect(copied).toContain('/search#q=diabetes')
+    expect(copied).not.toContain('?q=')
     expect(await screen.findByText('Link copied.')).toBeInTheDocument()
   })
 
@@ -278,6 +279,39 @@ describe('SearchPage', () => {
 
     const disclosure = screen.getByText('Advanced options').closest('details')
     expect(disclosure).not.toHaveAttribute('open')
+  })
+
+  it('focuses the search field with the / shortcut outside an input', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByText('1,000')
+
+    await user.keyboard('/')
+
+    expect(screen.getByLabelText('Search clinical trials')).toHaveFocus()
+  })
+
+  it('does not steal a slash typed inside the search field', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByText('1,000')
+
+    const input = screen.getByLabelText('Search clinical trials')
+    await user.click(input)
+    await user.keyboard('/')
+
+    expect(input).toHaveFocus()
+    expect(input).toHaveValue('/')
   })
 
   it('composes the rerank, expand and sort controls into the request', async () => {

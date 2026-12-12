@@ -1,12 +1,14 @@
 /**
- * State <-> hash URL serialization for the search and match pages.
+ * State <-> URL fragment serialization for the search and match pages.
  *
- * The app is a static build behind a hash router, so shareable page state
- * lives after the `?` of the hash:
+ * Pages have clean paths, and shareable page state lives in the fragment so
+ * it is never sent to CloudFront, S3 or the API logs:
  *
- * - search: `#/search?q=diabetes&status=RECRUITING&phase=PHASE3&country=India&age_years=40&sex=female&k=10&rerank=1&expand=1&sort=start_date`
- * - match:  `#/match?p={"a":45,"s":"female","c":["breast cancer"]}` (compact JSON)
+ * - search: `/search#q=diabetes&status=RECRUITING&phase=PHASE3&country=India&age_years=40&sex=female&k=10&rerank=1&expand=1&sort=start_date`
+ * - match:  `/match#p={"a":45,"s":"female","c":["breast cancer"]}` (compact JSON)
  *
+ * The pre-clean-URL shapes (`#/search?q=...`, `#/match?p=...`) are still
+ * parsed; the router migrates them to the clean path with the same fragment.
  * Parsing is defensive: unknown parameters, malformed JSON and values of the
  * wrong shape are dropped, and absent fields fall back to the page defaults.
  */
@@ -76,28 +78,52 @@ interface CompactMatchProfile {
   n?: string
 }
 
-/** Query parameters of a hash URL (`#/search?q=x` -> `q=x`). */
-export function hashParams(hash: string): URLSearchParams {
-  const index = hash.indexOf('?')
-  return new URLSearchParams(index === -1 ? '' : hash.slice(index + 1))
+/** Path used when a route carries page state in its fragment. */
+const STATE_PATHS: Record<'search' | 'match' | 'about', string> = {
+  search: '/search',
+  match: '/match',
+  about: '/about',
+}
+
+/** Canonical path used when a route carries no state. */
+const EMPTY_PATHS: Record<'search' | 'match' | 'about', string> = {
+  search: '/',
+  match: '/match',
+  about: '/about',
 }
 
 /**
- * Replaces the current history entry with `#/route?params`.
+ * Query parameters of a URL fragment.
  *
- * `replaceState` does not fire `hashchange`, so the page that wrote the URL
- * is not notified about its own write.
+ * Accepts the current `#q=x&...` shape and the legacy `#/search?q=x&...`
+ * shape; a bare legacy route (`#/match`) carries no state and yields an
+ * empty set.
+ */
+export function hashParams(hash: string): URLSearchParams {
+  const question = hash.indexOf('?')
+  if (question !== -1) return new URLSearchParams(hash.slice(question + 1))
+  const raw = hash.replace(/^#/, '')
+  if (raw === '' || raw.startsWith('/')) return new URLSearchParams()
+  return new URLSearchParams(raw)
+}
+
+/**
+ * Replaces the current history entry with the clean route path and its
+ * state fragment (`/search#q=...`); an empty state keeps the canonical path
+ * (`/` for search, `/match`, `/about`).
+ *
+ * `replaceState` does not fire `hashchange` or `popstate`, so the page that
+ * wrote the URL is not notified about its own write and the route does not
+ * remount.
  */
 export function writeHashParams(
   route: 'search' | 'match' | 'about',
   params: URLSearchParams,
 ): void {
   const query = params.toString()
-  window.history.replaceState(
-    null,
-    '',
-    `#/${route}${query === '' ? '' : `?${query}`}`,
-  )
+  const target =
+    query === '' ? EMPTY_PATHS[route] : `${STATE_PATHS[route]}#${query}`
+  window.history.replaceState(null, '', target)
 }
 
 /** Keeps only values the corresponding control could have produced. */

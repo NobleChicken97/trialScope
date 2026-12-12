@@ -11,6 +11,7 @@ import {
   HERO_LINE_TWO,
   HERO_STATS,
 } from '../lib/heroCopy'
+import { routeHref } from '../lib/router'
 import { PipelineDiagram } from './PipelineDiagram'
 
 interface HeroProps {
@@ -36,8 +37,11 @@ export function Hero({ onSearch }: HeroProps) {
           <div className="hero__actions">
             <button type="button" className="cta" onClick={onSearch}>
               Search trials
+              <span className="cta-arrow" aria-hidden="true">
+                →
+              </span>
             </button>
-            <a className="cta-secondary" href="#/about">
+            <a className="cta-secondary" href={routeHref('about')}>
               How it works
             </a>
           </div>
@@ -56,7 +60,12 @@ export function Hero({ onSearch }: HeroProps) {
         </div>
       </section>
 
-      <section className="stat-band" aria-labelledby="stat-band-heading">
+      <section
+        className="stat-band"
+        aria-labelledby="stat-band-heading"
+        data-reveal="rule"
+      >
+        <div className="stat-band__rule" aria-hidden="true" />
         <div className="container">
           <h2 id="stat-band-heading" className="visually-hidden">
             Measured performance

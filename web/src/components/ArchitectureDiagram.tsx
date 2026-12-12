@@ -80,7 +80,10 @@ function Arrow({ d, dashed = false, markerId = 'arch-arrowhead' }: ArrowProps) {
       <path
         d={d}
         markerEnd={`url(#${markerId})`}
-        className={dashed ? 'arch-line arch-line--dashed' : 'arch-line'}
+        className={
+          dashed ? 'arch-line arch-line--dashed' : 'arch-line schematic-draw'
+        }
+        pathLength={dashed ? undefined : 1}
       />
     </g>
   )
@@ -366,7 +369,7 @@ function NarrowArchitecture() {
 /** The two schematic variants; the page stylesheet shows one at a time. */
 export function ArchitectureDiagram() {
   return (
-    <figure className="architecture-figure">
+    <figure className="architecture-figure" data-reveal="draw">
       <WideArchitecture />
       <NarrowArchitecture />
       <figcaption className="architecture-caption">

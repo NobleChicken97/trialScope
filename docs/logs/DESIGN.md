@@ -1098,3 +1098,207 @@ Accent was removed from body-like text and section metadata:
 - Not re-verified: print output for the new Match and criteria figures; a
   live Rust API and real corpus (fixtures were used for browser data); Safari
   and Firefox rendering.
+
+# Design track T9: clean URLs, restrained motion and SEO polish
+
+- Date: 2026-12-12
+- Repo: /root/projects/trialscope (WSL2 Ubuntu, audited from Windows headless
+  Chrome 158)
+- Scope: `web/index.html`, `web/src/App.tsx`, the router and URL-state
+  modules, `Hero`, `SearchPage`/`SearchBar`, `ResultCard`, `SuggestInput`,
+  `TrialDetail`, `AboutPage`, the four schematics, `lib/theme.ts`, and the
+  stylesheets plus tests. Icons, `og-image.png`, `site.webmanifest`,
+  `robots.txt` and `sitemap.xml` already existed and were referenced, not
+  regenerated. No API, Python, Rust, infra or benchmark change; no new
+  dependency and no commit.
+
+## Clean URLs, with state kept in the fragment
+
+Pages are now addressed by path: `/`, `/search`, `/match`, `/about`.
+
+- `routeHref` returns `/`, `/match`, `/about`; `parseRoute(pathname, hash)`
+  maps the pathname (trailing slash accepted, `/search` as a search alias)
+  and only falls back to a legacy `#/match` hash on the root.
+- Page state (query, filters, match profile) stays in the URL fragment:
+  `/search#q=diabetes&status=RECRUITING`, `/match#p=...`. The fragment is
+  never sent to CloudFront, S3 or the API logs; moving the state to a path
+  query would have put search terms and a compact health profile into
+  request logs, which the privacy rule forbids.
+- `writeHashParams` now writes the clean path and `#params`; an empty state
+  keeps the canonical path (`/`, `/match`, `/about`). `hashParams` accepts
+  `#q=...` and still parses the old `#/search?q=...` shape.
+- Legacy links migrate in place with `history.replaceState`
+  (`#/match?p=...` -> `/match#p=...`, `#/search?q=...` -> `/search#q=...`),
+  so there is no redirect loop and the back stack is not polluted.
+- `useRoute` listens to `popstate` and the internal `trialscope:navigate`
+  event; a `hashchange` that only edits state leaves the route and the page
+  mounted. `navigate()` pushes a path and emits the event.
+- `App` has one delegated click handler for same-origin `<a href="/...">`
+  links without `target`, `download` or modifier keys. It calls
+  `preventDefault` and `navigate`, so the header, Hero's `How it works`, the
+  footer links and the sheet's "Return to results" all work without a page
+  load while remaining real anchors. Re-clicking the current route only
+  scrolls to the top and never drops the visible state fragment.
+
+## Per-route metadata
+
+`web/src/lib/meta.ts` holds the route table and pure `applyPageMeta`, plus a
+`usePageMeta(route)` hook used once in `App`.
+
+| Route | Title | Canonical |
+| --- | --- | --- |
+| `/` | `TrialScope - Search clinical trials` | `https://trialscope.noblechicken.me/` |
+| `/match` | `Check trial eligibility - TrialScope` | `https://trialscope.noblechicken.me/match` |
+| `/about` | `How TrialScope works - TrialScope` | `https://trialscope.noblechicken.me/about` |
+
+Each route has a unique description (the search description is the static
+one). The hook updates `document.title`, `meta[name=description]`,
+`link[rel=canonical]`, `og:title`, `og:description`, `og:url`,
+`twitter:title` and `twitter:description`, reusing existing tags and adding
+missing ones. Canonical and `og:url` never include the fragment.
+
+`web/index.html` carries the production head before React runs: 57-character
+title, the exact description, canonical, `robots`, the full icon set, the
+two OS-driven theme colours, Open Graph, Twitter `summary_large_image`, and
+a schema.org `@graph` with `WebSite` and `SoftwareApplication` (no rating,
+publisher or author claimed). The `<noscript>` sentence sits before the app
+shell, not over it.
+
+## Motion system
+
+Rules: transform/opacity (and `stroke-dashoffset`) only, every new animation
+or transition inside `prefers-reduced-motion: no-preference`, one-shot, no
+scroll listener, no layout property animated.
+
+- `web/src/lib/reveal.ts`: `IntersectionObserver` adds `is-inview` to
+  `[data-reveal]`. The hidden state is armed by `html.reveal-ready`, added
+  only when the observer exists, so a no-JS reader is never given opacity 0.
+  Without `IntersectionObserver` (jsdom) everything is revealed at once.
+  Plain editorial blocks already on screen are marked before the class is
+  armed, so a route change never fades out visible content; schematics keep
+  their one-shot entrance. `App` re-observes on route and trial-sheet
+  changes, and `SearchPage`/`TrialDetail` re-observe when a response or the
+  trial record mounts new revealed elements.
+- Route change: `.route-frame` (keyed by route) runs a 180ms opacity/4px
+  rise. Header and footer are outside it and do not animate.
+- Results: `.results[data-animate='true']` staggers the first eight rows at
+  22ms steps, 240ms each. `SearchPage` compares an nct_id signature and turns
+  the animation off when a new response has the same result set. Hover or
+  focus-within lifts a row 2px and strengthens its top hairline over 120ms.
+- Hero: the existing `hero-rise` stays. A masked, low-contrast drafting grid
+  (`.hero::before`) and four corner ticks (`.hero__inner::before`) sit behind
+  the text without extending past the gutter (0px overflow at 360). The stat
+  band's magenta rule sweeps in with a 320ms `scaleX`, and the pipeline
+  connectors draw once over 900ms using `pathLength="1"`; SVG labels fade in
+  at 900ms, after the stroke, not before.
+- EligibilityFlow, CriteriaSchematic and ArchitectureDiagram use the same
+  draw/fade reveal. Their `role="img"`, `<title>` and `<desc>` are unchanged.
+- Micro-interactions: the active nav rule grows from the left with a 200ms
+  transform, the CTA arrow nudges 2px, buttons press 1px, chips/sort/filter
+  controls transition colours over 120ms, and `<details>` summaries rotate a
+  caret. `aria-current="page"` still marks the active page; the underline now
+  makes it unmistakable.
+
+## Intuitiveness
+
+- `/` focuses `#trial-search` from anywhere outside an input, textarea,
+  select or contenteditable; a `kbd` hint appears beside the field from
+  768px up. Escape behaviour is unchanged (it closes the suggestion list and
+  keeps typed text).
+- The initial search state now has a compact three-step strip (01 search
+  the registry, 02 read the ranked studies, 03 check eligibility) with text
+  links to `/about` and `/match`. It is ruled editorial text, not a card, and
+  makes no data call.
+- The result count already had a polite live region in `ResultsHeader`; it
+  is unchanged.
+- The suggest combobox now opens only while focused (`aria-expanded` follows
+  focus) and declares `aria-owns` while open. Axe flagged the old
+  `aria-expanded="true"` with no owned listbox when a restored query opened
+  the popup before focus; the browser audit now reports 0 violations.
+
+## Icons and browser chrome
+
+`index.html` references the existing set without touching its bytes:
+`favicon.ico` (32), `favicon.svg`, `favicon-32.png`, `favicon-16.png`,
+`apple-touch-icon.png` (180), `safari-pinned-tab.svg` (`#ff2d78`),
+`site.webmanifest`. Two `theme-color` tags cover dark `#0a0a0c` and light
+`#f4f1e9` for a no-JS first visit; once the theme resolves,
+`applyThemeColor` keeps one active tag (no media query) and `ThemeToggle`
+updates it, so mobile browser chrome matches the chosen palette.
+
+### Files touched
+
+- `web/index.html`
+- `web/src/App.tsx`, `web/src/App.test.tsx`
+- `web/src/lib/router.ts`, `router.test.ts`, `router.test.tsx`
+- `web/src/lib/urlstate.ts`, `urlstate.test.ts`
+- `web/src/lib/meta.ts`, `meta.test.ts`
+- `web/src/lib/reveal.ts`, `reveal.test.tsx`
+- `web/src/lib/seo.test.ts`, `web/src/lib/theme.ts`
+- `web/src/components/Hero.tsx`, `Hero.test.tsx`, `PipelineDiagram.tsx`
+- `web/src/components/SearchPage.tsx`, `SearchPage.test.tsx`, `SearchBar.tsx`
+- `web/src/components/ResultCard.tsx`, `SuggestInput.tsx`
+- `web/src/components/TrialDetail.tsx`, `TrialDetailRedesign.test.tsx`
+- `web/src/components/AboutPage.tsx`, `ArchitectureDiagram.tsx`
+- `web/src/components/EligibilityFlow.tsx`, `CriteriaSchematic.tsx`
+- `web/src/App.css`, `web/src/styles/responsive.test.ts`,
+  `web/src/styles/motionPass.test.ts`, `web/src/test/setup.ts`
+- `docs/logs/DESIGN.md`, `docs/logs/SEO.md`
+
+## Verification
+
+- `npm run lint` -> clean.
+- `npm test` -> 39 files, 292 tests passed (was 35 files, 257 tests). New
+  files: `lib/meta.test.ts` (6), `lib/reveal.test.tsx` (3),
+  `lib/seo.test.ts` (5), `styles/motionPass.test.ts` (4); router, urlstate,
+  App and SearchPage gained the clean-URL, legacy, interception, metadata,
+  theme-colour and `/` tests.
+- `npm run build` -> green (`tsc -b` + Vite 5.4.21, 73 modules). CSS 89.37 kB
+  raw / 14.28 kB gzip; JS 266.67 kB raw / 79.67 kB gzip; `dist/index.html`
+  6.17 kB raw / 1.94 kB gzip. Fonts unchanged.
+- Intended assertion updates: Hero's About href `#/about` -> `/about`;
+  TrialDetail's "Return to results" `#/search` -> `/`; SearchPage copy-link
+  `#/search?q=` -> `/search#q=` (and no `?q=`); the animation-name list in
+  `responsive.test.ts` grew by the five new one-shot keyframes; the test
+  setup resets the URL to `/` instead of the current pathname.
+- Production build served from a local static server with fixture API
+  responses (same origin, port 8080), headless Chrome over CDP:
+  - Direct loads `/`, `/search`, `/match`, `/about` all 200; `/search` and
+    `/match` were requested as paths with no query or fragment.
+  - 12 route x width x theme measurements (search, match, about at 360 and
+    1280, dark and light): 0 elements past the viewport, 0 hidden revealed
+    blocks after a scroll pass, correct `<h1>`, nav labels, `aria-current`
+    and clean hrefs.
+  - 12 axe runs on those routes: 0 violations. Incomplete results were only
+    the pre-existing `color-contrast` on SVG `<text>` and the About measured
+    table's `th-has-data-cells`. Extra runs with search results, match
+    results and the open trial sheet: 0 violations.
+  - `prefers-reduced-motion: reduce` at 360/1280 on all three routes:
+    `document.getAnimations()` empty, `.route-frame` animation name `none`,
+    no transform on the stat rule, `stroke-dashoffset: 0`, 0 hidden revealed
+    elements. The same check with search results: card animation `none`,
+    opacity 1.
+  - Motion in the normal mode runs once and settles: result cards report
+    `result-enter` with opacity 1; the route frame reports `route-enter`; the
+    active nav underline and CTA arrow are present; the trial sheet's
+    criteria figure reports `is-inview` with 0 visible SVG labels below
+    opacity 1.
+  - Keyboard: `/` from the page body focused `trial-search`; clicking a nav
+    link changed the path and title with no reload, and Back restored the
+    search path, fragment, title and result cards.
+  - Legacy link `/#/match?p=...` migrated to `/match#p=...` with age 45
+    restored; `/#/search?q=diabetes&status=RECRUITING` migrated to
+    `/search#q=...` with input and filter restored, no redirect loop.
+  - The fixture log recorded only `GET /`, `/search`, `/match`, `/about` (no
+    `?`, `#`, `q=` or `p=`) plus the API calls; match POSTs log body length
+    only. No page-state text reached the static server.
+  - Assets: `/favicon.ico` (image/x-icon), the four PNG favicons/PWA icons
+    (image/png), `og-image.png` (image/png, 101,213 B), `favicon.svg` and
+    `safari-pinned-tab.svg` (image/svg+xml), `site.webmanifest`
+    (application/manifest+json), `robots.txt` (text/plain),
+    `sitemap.xml` (application/xml) all returned 200 with the expected type.
+  - Console: no errors on `/`, `/search`, `/match`, `/about`.
+- Not re-verified: a live CloudFront deployment (no deploy in scope; the
+  fallback is the checked-in Terraform path in `docs/logs/SEO.md`), social
+  card unfurls from the public crawlers, print output, and Safari/Firefox
+  rendering. The browser data came from fixtures, not the Rust API.

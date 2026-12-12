@@ -67,6 +67,10 @@ export function SearchBar({
       </div>
       <p id="search-hint" className="hint">
         Searches run automatically as you type. Press Enter to search now.
+        <span className="search-kbd">
+          {' '}
+          Press <kbd>/</kbd> to focus the field.
+        </span>
       </p>
     </form>
   )

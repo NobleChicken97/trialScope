@@ -1,4 +1,5 @@
 import { useId, useState } from 'react'
+import type { CSSProperties } from 'react'
 import type { SearchResult } from '../api'
 import { formatPhase } from '../lib/format'
 import { renderSnippet } from '../lib/snippet'
@@ -24,8 +25,12 @@ export function ResultCard({ result, rank, onOpenTrial }: ResultCardProps) {
   const whyId = useId()
   const rankLabel =
     rank === undefined ? null : String(rank).padStart(2, '0')
+  // Stagger position for the results entrance, capped at eight steps so a
+  // long list does not keep a reader waiting.
+  const enterIndex = Math.min(Math.max(rank ?? 1, 1) - 1, 7)
+  const style = { '--enter-index': enterIndex } as CSSProperties
   return (
-    <article className="result-card" aria-labelledby={titleId}>
+    <article className="result-card" aria-labelledby={titleId} style={style}>
       <div className="result-card__gutter">
         {rankLabel !== null && (
           <span className="result-card__rank">

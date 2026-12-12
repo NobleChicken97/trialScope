@@ -181,9 +181,14 @@ describe('motion layer', () => {
     ...appCss.matchAll(/@keyframes\s+([\w-]+)/g),
   ].map((match) => match[1])
 
-  it('declares only the four motivated, one-shot animations', () => {
+  it('declares only the motivated, one-shot animations', () => {
     expect(animationNames.sort()).toEqual([
       'hero-rise',
+      'result-enter',
+      'route-enter',
+      'rule-sweep',
+      'schematic-draw',
+      'schematic-label',
       'scrim-in',
       'sheet-in',
       'skeleton-in',

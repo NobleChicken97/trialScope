@@ -7,11 +7,18 @@ import {
   matchStateToParams,
   searchStateFromParams,
   searchStateToParams,
+  writeHashParams,
 } from './urlstate'
 import { EMPTY_FILTERS } from './filters'
 
 describe('hashParams', () => {
-  it('reads the query string that follows the route', () => {
+  it('reads the current state fragment (`#q=...`)', () => {
+    const params = hashParams('#q=breast+cancer&k=5')
+    expect(params.get('q')).toBe('breast cancer')
+    expect(params.get('k')).toBe('5')
+  })
+
+  it('still reads the legacy route-plus-query hash', () => {
     const params = hashParams('#/search?q=breast+cancer&k=5')
     expect(params.get('q')).toBe('breast cancer')
     expect(params.get('k')).toBe('5')
@@ -20,6 +27,33 @@ describe('hashParams', () => {
   it('returns an empty set for a hash without a query string', () => {
     expect(hashParams('#/match').toString()).toBe('')
     expect(hashParams('').toString()).toBe('')
+  })
+})
+
+describe('writeHashParams', () => {
+  it('writes the clean path and keeps state in the fragment', () => {
+    window.history.replaceState(null, '', '/')
+
+    writeHashParams('search', new URLSearchParams('q=diabetes'))
+    expect(window.location.pathname).toBe('/search')
+    expect(window.location.hash).toBe('#q=diabetes')
+
+    writeHashParams('match', new URLSearchParams('p=%7B%22a%22%3A45%7D'))
+    expect(window.location.pathname).toBe('/match')
+    expect(window.location.hash).toBe('#p=%7B%22a%22%3A45%7D')
+
+    writeHashParams('about', new URLSearchParams())
+    expect(window.location.pathname).toBe('/about')
+    expect(window.location.hash).toBe('')
+  })
+
+  it('keeps the canonical root when a search has no state', () => {
+    window.history.replaceState(null, '', '/search#q=diabetes')
+
+    writeHashParams('search', new URLSearchParams())
+
+    expect(window.location.pathname).toBe('/')
+    expect(window.location.hash).toBe('')
   })
 })
 

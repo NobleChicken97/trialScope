@@ -2,10 +2,11 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, vi } from 'vitest'
 
-// Pages restore their state from the hash, so every test starts from a
-// clean URL instead of inheriting the one written by the previous test.
+// Pages are path-routed and restore their state from the fragment, so every
+// test starts at the site root with a clean URL instead of inheriting the
+// path or state written by the previous test.
 beforeEach(() => {
-  window.history.replaceState(null, '', window.location.pathname)
+  window.history.replaceState(null, '', '/')
 })
 
 afterEach(() => {

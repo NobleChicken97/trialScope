@@ -253,7 +253,11 @@ export function AboutPage() {
         </p>
       </div>
 
-      <section className="about-section" aria-labelledby="about-what">
+      <section
+        className="about-section"
+        aria-labelledby="about-what"
+        data-reveal=""
+      >
         <p className="mono-label about-section__label">01 / What it is</p>
         <div className="about-section__body">
           <h2 id="about-what">What it is</h2>
@@ -278,7 +282,11 @@ export function AboutPage() {
         </div>
       </section>
 
-      <section className="about-section" aria-labelledby="about-measured">
+      <section
+        className="about-section"
+        aria-labelledby="about-measured"
+        data-reveal=""
+      >
         <p className="mono-label about-section__label">
           02 / How it is measured
         </p>
@@ -353,6 +361,7 @@ export function AboutPage() {
       <section
         className="about-section about-loss"
         aria-labelledby="about-loss"
+        data-reveal=""
       >
         <p className="mono-label about-section__label">03 / Where it loses</p>
         <div className="about-section__body">
@@ -469,7 +478,11 @@ export function AboutPage() {
         </div>
       </section>
 
-      <section className="about-section" aria-labelledby="about-safety">
+      <section
+        className="about-section"
+        aria-labelledby="about-safety"
+        data-reveal=""
+      >
         <p className="mono-label about-section__label">04 / Safety</p>
         <div className="about-section__body">
           <h2 id="about-safety">Safety</h2>
@@ -500,6 +513,7 @@ export function AboutPage() {
       <section
         className="about-section"
         aria-labelledby="about-independence"
+        data-reveal=""
       >
         <p className="mono-label about-section__label">05 / Independence</p>
         <div className="about-section__body">
@@ -512,7 +526,11 @@ export function AboutPage() {
         </div>
       </section>
 
-      <section className="about-section" aria-labelledby="about-data">
+      <section
+        className="about-section"
+        aria-labelledby="about-data"
+        data-reveal=""
+      >
         <p className="mono-label about-section__label">06 / Data</p>
         <div className="about-section__body">
           <h2 id="about-data">Data attribution</h2>
@@ -547,7 +565,11 @@ export function AboutPage() {
         </div>
       </section>
 
-      <section className="about-section" aria-labelledby="about-limits">
+      <section
+        className="about-section"
+        aria-labelledby="about-limits"
+        data-reveal=""
+      >
         <p className="mono-label about-section__label">07 / Limits</p>
         <div className="about-section__body">
           <h2 id="about-limits">Limitations</h2>

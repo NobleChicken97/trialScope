@@ -78,7 +78,7 @@ describe('Hero', () => {
     expect(container.querySelectorAll('.hero__actions > *')).toHaveLength(2)
     expect(
       screen.getByRole('link', { name: 'How it works' }),
-    ).toHaveAttribute('href', '#/about')
+    ).toHaveAttribute('href', '/about')
 
     await user.click(screen.getByRole('button', { name: 'Search trials' }))
     expect(onSearch).toHaveBeenCalledTimes(1)

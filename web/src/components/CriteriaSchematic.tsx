@@ -43,8 +43,16 @@ function StageLabel({
 function Arrow({ x1, x2, y }: { x1: number; x2: number; y: number }) {
   return (
     <g className="schematic-line">
-      <path d={`M${x1} ${y} H${x2 - 5}`} />
-      <path d={`M${x2 - 10} ${y - 5} L${x2 - 5} ${y} L${x2 - 10} ${y + 5}`} />
+      <path
+        d={`M${x1} ${y} H${x2 - 5}`}
+        className="schematic-draw"
+        pathLength={1}
+      />
+      <path
+        d={`M${x2 - 10} ${y - 5} L${x2 - 5} ${y} L${x2 - 10} ${y + 5}`}
+        className="schematic-draw"
+        pathLength={1}
+      />
     </g>
   )
 }
@@ -180,8 +188,12 @@ function NarrowCriteria({ criteria }: CriteriaSchematicProps) {
 
       {[80, 148, 216, 284].map((y) => (
         <g key={`flow-${y}`} className="schematic-line">
-          <path d={`M192 ${y} V${y + 12}`} />
-          <path d={`M187 ${y + 7} L192 ${y + 12} L197 ${y + 7}`} />
+          <path d={`M192 ${y} V${y + 12}`} className="schematic-draw" pathLength={1} />
+          <path
+            d={`M187 ${y + 7} L192 ${y + 12} L197 ${y + 7}`}
+            className="schematic-draw"
+            pathLength={1}
+          />
         </g>
       ))}
 
@@ -196,7 +208,7 @@ function NarrowCriteria({ criteria }: CriteriaSchematicProps) {
 /** Figure wrapper with the shared drawing label. */
 export function CriteriaSchematic({ criteria }: CriteriaSchematicProps) {
   return (
-    <figure className="criteria-figure">
+    <figure className="criteria-figure" data-reveal="draw">
       <p className="mono-label criteria-figure__label">
         FIG. 03 / CRITERIA PARSE
       </p>

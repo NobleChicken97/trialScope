@@ -229,7 +229,7 @@ describe('TrialDetail states and footer', () => {
     expect(alert).toHaveTextContent('NCT99999999')
     expect(
       within(alert).getByRole('link', { name: 'Return to results' }),
-    ).toHaveAttribute('href', '#/search')
+    ).toHaveAttribute('href', '/')
     expect(
       within(alert).getByRole('button', { name: 'Try again' }),
     ).toBeInTheDocument()

@@ -42,7 +42,11 @@ export function SuggestInput({
   const [suggestions, setSuggestions] = useState<Suggestion[]>([])
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(-1)
+  // The popup belongs to a focused combobox: a restored or auto-filled query
+  // must not leave a listbox open while focus is elsewhere.
+  const [focused, setFocused] = useState(false)
   const listId = `${id}-suggestions`
+  const expanded = open && focused
   /** Token just picked; suppresses the request the completed value would trigger. */
   const pickedToken = useRef<string | null>(null)
   const prefix = lastToken(value).text
@@ -129,18 +133,21 @@ export function SuggestInput({
         value={value}
         onChange={(event) => onChange(event.target.value)}
         role="combobox"
-        aria-expanded={open}
-        aria-controls={open ? listId : undefined}
+        aria-expanded={expanded}
+        aria-controls={expanded ? listId : undefined}
+        aria-owns={expanded ? listId : undefined}
         aria-autocomplete="list"
-        aria-activedescendant={open && active >= 0 ? optionId(active) : undefined}
+        aria-activedescendant={expanded && active >= 0 ? optionId(active) : undefined}
         autoComplete="off"
         onKeyDown={handleKeyDown}
+        onFocus={() => setFocused(true)}
         onBlur={() => {
+          setFocused(false)
           setOpen(false)
           setActive(-1)
         }}
       />
-      {open && (
+      {expanded && (
         <ul
           className="suggest-list"
           id={listId}

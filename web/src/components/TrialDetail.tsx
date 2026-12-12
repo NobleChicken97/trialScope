@@ -9,6 +9,7 @@ import {
 } from '../lib/eligibility'
 import type { EligibilitySegment } from '../lib/eligibility'
 import { formatAge, formatPhase, formatSex } from '../lib/format'
+import { useReveal } from '../lib/reveal'
 import { routeHref } from '../lib/router'
 import { CriteriaSchematic } from './CriteriaSchematic'
 import { StatusBadge } from './StatusBadge'
@@ -245,6 +246,10 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
   const titleId = useId()
+
+  // The criteria drawing mounts after the record arrives, so observe the
+  // sheet again on every load state rather than only when it opens.
+  useReveal([nctId, loading, failure])
 
   useEffect(() => {
     const controller = new AbortController()

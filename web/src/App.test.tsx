@@ -7,7 +7,7 @@ import { expectNoA11yViolations } from './test/a11y'
 import { mockApi } from './test/helpers'
 
 beforeEach(() => {
-  window.location.hash = ''
+  window.history.replaceState(null, '', '/')
 })
 
 afterEach(() => {
@@ -198,16 +198,75 @@ describe('App', () => {
       'aria-current',
       'page',
     )
+    // The URL is a clean path and the tab metadata follows the route.
+    expect(window.location.pathname).toBe('/match')
+    expect(window.location.hash).toBe('')
+    expect(document.title).toBe('Check trial eligibility - TrialScope')
+    expect(
+      document.querySelector('link[rel="canonical"]')?.getAttribute('href'),
+    ).toBe('https://trialscope.noblechicken.me/match')
 
     await user.click(within(nav).getByRole('link', { name: 'About' }))
     expect(
       await screen.findByRole('heading', { name: /about trialscope/i }),
     ).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/about')
+    expect(document.title).toBe('How TrialScope works - TrialScope')
 
     await user.click(within(nav).getByRole('link', { name: 'Search' }))
     expect(
       await screen.findByRole('heading', { name: /find a clinical trial/i }),
     ).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/')
+    expect(document.title).toBe('TrialScope - Search clinical trials')
+  })
+
+  it('keeps a route link a real anchor and intercepts plain clicks', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    render(<App />)
+    const nav = screen.getByRole('navigation', { name: 'Main' })
+    const searchLink = within(nav).getByRole('link', { name: 'Search' })
+
+    // Href stays on the element: middle-click, copy-link and no-JS all work.
+    expect(searchLink).toHaveAttribute('href', '/')
+
+    await user.click(within(nav).getByRole('link', { name: 'About' }))
+    await screen.findByRole('heading', { name: /about trialscope/i })
+    expect(window.location.pathname).toBe('/about')
+
+    await user.click(within(nav).getByRole('link', { name: 'Match' }))
+    await screen.findByRole('heading', { name: /match a profile to trials/i })
+    expect(window.location.pathname).toBe('/match')
+    // No reload happened: the single app shell still owns the page.
+    expect(document.querySelectorAll('header.site-header')).toHaveLength(1)
+  })
+
+  it('keeps one active theme-color tag that follows the toggle', async () => {
+    document.head.innerHTML = [
+      '<meta name="theme-color" content="#0a0a0c" media="(prefers-color-scheme: dark)" />',
+      '<meta name="theme-color" content="#f4f1e9" media="(prefers-color-scheme: light)" />',
+    ].join('')
+    mockApi()
+    const user = userEvent.setup()
+    render(<App />)
+
+    const active = () =>
+      document.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+    expect(document.head.querySelectorAll('meta[name="theme-color"]')).toHaveLength(
+      1,
+    )
+    expect(active()?.content).toBe('#0a0a0c')
+    expect(active()?.hasAttribute('media')).toBe(false)
+
+    await user.click(
+      screen.getByRole('button', { name: /switch to light theme/i }),
+    )
+
+    expect(active()?.content).toBe('#f4f1e9')
+    expect(document.head.querySelectorAll('meta[name="theme-color"]')).toHaveLength(
+      1,
+    )
   })
 
   it('restores the previous and next page on back and forward', async () => {

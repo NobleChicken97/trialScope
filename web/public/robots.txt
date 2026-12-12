@@ -1,0 +1,7 @@
+# TrialScope is a public, read-only interface over ClinicalTrials.gov data.
+# Crawl the interface; the JSON API is not useful to index.
+User-agent: *
+Allow: /
+Disallow: /api/
+
+Sitemap: https://trialscope.noblechicken.me/sitemap.xml

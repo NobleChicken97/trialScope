@@ -155,12 +155,24 @@ function WideFlow() {
 
       {/* Flow between stages. */}
       <g className="schematic-line">
-        <path d="M140 118 H154" />
-        <path d="M149 113 L154 118 L149 123" />
-        <path d="M290 118 H304" />
-        <path d="M299 113 L304 118 L299 123" />
-        <path d="M460 118 H474" />
-        <path d="M469 113 L474 118 L469 123" />
+        <path d="M140 118 H154" className="schematic-draw" pathLength={1} />
+        <path
+          d="M149 113 L154 118 L149 123"
+          className="schematic-draw"
+          pathLength={1}
+        />
+        <path d="M290 118 H304" className="schematic-draw" pathLength={1} />
+        <path
+          d="M299 113 L304 118 L299 123"
+          className="schematic-draw"
+          pathLength={1}
+        />
+        <path d="M460 118 H474" className="schematic-draw" pathLength={1} />
+        <path
+          d="M469 113 L474 118 L469 123"
+          className="schematic-draw"
+          pathLength={1}
+        />
       </g>
 
       {/* Dimension line under the whole path. */}
@@ -279,8 +291,12 @@ function NarrowFlow() {
       {/* Stage transitions. */}
       {[96, 188, 364].map((y) => (
         <g key={`flow-${y}`} className="schematic-line">
-          <path d={`M192 ${y} V${y + 12}`} />
-          <path d={`M187 ${y + 7} L192 ${y + 12} L197 ${y + 7}`} />
+          <path d={`M192 ${y} V${y + 12}`} className="schematic-draw" pathLength={1} />
+          <path
+            d={`M187 ${y + 7} L192 ${y + 12} L197 ${y + 7}`}
+            className="schematic-draw"
+            pathLength={1}
+          />
         </g>
       ))}
 
@@ -295,7 +311,7 @@ function NarrowFlow() {
 /** Figure wrapper with the drawing label used across the schematics. */
 export function EligibilityFlow() {
   return (
-    <figure className="eligibility-figure">
+    <figure className="eligibility-figure" data-reveal="draw">
       <p className="mono-label eligibility-figure__label">
         FIG. 02 / ELIGIBILITY FLOW
       </p>

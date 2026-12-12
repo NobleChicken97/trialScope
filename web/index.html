@@ -2,9 +2,109 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
+
+    <title>TrialScope - Search clinical trials and check eligibility</title>
+    <meta
+      name="description"
+      content="Search 9,000 public ClinicalTrials.gov studies and check eligibility criteria against a profile. Free, no sign-up. Educational, not medical advice."
+    />
+    <link rel="canonical" href="https://trialscope.noblechicken.me/" />
+    <meta name="robots" content="index,follow" />
+
+    <!-- Icon set. The reticle mark ships as SVG, ICO and PNG sizes, plus a
+         maskable PWA icon and the Safari pinned-tab stencil. -->
+    <link rel="icon" href="/favicon.ico" sizes="32x32" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" href="/favicon-32.png" sizes="32x32" />
+    <link rel="icon" type="image/png" href="/favicon-16.png" sizes="16x16" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+    <link rel="mask-icon" href="/safari-pinned-tab.svg" color="#ff2d78" />
+    <link rel="manifest" href="/site.webmanifest" />
+
+    <!-- Browser chrome. The two media-gated tags cover a first visit with no
+         JavaScript; once the theme is resolved the app keeps one active tag
+         and updates it on every toggle (lib/theme.ts). -->
+    <meta
+      name="theme-color"
+      content="#0a0a0c"
+      media="(prefers-color-scheme: dark)"
+    />
+    <meta
+      name="theme-color"
+      content="#f4f1e9"
+      media="(prefers-color-scheme: light)"
+    />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="TrialScope" />
+    <meta property="og:title" content="TrialScope - Search clinical trials" />
+    <meta
+      property="og:description"
+      content="Search 9,000 public ClinicalTrials.gov studies and check eligibility criteria against a profile. Free, no sign-up. Educational, not medical advice."
+    />
+    <meta property="og:url" content="https://trialscope.noblechicken.me/" />
+    <meta
+      property="og:image"
+      content="https://trialscope.noblechicken.me/og-image.png"
+    />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="TrialScope - search 9,000 clinical trials and read the eligibility criteria."
+    />
+    <meta property="og:locale" content="en_US" />
+
+    <!-- Twitter -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="TrialScope - Search clinical trials" />
+    <meta
+      name="twitter:description"
+      content="Search 9,000 public ClinicalTrials.gov studies and check eligibility criteria against a profile. Free, no sign-up. Educational, not medical advice."
+    />
+    <meta
+      name="twitter:image"
+      content="https://trialscope.noblechicken.me/og-image.png"
+    />
+    <meta
+      name="twitter:image:alt"
+      content="TrialScope - search 9,000 clinical trials and read the eligibility criteria."
+    />
+
+    <!-- Structured data: the site and the free web application. No rating,
+         publisher or author is claimed. -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "name": "TrialScope",
+            "url": "https://trialscope.noblechicken.me/",
+            "description": "Search 9,000 public ClinicalTrials.gov studies and check eligibility criteria against a profile. Free, no sign-up. Educational, not medical advice.",
+            "inLanguage": "en"
+          },
+          {
+            "@type": "SoftwareApplication",
+            "name": "TrialScope",
+            "url": "https://trialscope.noblechicken.me/",
+            "applicationCategory": "HealthApplication",
+            "operatingSystem": "Web",
+            "isAccessibleForFree": true,
+            "offers": {
+              "@type": "Offer",
+              "price": 0,
+              "priceCurrency": "USD"
+            },
+            "description": "Search 9,000 public ClinicalTrials.gov studies and check eligibility criteria against a profile. Free, no sign-up. Educational, not medical advice."
+          }
+        ]
+      }
+    </script>
+
     <!-- The two variable fonts the first paint needs: Archivo (display/body)
          and JetBrains Mono (labels, IDs). Only the latin subset is preloaded;
          the other subsets stay unicode-range-gated and are never fetched for
@@ -23,11 +123,6 @@
       crossorigin
       href="/node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2"
     />
-    <meta
-      name="description"
-      content="TrialScope searches public ClinicalTrials.gov records. Informational and educational project; not a medical device and not medical advice."
-    />
-    <title>TrialScope - Clinical Trial Search</title>
     <script>
       // Resolve the palette before first paint: saved choice, then OS
       // preference, then the TrialScope dark default.
@@ -47,6 +142,11 @@
     </script>
   </head>
   <body>
+    <noscript>
+      TrialScope is a free, read-only interface over public ClinicalTrials.gov
+      records. Search needs JavaScript; the registry itself is at
+      <a href="https://clinicaltrials.gov/">ClinicalTrials.gov</a>.
+    </noscript>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
