@@ -1,14 +1,53 @@
-# browsPriv
+# TrialScope
+
+**Live: <https://trialscope.noblechicken.me/>** — a 9,000-study public demo of
+the engine described here. `TrialScope` is the product name; the Rust crates,
+Python packages and AWS resources retain the `browsPriv` name.
+
+[![TrialScope - search 9,000 clinical trials and read the eligibility criteria](web/public/og-image.png)](https://trialscope.noblechicken.me/)
 
 A from-scratch search and eligibility-matching engine over the public ClinicalTrials.gov registry.
 
-Status: **checkpoints 1-21 substantially complete** (see docs/logs/ for per-checkpoint evidence; storage cap and labeled eligibility evaluation remain open). Progress is counted in sequential checkpoints, not dates; the map and the pre-registered gates live in [docs/checkpoints.md](docs/checkpoints.md).
+Status: **checkpoints 1-21 substantially complete** (see docs/logs/ for per-checkpoint evidence). The eligibility ranking bar is met on TREC-PM relevance judgments, and the full-registry serving gate is met for short queries only; disk headroom remains tight. Progress is counted in sequential checkpoints, not dates; the map and the pre-registered gates live in [docs/checkpoints.md](docs/checkpoints.md), and the current re-evaluation is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## What it is
 
 browsPriv indexes the public ClinicalTrials.gov registry with its own compressed inverted index, BM25F ranking over structured trial fields and Block-Max WAND retrieval, then adds an eligibility engine that parses each trial's free-text inclusion and exclusion criteria into structured rules, matches a described patient profile against them, and explains why a trial matched, was excluded or could not be decided. Quality claims are measured on judged biomedical collections against Lucene BM25, and every number is published - including where the engine loses.
 
 > **Safety:** this is an informational and educational project, not a medical device, and not medical advice. It never replaces a clinician or the official registry entry. The full policy is in [docs/safety.md](docs/safety.md).
+
+## Try it
+
+1. Search a condition, an intervention, or an NCT ID on the [live demo](https://trialscope.noblechicken.me/).
+2. Open a trial to see its parsed inclusion and exclusion criteria beside the source text.
+3. Open **Match**, describe a de-identified profile, and read the satisfied, violated and unknown criteria. No account is required and the API does not log profile text; do not enter identifying information.
+
+The demo indexes 9,000 studies from the 2026-12-06 snapshot, not the full registry. The full-scale measurements are in the table below.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  A[ClinicalTrials.gov snapshot] --> B[Ingest and normalize]
+  B --> C[Compressed inverted index]
+  B --> D[Eligibility parser]
+  C --> E[BM25F + Block-Max WAND]
+  D --> F[Criterion matcher]
+  E --> G[HTTP API]
+  F --> G
+  G --> H[React interface]
+```
+
+The engine library is deterministic and does no network I/O. Python runs offline at build time and hands versioned artifacts to the Rust serving path.
+
+## Where it loses
+
+- The public demo is a 9,000-study sample, not the full registry.
+- At 615,411 studies, short queries meet the 40 ms p95 target but long natural-language queries measure p95 95-120 ms.
+- The eligibility result is measured on TREC-PM relevance grades, not clinical eligibility. It is a reading aid, not a decision.
+- Condition slot recall is 0.49, the weakest parser slot.
+
+These are not footnotes. They are the reasons the interface says "may be eligible based on the information provided" and shows unknown criteria as unknown.
 
 ## Headline numbers
 

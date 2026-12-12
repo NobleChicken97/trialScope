@@ -1,0 +1,59 @@
+name: Wrong criterion or verdict
+description: Report a criterion that was parsed or matched incorrectly. Public trial data only.
+title: "[criterion] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not include personal health information, names, contact details,
+        or anything that identifies a patient.** This tracker is public.
+
+        A useful report contains the public NCT ID, the public criterion text,
+        and what the parser or matcher produced. TrialScope is not a medical
+        device and this issue is not medical advice.
+  - type: input
+    id: nct
+    attributes:
+      label: NCT ID
+      description: The public trial identifier, for example NCT01234567.
+      placeholder: NCT01234567
+    validations:
+      required: true
+  - type: textarea
+    id: criterion
+    attributes:
+      label: Criterion text
+      description: Copy the public inclusion or exclusion sentence, without any personal data.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is wrong
+      options:
+        - The criterion was parsed into the wrong kind
+        - The verdict is wrong for a de-identified profile
+        - The source span points at the wrong sentence
+        - The criterion is missing entirely
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual
+      description: Describe the de-identified example and what you expected instead. No names or contact details.
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety check
+      options:
+        - label: I have not included personal health information or contact details.
+          required: true
+        - label: I understand this is an educational project, not medical advice.
+          required: true

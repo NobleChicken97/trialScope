@@ -22,6 +22,38 @@ Companion documents: [checkpoints.md](checkpoints.md) (gates),
 | 1.1 significance tooling | **DONE** | 29 tests; nfcorpus delta -0.0126 [-0.024,-0.003], p=0.0026 |
 | 0.5.4 security hardening | in progress | Terraform plan pending approval |
 
+The table above records the state when the waves were written. The
+[2026-12-12 re-evaluation](#status-re-evaluation-2026-12-12) below supersedes it
+where the two disagree.
+
+## Status re-evaluation (2026-12-12)
+
+The engineering waves remain the plan, but the progress table predates the
+December work. Evidence-backed state:
+
+| Track | State | Evidence |
+|---|---|---|
+| Design T1-T8 | **DONE** | 257 web tests, browser and axe checks, commits `db62044` and earlier |
+| Wave 0.3 TREC evaluation | **DONE** | TREC CT 2021 nDCG@10 0.4349 vs Lucene 0.3644, +0.0706 [0.027, 0.115], p=0.0024 (`README.md`) |
+| Serving scale (stages 0-4) | **PARTIAL** | short queries meet 40 ms p95; long queries p95 95.1-120.2 ms at 615,411 studies (`docs/logs/CP-SERVING.md`) |
+| Eligibility success bar | **MET** | F1 0.1710, false exclusion 4.54% (bar 0.15 / 5%) (`docs/benchmarks/eligibility-trec-pm.md`) |
+| 0.5.2 one scorer | **DONE** | duplicate retriever deleted, segment index in the engine (commit `3132e3f`) |
+| 0.5.4 security hardening | **DONE** | `docs/logs/CP12-SECURITY-APPLIED.md` |
+| Growth track | **STARTED** | [docs/growth/GROWTH-PLAN.md](growth/GROWTH-PLAN.md) |
+
+Two decisions follow from this:
+
+1. **Full-registry serving is no longer a launch blocker.** The deployed demo
+   (9,000 studies) serves p50 0.3-4.1 ms and p95 8.0 ms; the long-query gap is
+   real engineering debt, not a reason to keep the product unseen. Keep it as
+   the next engineering item, and only fund the ~2 GB instance when usage
+   evidence justifies it.
+2. **Growth runs in parallel.** The first audience is technical (search and NLP
+   builders, research staff), because the differentiator is measured
+   transparency. Patient-facing acquisition waits for a named reviewer, an
+   editorial policy and reviewed content; see the YMYL guardrails in the growth
+   plan.
+
 ## Phase decision (court-ordered, 2026-12-11)
 
 A court trial on "which failing claim to fix next" returned a hung jury (3-3)
@@ -199,6 +231,26 @@ latency budgets, or the shortfall is documented with numbers.
 | 8.1 | G4 clinician review package (protocol + case sample) | package completeness | Ready to hand to a reviewer |
 | 8.2 | G5 reproducibility package + archived release | fresh-clone rebuild from docs only | Rebuild succeeds from the published instructions |
 | 8.3 | Final benchmark volume, "where we lose", v2.0 tag | all gates green | Tagged, pushed, deployed |
+
+## Wave G - Growth (parallel from 2026-12-12)
+
+*Why parallel:* the product is live and the demo is fast, but there is no
+acquisition surface and no measurement. These items create the evidence that
+decides whether full-registry serving and patient-facing content are worth
+their cost. Full rationale, audiences, events and guardrails:
+[docs/growth/GROWTH-PLAN.md](growth/GROWTH-PLAN.md).
+
+| # | Item | Verification | Exit |
+|---|---|---|---|
+| G0 | Storefront: TrialScope identity in the README, live link, screenshot, Search Console/Bing verification | claimed numbers still trace; sitemap accepted | Site and README tell one story |
+| G1 | Shareable loop: query/filter state in the URL, copy-link on trial and results, printable eligibility summary with safety text, local saved searches | a shared link reproduces the same state; no profile text in the URL | Share and return are measurable |
+| G2 | Trust content: `/method` plus a reviewed guide to reading eligibility criteria; condition pages only after clinical review | named author, date, sources, disclaimer on every page | Indexable pages pass a safety read |
+| G3 | Launch to the technical audience: Show HN, GitHub, LinkedIn, newsletters, directories; demo video and screenshots | first 100 external sessions and 10 substantive feedback items | Three misunderstood things are known |
+| G4 | Retention and scale decision: five interviews; alerts only if demand is real; full-registry go/no-go | written decision with usage evidence | Decision recorded, not assumed |
+
+**Gate G:** every growth action either produces measured evidence or is
+reversible without touching user data. No patient-data collection, no medical
+claims, no external posting without owner approval.
 
 ## Standing obligations (every wave)
 
