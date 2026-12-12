@@ -43,6 +43,12 @@ export const ROUTE_META: Record<Route, RouteMeta> = {
     description:
       'How TrialScope indexes ClinicalTrials.gov, ranks studies with BM25, and parses eligibility criteria. An independent educational project.',
   },
+  glossary: {
+    path: '/glossary',
+    title: 'Glossary of trial and health terms - TrialScope',
+    description:
+      'Cited definitions of common trial and health terms from NCI and MedlinePlus. General reference, not medical advice.',
+  },
 }
 
 /** Absolute URL of a site path. */

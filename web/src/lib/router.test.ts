@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ROUTES,
+  ROUTE_LABELS,
   legacyCleanUrl,
   legacyRouteFromHash,
   parseRoute,
@@ -7,11 +9,19 @@ import {
   routeHref,
 } from './router'
 
+describe('main navigation', () => {
+  it('keeps the glossary out of the nav while labelling it for metadata', () => {
+    expect(ROUTES).toEqual(['search', 'match', 'about'])
+    expect(ROUTE_LABELS.glossary).toBe('Glossary')
+  })
+})
+
 describe('routeHref', () => {
   it('uses clean paths, with the search page at the site root', () => {
     expect(routeHref('search')).toBe('/')
     expect(routeHref('match')).toBe('/match')
     expect(routeHref('about')).toBe('/about')
+    expect(routeHref('glossary')).toBe('/glossary')
   })
 })
 
@@ -21,12 +31,14 @@ describe('routeFromPath', () => {
     expect(routeFromPath('/search')).toBe('search')
     expect(routeFromPath('/match')).toBe('match')
     expect(routeFromPath('/about')).toBe('about')
+    expect(routeFromPath('/glossary')).toBe('glossary')
   })
 
   it('accepts a trailing slash', () => {
     expect(routeFromPath('/match/')).toBe('match')
     expect(routeFromPath('/about//')).toBe('about')
     expect(routeFromPath('/search/')).toBe('search')
+    expect(routeFromPath('/glossary/')).toBe('glossary')
   })
 
   it('falls back to search for an unknown path', () => {
@@ -41,6 +53,7 @@ describe('parseRoute', () => {
     expect(parseRoute('/search')).toBe('search')
     expect(parseRoute('/match')).toBe('match')
     expect(parseRoute('/about')).toBe('about')
+    expect(parseRoute('/glossary')).toBe('glossary')
   })
 
   it('resolves a legacy route hash at the root', () => {

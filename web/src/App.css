@@ -4259,3 +4259,261 @@ details[open] > summary::after {
     transform: none;
   }
 }
+
+/* T13 glossary page -------------------------------------------------------
+   One editorial sheet: a display masthead, a ruled A-Z index, then one
+   hairline-ruled block per letter with its terms stacked in the reading
+   column. No cards, no grid of boxes. The magenta accent stays on links and
+   focus only; the reading surface is ink on paper. */
+.glossary-page {
+  padding-bottom: var(--space-10);
+}
+
+.glossary-hero {
+  padding: var(--space-2) 0 var(--space-6);
+}
+
+.glossary-hero__kicker {
+  margin: 0 0 var(--space-3);
+  color: var(--color-text-subtle);
+}
+
+.glossary-hero__title {
+  max-width: 18ch;
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(2.35rem, 6vw, 5.25rem);
+  font-weight: var(--weight-black);
+  line-height: 0.94;
+  letter-spacing: -0.04em;
+}
+
+.glossary-hero__statement {
+  max-width: 26ch;
+  margin: var(--space-5) 0 0;
+  font-family: var(--font-display);
+  font-size: var(--text-display-3);
+  font-weight: var(--weight-semibold);
+  line-height: 1.02;
+  letter-spacing: var(--tracking-display);
+}
+
+.glossary-hero__lede {
+  max-width: var(--measure);
+  margin: var(--space-5) 0 0;
+  color: var(--color-text-muted);
+  font-size: clamp(1rem, 1.2vw, 1.125rem);
+}
+
+/* The disclaimer is a ruled note, not a warning card: the page states its
+   limits in the same voice as the rest of the reading column. */
+.glossary-notice {
+  max-width: var(--measure);
+  margin: 0 0 var(--space-6);
+  padding: var(--space-3) 0 var(--space-3) var(--space-4);
+  border-left: 2px solid var(--color-border-strong);
+  color: var(--color-text-muted);
+  font-size: var(--text-small);
+}
+
+.glossary-notice strong {
+  color: var(--color-text);
+  font-weight: var(--weight-semibold);
+}
+
+/* A-Z index: one wrapped row of ruled letter links, no scroll container. */
+.glossary-index {
+  margin: 0 0 var(--space-8);
+  padding: var(--space-4) 0 var(--space-3);
+  border-top: 1px solid var(--color-border-strong);
+  border-bottom: var(--border-hairline);
+}
+
+.glossary-index__label {
+  margin: 0 0 var(--space-2);
+}
+
+.glossary-index__list {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.glossary-index__list li {
+  border-right: var(--border-hairline);
+}
+
+.glossary-index__list li:first-child {
+  border-left: var(--border-hairline);
+}
+
+.glossary-index__link {
+  display: grid;
+  place-items: center;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0 var(--space-2);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: var(--weight-medium);
+  letter-spacing: var(--tracking-label);
+  text-decoration: none;
+}
+
+.glossary-index__link:hover {
+  color: var(--color-accent-text-hover);
+}
+
+/* Letter groups: the letter is a display figure in its own column; the
+   terms keep the measure in the second. */
+.glossary-groups {
+  border-top: var(--border-hairline);
+}
+
+.glossary-group {
+  display: grid;
+  grid-template-columns: 2.25rem minmax(0, 1fr);
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-6) 0;
+  border-bottom: var(--border-hairline);
+  scroll-margin-top: 8rem;
+}
+
+.glossary-group__letter {
+  margin: 0;
+  padding-top: 0.1em;
+  font-family: var(--font-display);
+  font-size: var(--text-display-4);
+  font-weight: var(--weight-black);
+  line-height: 1;
+  letter-spacing: var(--tracking-heading);
+  color: var(--color-text-subtle);
+}
+
+.glossary-group__terms {
+  min-width: 0;
+}
+
+.glossary-term {
+  max-width: var(--measure);
+  padding: var(--space-4) 0;
+  border-top: var(--border-hairline);
+  scroll-margin-top: 8rem;
+}
+
+.glossary-group__terms > .glossary-term:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.glossary-term__title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-heading);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-heading);
+  letter-spacing: var(--tracking-heading);
+}
+
+.glossary-term__definition {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text);
+}
+
+.glossary-term__source {
+  margin: 0;
+  color: var(--color-text-subtle);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.02em;
+  overflow-wrap: anywhere;
+}
+
+.glossary-term__source a {
+  color: var(--color-text-muted);
+}
+
+.glossary-term__source a:hover {
+  color: var(--color-accent-text-hover);
+}
+
+.glossary-term__related {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.glossary-term__related-label {
+  margin: 0;
+  color: var(--color-text-subtle);
+}
+
+.glossary-term__related-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-small);
+}
+
+.glossary-term__search {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4em;
+  margin-top: var(--space-3);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+}
+
+.glossary-term__search span {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+/* Closing note: the same limits as the top, stated once more at the end. */
+.glossary-end {
+  max-width: var(--measure);
+  margin-top: var(--space-9);
+  padding-top: var(--space-5);
+  border-top: 2px solid var(--color-border-strong);
+}
+
+.glossary-end__label {
+  margin: 0 0 var(--space-2);
+}
+
+.glossary-end__heading {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-display-4);
+  font-weight: var(--weight-bold);
+  line-height: var(--leading-heading);
+  letter-spacing: var(--tracking-display);
+}
+
+.glossary-end p {
+  margin: 0 0 var(--space-3);
+  color: var(--color-text-muted);
+}
+
+.glossary-end p:last-child {
+  margin-bottom: 0;
+  color: var(--color-text);
+}
+
+@media (min-width: 768px) {
+  .glossary-group {
+    grid-template-columns: 5rem minmax(0, 1fr);
+    gap: var(--space-3) var(--space-6);
+    padding: var(--space-7) 0;
+  }
+}
+
+@media (min-width: 1024px) {
+  .glossary-group {
+    grid-template-columns: 8rem minmax(0, 1fr);
+  }
+}

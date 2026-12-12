@@ -14,7 +14,7 @@ beforeEach(() => {
 
 describe('route metadata', () => {
   it('gives every route a unique title, description and canonical path', () => {
-    const routes: Route[] = ['search', 'match', 'about']
+    const routes: Route[] = ['search', 'match', 'about', 'glossary']
     const titles = routes.map((route) => ROUTE_META[route].title)
     const descriptions = routes.map((route) => ROUTE_META[route].description)
 
@@ -28,6 +28,13 @@ describe('route metadata', () => {
     expect(ROUTE_META.search.path).toBe('/')
     expect(ROUTE_META.match.path).toBe('/match')
     expect(ROUTE_META.about.path).toBe('/about')
+    expect(ROUTE_META.glossary.path).toBe('/glossary')
+  })
+
+  it('describes the glossary as cited general reference', () => {
+    expect(ROUTE_META.glossary.description).toBe(
+      'Cited definitions of common trial and health terms from NCI and MedlinePlus. General reference, not medical advice.',
+    )
   })
 
   it('builds absolute URLs without fragment state', () => {
@@ -35,7 +42,10 @@ describe('route metadata', () => {
     expect(absoluteUrl('/match')).toBe(
       'https://trialscope.noblechicken.me/match',
     )
-    for (const route of ['search', 'match', 'about'] as const) {
+    expect(absoluteUrl('/glossary')).toBe(
+      'https://trialscope.noblechicken.me/glossary',
+    )
+    for (const route of ['search', 'match', 'about', 'glossary'] as const) {
       expect(pageMeta(route).url).not.toContain('#')
     }
   })
@@ -44,6 +54,11 @@ describe('route metadata', () => {
     ['search', '/', 'TrialScope - Search clinical trials'],
     ['match', '/match', 'Check trial eligibility - TrialScope'],
     ['about', '/about', 'How TrialScope works - TrialScope'],
+    [
+      'glossary',
+      '/glossary',
+      'Glossary of trial and health terms - TrialScope',
+    ],
   ] as const)('applies the %s route title, description and canonical', (route, path, title) => {
     applyPageMeta(route)
 

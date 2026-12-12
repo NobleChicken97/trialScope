@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AboutPage } from './components/AboutPage'
+import { GlossaryPage } from './components/GlossaryPage'
 import { MatchPage } from './components/MatchPage'
 import { SafetyBanner } from './components/SafetyBanner'
 import { SearchPage } from './components/SearchPage'
@@ -134,6 +135,11 @@ export default function App() {
               <AboutPage />
             </div>
           )}
+          {route === 'glossary' && (
+            <div className="container page-content">
+              <GlossaryPage />
+            </div>
+          )}
         </div>
       </main>
 
@@ -149,6 +155,9 @@ export default function App() {
           <p>
             Informational and educational project. Not a medical device and not
             medical advice.
+          </p>
+          <p className="site-footer__links">
+            <a href={routeHref('glossary')}>Reference glossary</a>
           </p>
         </div>
       </footer>

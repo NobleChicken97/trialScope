@@ -221,6 +221,71 @@ describe('App', () => {
     expect(document.title).toBe('TrialScope - Search clinical trials')
   })
 
+  it('serves the glossary from the footer without changing the nav', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    render(<App />)
+
+    const nav = screen.getByRole('navigation', { name: 'Main' })
+    const navLabels = () =>
+      within(nav)
+        .getAllByRole('link')
+        .map((link) => link.textContent)
+    expect(navLabels()).toEqual(['Search', 'Match', 'About'])
+
+    await user.click(
+      screen.getByRole('link', { name: 'Reference glossary' }),
+    )
+
+    expect(
+      await screen.findByRole('heading', {
+        level: 1,
+        name: 'Glossary of trial and health terms',
+      }),
+    ).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/glossary')
+    expect(document.title).toBe(
+      'Glossary of trial and health terms - TrialScope',
+    )
+    expect(
+      document.querySelector('link[rel="canonical"]')?.getAttribute('href'),
+    ).toBe('https://trialscope.noblechicken.me/glossary')
+
+    // The glossary is not a nav item, so every nav link stays inactive.
+    expect(navLabels()).toEqual(['Search', 'Match', 'About'])
+    for (const link of within(nav).getAllByRole('link')) {
+      expect(link).not.toHaveAttribute('aria-current')
+    }
+
+    // The safety statement and the rest of the footer survive the route.
+    expect(screen.getByRole('note', { name: 'Safety notice' })).toHaveTextContent(
+      'Not a medical device and not medical advice',
+    )
+    expect(
+      screen.getByText(/TrialScope \/ ClinicalTrials.gov/),
+    ).toBeInTheDocument()
+  })
+
+  it('renders /glossary on a direct load', async () => {
+    window.history.replaceState(null, '', '/glossary')
+    render(<App />)
+
+    expect(
+      await screen.findByRole('heading', {
+        level: 1,
+        name: 'Glossary of trial and health terms',
+      }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('navigation', { name: 'Main' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Reference glossary' })).toHaveAttribute(
+      'href',
+      '/glossary',
+    )
+    expect(document.title).toBe(
+      'Glossary of trial and health terms - TrialScope',
+    )
+  })
+
   it('keeps a route link a real anchor and intercepts plain clicks', async () => {
     mockApi()
     const user = userEvent.setup()

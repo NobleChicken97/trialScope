@@ -15,9 +15,9 @@
 import { useEffect, useState } from 'react'
 
 /** Top-level pages of the web app. */
-export type Route = 'search' | 'match' | 'about'
+export type Route = 'search' | 'match' | 'about' | 'glossary'
 
-/** Routes in navigation order. */
+/** Routes in navigation order. The glossary is not a nav item. */
 export const ROUTES = ['search', 'match', 'about'] as const
 
 /** Navigation label of each route. */
@@ -25,6 +25,7 @@ export const ROUTE_LABELS: Record<Route, string> = {
   search: 'Search',
   match: 'Match',
   about: 'About',
+  glossary: 'Glossary',
 }
 
 /** Clean path of each route; the search page is the site root. */
@@ -32,6 +33,7 @@ const ROUTE_PATHS: Record<Route, string> = {
   search: '/',
   match: '/match',
   about: '/about',
+  glossary: '/glossary',
 }
 
 /** Paths that resolve to a route, including the `/search` state alias. */
@@ -40,6 +42,7 @@ const PATH_ROUTES: Record<string, Route> = {
   '/search': 'search',
   '/match': 'match',
   '/about': 'about',
+  '/glossary': 'glossary',
 }
 
 /** Event dispatched after an in-app navigation, so `useRoute` can sync. */

@@ -1099,6 +1099,10 @@
   color: var(--color-text-subtle);
 }
 
+.site-footer .site-footer__links {
+  margin: var(--space-4) 0 0;
+}
+
 /* Responsive -------------------------------------------------------------
    360px is the base canvas above. 768px opens the hero rhythm, 1024px moves
    the header to one row and the schematic to its wide elevation, and 1280px

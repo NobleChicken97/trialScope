@@ -1896,3 +1896,150 @@ over CDP:
 - Safari and Firefox were not exercised. `display: contents` on a plain
   wrapper div is the only newer CSS feature used.
 - The browser pass used a local fixture API, not the live registry.
+
+## T13 glossary page (2026-12-13)
+
+**Principle.** The trial sheet already explains a curated term inline (T11).
+T13 gives that same vocabulary a permanent, linkable surface: 21 terms, each a
+neutral paraphrase with its authoritative source, related terms and a search
+link. It is a reference index, not a second vocabulary and not medical advice.
+The page is reachable from the footer and the sitemap but stays out of the
+main nav, so the primary path (Search, Match, About) is unchanged.
+
+### Files
+
+- `web/src/components/GlossaryPage.tsx` (new): the page. Terms come straight
+  from `lib/referenceTerms.ts`; no definition or source is re-typed, and ids
+  that no longer resolve are skipped in the related list.
+- `web/src/components/GlossaryPage.test.tsx` (new): seven tests (all terms,
+  external source links, related anchors, search links, A-Z grouping, both
+  disclaimers, axe).
+- `web/src/lib/router.ts`: `glossary` added to the `Route` union,
+  `ROUTE_LABELS`, `ROUTE_PATHS` and `PATH_ROUTES`. `ROUTES` (the nav array)
+  stays Search/Match/About. No legacy hash alias: no `#/glossary` link ever
+  existed, so `legacyRouteFromHash` is untouched.
+- `web/src/lib/meta.ts`: glossary title, description and canonical path.
+- `web/src/App.tsx`: renders `GlossaryPage` inside the existing
+  `main`/container like About; footer gains a `Reference glossary` link.
+- `web/src/App.css`: the T13 block at the end of the file (hero, notice,
+  A-Z index, letter groups, terms, closing note, 768/1024 rules).
+- `web/src/index.css`: `.site-footer__links` spacing only; the footer itself
+  keeps its existing lines.
+- `web/public/sitemap.xml`: `/glossary`, `lastmod` 2026-12-13,
+  `changefreq` monthly, `priority` 0.5.
+- `web/src/lib/router.test.ts`, `web/src/lib/meta.test.ts`,
+  `web/src/App.test.tsx`: intended assertions below.
+- `docs/logs/DESIGN.md`: this section.
+
+### Behaviour and design
+
+- **Route.** `/glossary` resolves directly and through the App link
+  interceptor. The canonical is `https://trialscope.noblechicken.me/glossary`
+  and the tab title is `Glossary of trial and health terms - TrialScope`.
+  The page is a footer and sitemap entry, not a nav item; no nav link carries
+  `aria-current` on it.
+- **Masthead.** Same editorial sheet as About: mono kicker, display h1,
+  a display statement and a lede. The h1 lives in the page, because App owns
+  no page h1 (AboutPage already establishes that pattern).
+- **Disclaimer.** A ruled note with a 2px strong ink border near the top
+  (no danger colour, no card), and a closing `Not medical advice` section
+  with a search link at the end. Both say the same thing: paraphrases are
+  reference, the source is the authority, the study team decides.
+- **A-Z index.** One wrapped row of mono letter links, only for letters that
+  have terms (12 of 26: B C D E H I K M O P R T). Each link is a 44px target
+  and jumps to `#glossary-letter-<letter>`. At 360 the row wraps to two lines
+  without a scroll container.
+- **Letter groups.** A display figure in its own column (2.25rem at 360,
+  5rem at 768, 8rem at 1024) beside the term column, separated by hairlines.
+  No cards and no grid of boxes. All 21 terms keep stable ids
+  `term-<reference id>`; related links are plain `#term-<id>` anchors and
+  every target exists.
+- **Term row.** `h3` label, the curated definition, a mono `Source: … ↗` link
+  (`target="_blank"`, `rel="noreferrer noopener"`), the related-term links,
+  and `Search trials for <label> →` using `referenceHref` (the same
+  `/search#q=` link the trial sheet uses).
+- **No scroll reveal on terms.** Reference content must be present in the
+  first frame: anchor jumps, print and axe should not depend on an
+  intersection observer. During verification, the reveal transition also made
+  translucent text register as a color-contrast violation, so the groups
+  deliberately do not carry `data-reveal`. The route entrance still plays.
+- **Sources.** The curated list cites 16 MedlinePlus (NLM) entries and 5 NCI
+  Dictionary of Cancer Terms entries. Visible copy names only those two
+  sources; the metadata description uses the approved brief wording, which
+  also names the CDC.
+- **Footer.** `Reference glossary` sits below the existing three statements;
+  the colophon, the ClinicalTrials.gov attribution and the safety sentence are
+  unchanged.
+
+### Measurements
+
+Production build (`VITE_API_BASE=`) served from `127.0.0.1:4190` by a local
+static server with SPA fallback; headless Chrome 158.0.8127.109 over CDP:
+
+- **360x800** (client width 350): page 6814px tall, horizontal overflow
+  `scrollWidth - clientWidth = 0`; index 318px wide and 2 rows, overflow 0.
+- **1280x900** (client width 1270): page 5696px tall, overflow 0; 72rem
+  container with 40px gutters; article 1072px wide, term column 623px, so
+  the measure holds.
+- **Direct load** of `/glossary` in all four combinations: h1, title and
+  canonical correct; 21 terms, 21 external source links, 27 related anchors,
+  21 search links, 12 index links, 0 missing anchor targets, 0 duplicate ids;
+  safety banner present; nav reads Search, Match, About with no active item.
+- **Footer link** from `/` at 1280 dark: client-side navigation (a window
+  marker survives), path `/glossary`, title and canonical update, nav and
+  safety unchanged.
+- **Anchor jumps**: Cancer → Chemotherapy lands at y=128 with the sticky
+  header ending at y=58; the T index link lands its letter at y=133. The
+  `scroll-margin-top: 8rem` keeps both clear of the header.
+- **axe-core 3.5.6** default rules in the live page: **0 violations** at 360
+  and 1280, dark and light. Incompletes: 22 `color-contrast` (21 aria-hidden
+  search arrows plus the header CTA arrow, i.e. the pre-existing
+  decorative-arrow class) and 2 `identical-links-same-purpose` (two NCI
+  source links share the visible source name but point at different
+  definitions). Neither is a violation; both rule classes already appear in
+  T12's `/search` run.
+- Screenshots in local temp only (not committed): full page at 360 and 1280,
+  dark and light, plus a 360 viewport.
+
+### Verification
+
+- `npm run lint` clean.
+- `npm test`: 48 files, 408 tests pass (12 new: 7 `GlossaryPage`, 2 `App`,
+  2 `meta`, 1 `router` nav guarantee; existing router path assertions were
+  extended in place).
+- `VITE_API_BASE= npm run build` succeeds.
+- `bash scripts/ci_md_links.sh`: all relative Markdown links resolve.
+- `bash scripts/version.sh check`: VERSION and mirrors agree; no version
+  bump is part of T13.
+- No API, backend, dependency or lockfile change.
+
+### Intended assertion updates
+
+- `router.test.ts`: `routeHref('glossary')` is `/glossary`;
+  `routeFromPath`/`parseRoute` accept `/glossary` and its trailing slash; a
+  new test pins `ROUTES` to Search/Match/About while
+  `ROUTE_LABELS.glossary` exists for metadata.
+- `meta.test.ts`: the route list now includes glossary, so the uniqueness and
+  canonical tests cover it; the `it.each` table gains a glossary row and a
+  direct assertion pins the exact description.
+- `App.test.tsx`: two additive tests (footer link and direct load); the
+  existing nav-label and axe tests are unchanged and still pass.
+- `GlossaryPage.test.tsx` covers the page contract without touching the
+  curated data.
+
+### Left alone / limits
+
+- No glossary route in `ROUTES`, so `#/glossary` is not treated as a legacy
+  route; only `/glossary` is supported. The route has never had a hash form.
+- The page repeats the curated definitions verbatim. It does not add
+  pronunciations, synonyms or clinical detail, so the source remains the only
+  deeper reference.
+- Related links point within the page, not to external reading; only the
+  source link leaves the site.
+- The 21 `Search trials for …` links share the search page's existing
+  `/search#q=` state contract; nothing glossary-specific was added to search.
+- The metadata description names the CDC per the approved brief copy, while
+  the curated sources are NCI and MedlinePlus. Changing either string is a
+  content decision outside T13.
+- Safari and Firefox were not exercised; the page uses no newer CSS than the
+  rest of the sheet (grid, flex wrap, clamp).
