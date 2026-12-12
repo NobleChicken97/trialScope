@@ -1544,3 +1544,42 @@ interface ResultBrief {
   ladder.
 - The `brief` field is optional everywhere, so an older server continues to
   render the earlier cards and the trial sheet derives its brief locally.
+
+## Post-review integration (2026-12-12)
+
+The worker's pass was reviewed against the real API and tightened before
+release:
+
+- The API `brief` (search and match) was deployed first and contract-checked
+  live: all 17 fields, real dates, criteria counts and summary cap. The web
+  build uses those values and falls back to the local record derivation when
+  the field is absent.
+- **Low-confidence alignment.** The trial sheet had counted criteria below
+  `0.75` while the API counts below `0.5`, so the same trial could show
+  different counts on the card and in the sheet. `LOW_CONFIDENCE_BELOW` is now
+  `0.5`, with a regression test covering the boundary.
+- **Matched-field labels.** "Matched in title, official title, summary,
+  description, conditions, interventions, eligibility text and mesh
+  conditions" was replaced by the top three fields by summed contribution,
+  translated to plain language (`title`, `summary`, `eligibility text`,
+  `MeSH conditions`). The full table stays behind `Ranking detail`.
+- **Compact table.** Conditions moved under the trial title (removing the
+  cramped separate column), `NA` renders as `N/A`, and a phone-only
+  "scroll sideways" hint explains the horizontal region. At 1280 the table
+  fits the 760px results column; at 390 it scrolls inside a 348px region
+  without page overflow.
+- **Match cards open the trial sheet.** `onOpenTrial` is threaded from `App`
+  through `MatchPage` and `MatchGroup`; match cards now show status, phase and
+  study type flags, the fact strip, and a `View trial brief` action beside
+  `Show criteria`.
+- The eligibility verdict box was widened inside the original 600-unit
+  canvas; the live labels are fully visible at 1280 and 360.
+
+Verification after integration: **350 web tests**, lint and production build
+green; live API contract check on search and match; live CDP checks of the
+brief cards, compact table, trial sheet and match results at 1280 and 390;
+`0` horizontal document overflow; CI run `49000089562` success on commit
+`23f4f8f`; deployed assets `index-BbGnmrnP.js` / `index-Be99zIDR.css`,
+CloudFront invalidation `IAJ2HKBHLYPWA3I02IOITZLB0E`. The match-card
+`View trial brief` action was also exercised live: the dialog opens on the
+matching record.
