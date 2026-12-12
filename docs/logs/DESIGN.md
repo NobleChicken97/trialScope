@@ -1583,3 +1583,159 @@ brief cards, compact table, trial sheet and match results at 1280 and 390;
 CloudFront invalidation `IAJ2HKBHLYPWA3I02IOITZLB0E`. The match-card
 `View trial brief` action was also exercised live: the dialog opens on the
 matching record.
+
+## T11 reference layer (2026-12-12)
+
+**Principle.** The sheet already carries the criterion text; the reader still
+has to know what "chronic kidney injury" or "steroids" mean. T11 attaches a
+small, cited reference to the words that need it and leaves every other word
+plain. It is a reading aid, not concept extraction and not medical advice.
+
+### Files
+
+- `web/src/lib/reference.ts` (new): `findReferenceTerms`,
+  `referenceTermsInTexts`, `referenceHref`.
+- `web/src/components/TermText.tsx` (new): inline term buttons that preserve
+  the exact text and offsets.
+- `web/src/components/ReferencePanel.tsx` (new): non-modal definition panel.
+- `web/src/lib/reference.test.ts`, `TermText.test.tsx`,
+  `ReferencePanel.test.tsx`, `styles/referenceLayer.test.ts` (new).
+- `web/src/components/TrialDetail.tsx`: selected-term state, key terms, panel,
+  parsed-criteria hint, registry 403 note.
+- `web/src/components/CriteriaSchematic.tsx`: four `.criteria-stage` groups in
+  each of the wide and narrow variants.
+- `web/src/App.css`: `.term-link`, `.term-chip`,
+  `.trial-reference-terms`, `.reference-panel`, `.trial-registry__note`, the
+  FIG. 03 stage hover, and the T11 motion block.
+- `TrialDetail.test.tsx`, `TrialDetailRedesign.test.tsx`,
+  `CriteriaSchematic.test.tsx`: assertions updated (below).
+
+### Interaction rationale
+
+- **Inline term.** A recognized alias becomes a native button inside the
+  parsed row: dotted ink underline, 30px hit area from an out-of-flow
+  pseudo-element (no line-box shift), accent only on hover/focus. Matching is
+  case-insensitive on a whole-word boundary; a letter, digit or hyphen
+  touching the candidate means it is part of a larger word, so `cancerous`
+  and `non-cancer` stay plain. Leftmost wins, the longest alias wins at one
+  start (`type 2 diabetes`, `HbA1c`), and spans never overlap. Every
+  unaffected character stays a text node: no HTML from the record.
+- **Panel.** Non-modal labelled region, not a nested dialog: the sheet is
+  already `aria-modal`, and a second dialog would create a second focus
+  scope. The heading takes focus on open and on every related swap; Escape is
+  stopped at the panel so one press closes the reference, not the sheet. The
+  close button and Escape return focus to the exact button that opened the
+  panel. `aria-live` is omitted on purpose: focusing the heading already
+  announces the content once, and a live region would repeat it.
+- **Related web.** Related terms are buttons that swap the panel in place;
+  unknown ids are skipped, so a stale id can never render a broken link.
+- **Key terms.** A compact chip row under the trial brief, only when the
+  conditions or intervention names contain a curated term. It is a shortcut
+  to the same panel, not a second vocabulary.
+- **FIG. 03.** Each stage group lifts 3.5% on hover with a stronger box
+  stroke, a brighter kicker/note and a bolder name. The groups are not
+  focusable and the drawing stays one `role="img"`: the drawing is an
+  enhancement, and the numbered list remains the accessible source. The
+  same 3.5% keeps the first/last stages inside the 960- and 360-unit
+  viewBoxes.
+- **Registry note.** A 12px line under the link: wait and retry on a 403, and
+  use the NCT id if it stays blocked. It is not a warning box and does not
+  come before the action.
+
+### Panel positioning
+
+The panel is `position: fixed` **inside** the trial dialog, so it remains in
+the `aria-modal` subtree; a portal to the backdrop would place it outside the
+dialog and hide it from assistive technology. A fixed descendant is clipped
+only when an ancestor establishes a containing block. The dialog's entrance
+animation originally used `animation-fill-mode: both`, which left an identity
+`transform: matrix(1,0,0,1,0,0)` on `.modal` forever and made the dialog the
+containing block: the panel was offset by the dialog's top and the phone
+bottom sheet would have sat at the end of a 4,866px sheet. The fill mode is
+now `backwards` (the pre-animation state still applies; the post-animation
+state is the element's own `transform: none`), so the panel is viewport-fixed
+and escapes the dialog's scroll box. Live proof: `.modal` transform `none`,
+panel `offsetParent` `null`, panel stays at `top: 160` while `.modal` scrolls
+from 1460 to 420, and `elementFromPoint` at the panel corner returns the
+panel. If a future change leaves a transform on `.modal` while the panel is
+open, the panel must move to a wrapper outside the scroller.
+
+### Sources and safety
+
+No generated definitions and no new source URLs. The panel reads the curated
+`web/src/data/reference.ts` vocabulary (21 terms, URLs checked 2026-12-12)
+and links out; its source line is a real external link
+(`target="_blank"`, `rel="noreferrer noopener"`). Every panel shows
+"General reference, not medical advice. The study team decides how a
+criterion applies." Raw eligibility text, source spans, parser confidence,
+verdict wording and the safety sentence are unchanged. The 403 text follows
+the observed 2026-12-12 behaviour recorded in the research note: the API and
+static study page answered 200, so a 403 is an edge/rate-limit response, not
+a missing trial.
+
+### Verification
+
+- `npm run lint`: clean.
+- `npm test`: **46 files, 389 tests, all passing** (baseline 350 + 39).
+- `VITE_API_BASE= npm run build`: green; `index-Db6ACpmA.js`,
+  `index-DCmEkjn4.css`.
+- Live production build behind a local fixture API:
+  `/search#q=diabetes` -> first trial -> dotted `type 2 diabetes` opens the
+  panel on Diabetes; source `https://medlineplus.gov/diabetes.html`, related
+  "Medicines that affect glucose control" and "HbA1c", `/search#q=Diabetes`.
+  Related swap moved focus to the HbA1c heading; Escape closed only the panel
+  and returned focus to the `term-link`. Key-term chip opened the same panel.
+  A 403 note is visible under `View on ClinicalTrials.gov` (12px, link keeps
+  its 24px line above it).
+- Geometry: 1280 panel 352px wide at `left 848 / right 1200` (sheet right
+  edge 1216), `top 160`; 360 bottom sheet `0..360`, `bottom 800` of an 800px
+  viewport, internal `overflow-y: auto`. Document horizontal overflow `0` at
+  360 and 1280, dark and light. Panel `scrollWidth == clientWidth`.
+- axe 4.10.2 in the live browser on `.modal` with the panel open: **0
+  violations** in light and dark (whole-body run also 0). The 19
+  `color-contrast` incompletes are the pre-existing SVG labels plus
+  fixed-overlay backgrounds axe cannot resolve; they were present before
+  T11's markup and are not violations.
+- FIG. 03 hover at 1280: stage 1 and stage 4 computed
+  `matrix(1.035, 0, 0, 1.035, 0, 0)` and their painted boxes stayed inside
+  the SVG box (last stage right 1151 of 1164). Narrow last stage at 360 also
+  stayed inside (right 312 of 329).
+- Reduced motion via CDP emulation: `matchMedia('(prefers-reduced-motion:
+  reduce)')` true and the same hovered stage computed `transform: none`.
+- Screenshots (local temp, not committed): panel at 1280 dark/light, panel at
+  360 dark/light, FIG. 03 hover at 1280, narrow drawing at 360, registry
+  footer.
+
+### Intended assertion updates
+
+- `TrialDetail.test.tsx`: the parsed row's `getByText('breast cancer')`
+  became a button lookup, because the word `cancer` is now a term button
+  inside the same paragraph.
+- `TrialDetailRedesign.test.tsx`: the axe case now opens the Cancer panel
+  before running axe; four reference-layer cases cover open/close, related
+  swap, Escape scope, key terms and the 403 note.
+- `CriteriaSchematic.test.tsx`: every stage is one `.criteria-stage` group
+  with one node box, one kicker and one name, and no focusable child.
+
+### Left alone
+
+- `EligibilityFlow.tsx` is unchanged. Its stages are 6 to 8 units apart and
+  the check stage is three ruled rows, not one box; scaling those groups
+  would overlap connectors and require redrawing the narrow variant. The
+  brief allowed leaving it when the wrap was not clean.
+- No definitions, source names, source URLs, aliases or related ids were
+  edited. No backend, query, filter, export, routing or dependency changes.
+- The registry link, safety sentence and loading/error states keep their
+  wording and placement.
+
+### Follow-ups
+
+- `web/src/data/reference.ts` is currently ignored by the repo's `.gitignore`
+  rule `data/` (line 2) and is not tracked. The feature imports it, so it
+  must be force-added or moved to a tracked path before this change ships;
+  that is an integration step outside the T11 file scope.
+- The live run used a local fixture API, not the real registry-backed server.
+  The real ClinicalTrials.gov outbound link was not fetched from the sheet in
+  this pass (the 403 rationale is the one recorded in the research note).
+- Safari/Firefox were not exercised; the fixed-inside-dialog behaviour relies
+  on the standard containing-block rule and the `backwards` fill mode.

@@ -1,6 +1,6 @@
 # Interactive reference layer
 
-Status: **proposal accepted 2026-12-12; first slice in progress.** The owner
+Status: **first slice implemented and verified 2026-12-12.** The owner
 asked for clickable criterion terms, a web of related information, and
 purposeful hover/focus interaction without overwhelming the main reading task.
 

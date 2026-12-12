@@ -1,4 +1,5 @@
 import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TrialRecord } from '../api'
 import { expectNoA11yViolations } from '../test/a11y'
@@ -395,16 +396,158 @@ describe('TrialDetail structured brief', () => {
   })
 })
 
+describe('TrialDetail reference layer', () => {
+  it('opens a cited panel from a dotted term and closes back to it', async () => {
+    const user = userEvent.setup()
+    mockApi()
+    render(<TrialDetail nctId="NCT01234567" onClose={vi.fn()} />)
+    await screen.findByText(/Inclusion Criteria/)
+
+    expect(
+      screen.getByText('Dotted terms open a cited reference definition.'),
+    ).toBeInTheDocument()
+
+    const term = within(parsedList()).getByRole('button', {
+      name: 'Open reference: Cancer',
+    })
+    expect(term).toHaveTextContent('cancer')
+    expect(term).toHaveAttribute('aria-expanded', 'false')
+    expect(term).not.toHaveAttribute('aria-controls')
+
+    await user.click(term)
+
+    const panel = screen.getByRole('region', {
+      name: 'Reference definition',
+    })
+    expect(panel).toHaveAttribute('id', 'reference-panel')
+    expect(
+      within(panel).getByRole('heading', { name: 'Cancer' }),
+    ).toHaveFocus()
+    expect(
+      within(panel).getByText(/abnormal cells divide without control/i),
+    ).toBeInTheDocument()
+
+    const source = within(panel).getByRole('link', {
+      name: /NCI Dictionary of Cancer Terms/,
+    })
+    expect(source).toHaveAttribute('target', '_blank')
+    expect(source).toHaveAttribute('rel', 'noreferrer noopener')
+    expect(
+      within(panel).getByRole('link', {
+        name: 'Search trials for Cancer',
+      }),
+    ).toHaveAttribute('href', '/search#q=Cancer')
+    expect(
+      within(panel).getByText(
+        'General reference, not medical advice. The study team decides how a criterion applies.',
+      ),
+    ).toBeInTheDocument()
+
+    expect(term).toHaveAttribute('aria-expanded', 'true')
+    expect(term).toHaveAttribute('aria-controls', 'reference-panel')
+
+    await user.click(
+      screen.getByRole('button', { name: 'Close reference' }),
+    )
+    expect(
+      screen.queryByRole('region', { name: 'Reference definition' }),
+    ).not.toBeInTheDocument()
+    expect(term).toHaveFocus()
+    expect(term).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('swaps to a related term and Escape closes the panel, not the sheet', async () => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    mockApi()
+    render(<TrialDetail nctId="NCT01234567" onClose={onClose} />)
+    await screen.findByText(/Inclusion Criteria/)
+
+    const term = within(parsedList()).getByRole('button', {
+      name: 'Open reference: Cancer',
+    })
+    await user.click(term)
+
+    await user.click(
+      screen.getByRole('button', { name: 'Chemotherapy' }),
+    )
+    expect(
+      screen.getByRole('heading', { name: 'Chemotherapy' }),
+    ).toHaveFocus()
+    expect(
+      screen.getByText(/Drugs used to kill cancer cells/i),
+    ).toBeInTheDocument()
+    expect(term).toHaveAttribute('aria-expanded', 'false')
+
+    await user.keyboard('{Escape}')
+
+    expect(
+      screen.queryByRole('region', { name: 'Reference definition' }),
+    ).not.toBeInTheDocument()
+    expect(term).toHaveFocus()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('opens the same panel from a key-term chip', async () => {
+    const user = userEvent.setup()
+    mockApi()
+    render(<TrialDetail nctId="NCT01234567" onClose={vi.fn()} />)
+    await screen.findByText(/Inclusion Criteria/)
+
+    const keyTerms = screen.getByRole('list', { name: 'Key terms' })
+    const chip = within(keyTerms).getByRole('button', {
+      name: 'Open reference: Cancer',
+    })
+    expect(chip).toHaveTextContent('Cancer')
+
+    await user.click(chip)
+    expect(
+      screen.getByRole('heading', { name: 'Cancer' }),
+    ).toBeInTheDocument()
+    expect(chip).toHaveAttribute('aria-expanded', 'true')
+
+    await user.keyboard('{Escape}')
+    expect(chip).toHaveFocus()
+  })
+
+  it('shows the ClinicalTrials.gov rate-limit note beside the registry link', async () => {
+    mockApi()
+    render(<TrialDetail nctId="NCT01234567" onClose={vi.fn()} />)
+    await screen.findByText(/Inclusion Criteria/)
+
+    expect(
+      screen.getByText(
+        'If the registry shows a 403, wait a minute and retry; it rate-limits automated traffic. The NCT ID above is the reliable lookup.',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'View on ClinicalTrials.gov' }),
+    ).toBeInTheDocument()
+  })
+})
+
 describe.each(['dark', 'light'] as const)(
   'trial sheet axe in the %s theme',
   (theme) => {
-    it('passes axe with the specification, schematic and legend', async () => {
+    it('passes axe with the specification, schematic, legend and open panel', async () => {
+      const user = userEvent.setup()
       document.documentElement.dataset.theme = theme
       mockApi()
       const { container } = render(
         <TrialDetail nctId="NCT01234567" onClose={vi.fn()} />,
       )
       await screen.findByText(/Inclusion Criteria/)
+
+      await user.click(
+        within(parsedList()).getByRole('button', {
+          name: 'Open reference: Cancer',
+        }),
+      )
+      expect(
+        screen.getByRole('region', { name: 'Reference definition' }),
+      ).toBeInTheDocument()
 
       expect(document.documentElement.dataset.theme).toBe(theme)
       await expectNoA11yViolations(container)

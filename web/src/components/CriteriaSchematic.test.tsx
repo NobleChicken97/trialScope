@@ -54,6 +54,27 @@ describe('CriteriaSchematic', () => {
     expect(narrow).toHaveTextContent('1 INCLUSION · 1 EXCLUSION')
   })
 
+  it('wraps each stage in one non-focusable hover group', () => {
+    const { container } = render(<CriteriaSchematic criteria={criteria} />)
+
+    for (const diagram of container.querySelectorAll('svg.criteria-diagram')) {
+      const stages = Array.from(diagram.querySelectorAll('g.criteria-stage'))
+      expect(stages).toHaveLength(4)
+      for (const stage of stages) {
+        const nodes = Array.from(stage.children).filter((child) =>
+          child.classList.contains('elig-node'),
+        )
+        expect(nodes).toHaveLength(1)
+        expect(nodes[0].querySelectorAll('rect')).toHaveLength(1)
+        expect(stage.querySelector('.schematic-kicker')).not.toBeNull()
+        expect(stage.querySelector('.schematic-name')).not.toBeNull()
+        expect(stage).not.toHaveAttribute('tabindex')
+        expect(stage).not.toHaveAttribute('role')
+        expect(stage.querySelector('a, button')).toBeNull()
+      }
+    }
+  })
+
   it('keeps a zero-criteria record truthful', () => {
     const { container } = render(<CriteriaSchematic criteria={[]} />)
 

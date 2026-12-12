@@ -10,6 +10,10 @@
  * architecture: shared schematic tokens, hairline boxes, uppercase mono
  * metadata, one accent marker. Two stacked/wide variants are swapped by CSS
  * so the compact drawing is not a shrunken wide one.
+ *
+ * Each stage is one `.criteria-stage` group so a pointer can lift it as a
+ * whole. The groups are not focusable and carry no extra text: the drawing is
+ * an enhancement, and the numbered list below is the accessible source.
  */
 import type { EligibleCriterion } from '../api'
 
@@ -77,38 +81,51 @@ function WideCriteria({ criteria }: CriteriaSchematicProps) {
         row in the list below.
       </desc>
 
-      <g className="elig-node">
-        <rect x={20} y={36} width={210} height={86} />
+      <g className="criteria-stage">
+        <g className="elig-node">
+          <rect x={20} y={36} width={210} height={86} />
+        </g>
+        <StageLabel x={34} y={58} kicker="01 / SOURCE" name="Registry text" />
+        <text x={34} y={98} className="schematic-note">
+          AS REGISTERED
+        </text>
       </g>
-      <StageLabel x={34} y={58} kicker="01 / SOURCE" name="Registry text" />
-      <text x={34} y={98} className="schematic-note">
-        AS REGISTERED
-      </text>
 
-      <g className="elig-node">
-        <rect x={270} y={36} width={200} height={86} />
+      <g className="criteria-stage">
+        <g className="elig-node">
+          <rect x={270} y={36} width={200} height={86} />
+        </g>
+        <StageLabel
+          x={284}
+          y={58}
+          kicker="02 / PARSE"
+          name={`${total} criteria`}
+        />
+        <text x={284} y={98} className="schematic-note">
+          SPANS MARKED
+        </text>
+        <rect x={446} y={52} width={6} height={6} className="elig-marker" />
       </g>
-      <StageLabel x={284} y={58} kicker="02 / PARSE" name={`${total} criteria`} />
-      <text x={284} y={98} className="schematic-note">
-        SPANS MARKED
-      </text>
-      <rect x={446} y={52} width={6} height={6} className="elig-marker" />
 
-      <g className="elig-node">
-        <rect x={510} y={36} width={200} height={86} />
+      <g className="criteria-stage">
+        <g className="elig-node">
+          <rect x={510} y={36} width={200} height={86} />
+        </g>
+        <StageLabel x={524} y={58} kicker="03 / POLARITY" name="Two readings" />
+        <text x={524} y={98} className="schematic-note">
+          {inclusion} INCLUSION · {exclusion} EXCLUSION
+        </text>
       </g>
-      <StageLabel x={524} y={58} kicker="03 / POLARITY" name="Two readings" />
-      <text x={524} y={98} className="schematic-note">
-        {inclusion} INCLUSION · {exclusion} EXCLUSION
-      </text>
 
-      <g className="elig-node">
-        <rect x={750} y={36} width={190} height={86} />
+      <g className="criteria-stage">
+        <g className="elig-node">
+          <rect x={750} y={36} width={190} height={86} />
+        </g>
+        <StageLabel x={764} y={58} kicker="04 / INDEX" name="Numbered rows" />
+        <text x={764} y={98} className="schematic-note">
+          ONE ROW PER CRITERION
+        </text>
       </g>
-      <StageLabel x={764} y={58} kicker="04 / INDEX" name="Numbered rows" />
-      <text x={764} y={98} className="schematic-note">
-        ONE ROW PER CRITERION
-      </text>
 
       <Arrow x1={230} x2={264} y={79} />
       <Arrow x1={470} x2={504} y={79} />
@@ -154,37 +171,50 @@ function NarrowCriteria({ criteria }: CriteriaSchematicProps) {
         />
       ))}
 
-      <g className="elig-node">
-        <rect x={44} y={16} width={296} height={64} />
+      <g className="criteria-stage">
+        <g className="elig-node">
+          <rect x={44} y={16} width={296} height={64} />
+        </g>
+        <StageLabel x={58} y={36} kicker="01 / SOURCE" name="Registry text" />
+        <text x={58} y={66} className="schematic-note">
+          AS REGISTERED
+        </text>
       </g>
-      <StageLabel x={58} y={36} kicker="01 / SOURCE" name="Registry text" />
-      <text x={58} y={66} className="schematic-note">
-        AS REGISTERED
-      </text>
 
-      <g className="elig-node">
-        <rect x={44} y={84} width={296} height={64} />
+      <g className="criteria-stage">
+        <g className="elig-node">
+          <rect x={44} y={84} width={296} height={64} />
+        </g>
+        <StageLabel
+          x={58}
+          y={104}
+          kicker="02 / PARSE"
+          name={`${total} criteria`}
+        />
+        <text x={58} y={134} className="schematic-note">
+          SPANS MARKED
+        </text>
       </g>
-      <StageLabel x={58} y={104} kicker="02 / PARSE" name={`${total} criteria`} />
-      <text x={58} y={134} className="schematic-note">
-        SPANS MARKED
-      </text>
 
-      <g className="elig-node">
-        <rect x={44} y={152} width={296} height={64} />
+      <g className="criteria-stage">
+        <g className="elig-node">
+          <rect x={44} y={152} width={296} height={64} />
+        </g>
+        <StageLabel x={58} y={172} kicker="03 / POLARITY" name="Two readings" />
+        <text x={58} y={202} className="schematic-note">
+          {inclusion} INCLUSION · {exclusion} EXCLUSION
+        </text>
       </g>
-      <StageLabel x={58} y={172} kicker="03 / POLARITY" name="Two readings" />
-      <text x={58} y={202} className="schematic-note">
-        {inclusion} INCLUSION · {exclusion} EXCLUSION
-      </text>
 
-      <g className="elig-node">
-        <rect x={44} y={220} width={296} height={64} />
+      <g className="criteria-stage">
+        <g className="elig-node">
+          <rect x={44} y={220} width={296} height={64} />
+        </g>
+        <StageLabel x={58} y={240} kicker="04 / INDEX" name="Numbered rows" />
+        <text x={58} y={270} className="schematic-note">
+          ONE ROW PER CRITERION
+        </text>
       </g>
-      <StageLabel x={58} y={240} kicker="04 / INDEX" name="Numbered rows" />
-      <text x={58} y={270} className="schematic-note">
-        ONE ROW PER CRITERION
-      </text>
 
       {[80, 148, 216, 284].map((y) => (
         <g key={`flow-${y}`} className="schematic-line">

@@ -780,7 +780,11 @@
   }
 
   .modal {
-    animation: sheet-in var(--duration-base) var(--ease-out) both;
+    /* `backwards`, not `both`: once the entrance finishes, the dialog must
+       have no transform left. A retained identity transform would make the
+       dialog the containing block for the fixed reference panel, confine it
+       to the dialog's scroll box and break the phone bottom sheet. */
+    animation: sheet-in var(--duration-base) var(--ease-out) backwards;
   }
 
   @keyframes scrim-in {
@@ -3957,5 +3961,301 @@ details[open] > summary::after {
     to {
       transform: scaleX(1);
     }
+  }
+}
+
+/* T11 reference layer and FIG. 03 stage hover -----------------------------
+   The reference panel is a reading aid, not a second page: a flat sheet
+   inside the trial dialog, with the same hairline/surface/mono grammar as
+   the rest of the sheet. Magenta stays a marker (focus, the source
+   underline, the open chip), never a fill.
+
+   Positioning: the panel is `position: fixed` inside the trial dialog. The
+   dialog is a scroll container, but it is not a containing block once its
+   entrance animation ends (no transform remains), so a fixed child is
+   placed against the viewport and is not clipped by the dialog's overflow.
+   This keeps the panel inside the aria-modal dialog; a portal to the
+   backdrop would put it outside the dialog and hide it from assistive
+   technology. If a future change leaves a transform on `.modal` while the
+   panel is open, move the panel to a wrapper outside the scroller. */
+
+.term-link {
+  position: relative;
+  display: inline;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  vertical-align: baseline;
+  cursor: pointer;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 1px;
+  text-decoration-color: var(--color-text-subtle);
+  text-underline-offset: 0.18em;
+}
+
+/* A ~30px hit area around an inline word without moving the line box: the
+   pseudo-element is out of flow, so text and leading do not shift. */
+.term-link::after {
+  content: '';
+  position: absolute;
+  inset: -0.3rem -0.12rem;
+}
+
+.term-link:hover:not(:disabled),
+.term-link:focus-visible {
+  background: none;
+  color: var(--color-accent-text);
+  text-decoration-color: var(--color-accent);
+}
+
+.parsed-criteria__hint {
+  margin: 0 0 var(--space-3);
+}
+
+/* Key terms under the trial brief: one compact chip row, only when the
+   conditions or intervention names contain a curated term. */
+.trial-reference-terms {
+  margin: 0 0 var(--space-3);
+}
+
+.trial-reference-terms__label {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-subtle);
+}
+
+.trial-reference-terms__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.term-chip,
+.reference-panel__related-link {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 1.75rem;
+  padding: 0.2rem 0.65rem;
+  border: var(--border-hairline-strong);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-mono);
+  letter-spacing: var(--tracking-label);
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.term-chip:hover:not(:disabled),
+.reference-panel__related-link:hover:not(:disabled) {
+  background: var(--color-surface-2);
+  border-color: var(--color-text-subtle);
+  color: var(--color-text);
+}
+
+.term-chip[aria-expanded='true'] {
+  border-color: var(--color-accent);
+  color: var(--color-accent-text);
+}
+
+/* Phone: a bottom sheet over the trial sheet. It scrolls inside itself so
+   the reading position behind it is not lost. */
+.reference-panel {
+  position: fixed;
+  z-index: var(--z-overlay);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: auto;
+  max-height: min(72dvh, 30rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-4);
+  padding-bottom: calc(var(--space-4) + env(safe-area-inset-bottom, 0px));
+  background: var(--color-surface);
+  border-top: var(--border-hairline-strong);
+  color: var(--color-text);
+  box-shadow: none;
+}
+
+/* Desktop: a 22rem panel over the right side, below the sheet header so the
+   title and close control stay reachable. Its right edge follows the sheet's
+   outer edge once the viewport is wider than the layout maximum. */
+@media (min-width: 768px) {
+  .reference-panel {
+    left: auto;
+    top: 10rem;
+    right: max(1rem, calc((100vw - var(--layout-max)) / 2 + 1rem));
+    bottom: auto;
+    width: 22rem;
+    max-height: calc(100dvh - 11.5rem);
+    padding: var(--space-5);
+    border: var(--border-hairline-strong);
+  }
+}
+
+.reference-panel__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+  padding-bottom: var(--space-3);
+  border-bottom: var(--border-hairline);
+}
+
+.reference-panel__kicker {
+  margin: 0;
+  color: var(--color-text-subtle);
+}
+
+.reference-panel__close {
+  flex: none;
+}
+
+.reference-panel__title {
+  margin: 0 0 var(--space-2);
+  font-family: var(--font-display);
+  font-size: 1.375rem;
+  line-height: var(--leading-heading);
+  letter-spacing: var(--tracking-heading);
+}
+
+.reference-panel__definition {
+  margin: 0 0 var(--space-3);
+  max-width: 42ch;
+  font-size: var(--text-small);
+  line-height: var(--leading-body);
+}
+
+.reference-panel__source {
+  margin: 0 0 var(--space-4);
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  line-height: var(--leading-mono);
+  letter-spacing: 0.04em;
+}
+
+.reference-panel__related {
+  margin: 0 0 var(--space-4);
+  padding-top: var(--space-3);
+  border-top: var(--border-hairline);
+}
+
+.reference-panel__related-label {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-subtle);
+}
+
+.reference-panel__related-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reference-panel__search {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.5rem;
+  margin: 0 0 var(--space-4);
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+}
+
+.reference-panel__disclaimer {
+  margin: 0;
+  padding-top: var(--space-3);
+  border-top: var(--border-hairline);
+  color: var(--color-text-muted);
+  font-size: var(--text-small);
+}
+
+/* The outbound registry note: a small line under the link, not a warning
+   box. It explains a rate-limit response without displacing the action. */
+.trial-registry__note {
+  max-width: 52ch;
+  margin: var(--space-2) 0 0;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+/* FIG. 03 stage hover. Each stage is one group; the pointer lifts the whole
+   group. Geometry stays fixed (transform only), so nothing reflows and the
+   viewBox keeps every stage inside its edges at 1.035 scale. */
+.criteria-stage {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* `fill: none` makes the box interior transparent to hit-testing; `all`
+   lets the whole stage box, not just its text and hairline, receive the
+   pointer. */
+.criteria-stage .elig-node rect {
+  pointer-events: all;
+}
+
+.criteria-stage:hover .elig-node rect {
+  stroke: var(--color-text-subtle);
+}
+
+.criteria-stage:hover .schematic-kicker {
+  fill: var(--color-text-muted);
+}
+
+.criteria-stage:hover .schematic-note {
+  fill: var(--color-text);
+}
+
+.criteria-stage:hover .schematic-name {
+  font-weight: var(--weight-bold);
+}
+
+/* Reference-layer motion is additive and one-shot: 180ms on the stage
+   group, short colour transitions on the term controls. No loop. */
+@media (prefers-reduced-motion: no-preference) {
+  .criteria-stage {
+    transition: transform 180ms var(--ease-standard);
+  }
+
+  .criteria-stage .elig-node rect {
+    transition: stroke 180ms var(--ease-standard);
+  }
+
+  .criteria-stage:hover {
+    transform: scale(1.035);
+  }
+
+  .term-link,
+  .term-chip,
+  .reference-panel__related-link {
+    transition:
+      color var(--duration-fast) var(--ease-standard),
+      background-color var(--duration-fast) var(--ease-standard),
+      border-color var(--duration-fast) var(--ease-standard),
+      text-decoration-color var(--duration-fast) var(--ease-standard);
+  }
+
+  /* The global pressed-button nudge would make an inline word move on
+     click; a term is text, so it stays put. */
+  .term-link:active:not(:disabled),
+  .term-chip:active:not(:disabled),
+  .reference-panel__related-link:active:not(:disabled) {
+    transform: none;
   }
 }

@@ -2,6 +2,7 @@ import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { ApiError, getTrial, isAbortError } from '../api'
 import type { EligibleCriterion, TrialRecord } from '../api'
+import type { ReferenceTerm } from '../lib/referenceTerms'
 import {
   briefFromRecord,
   briefSentence,
@@ -21,11 +22,14 @@ import {
 } from '../lib/eligibility'
 import type { EligibilitySegment } from '../lib/eligibility'
 import { formatPhase } from '../lib/format'
+import { referenceTermsInTexts } from '../lib/reference'
 import { useReveal } from '../lib/reveal'
 import { routeHref } from '../lib/router'
 import { ChipList } from './ChipList'
 import { CriteriaSchematic } from './CriteriaSchematic'
+import { ReferencePanel } from './ReferencePanel'
 import { StatusBadge } from './StatusBadge'
+import { TermText } from './TermText'
 
 interface TrialDetailProps {
   nctId: string
@@ -109,10 +113,14 @@ function EligibilitySchematic({
   text,
   segments,
   criteria,
+  selectedTermId,
+  onSelectTerm,
 }: {
   text: string
   segments: EligibilitySegment[]
   criteria: EligibleCriterion[]
+  selectedTermId?: string
+  onSelectTerm: (term: ReferenceTerm, trigger: HTMLButtonElement) => void
 }) {
   const parsed = criteria
   return (
@@ -156,6 +164,11 @@ function EligibilitySchematic({
         <h4 id="parsed-criteria-heading" className="trial-section-title">
           Parsed criteria ({parsed.length})
         </h4>
+        {parsed.length > 0 && (
+          <p className="hint parsed-criteria__hint">
+            Dotted terms open a cited reference definition.
+          </p>
+        )}
         {parsed.length === 0 ? (
           <p className="hint">No criteria were parsed for this trial.</p>
         ) : (
@@ -184,7 +197,13 @@ function EligibilitySchematic({
                       confidence {criterion.confidence.toFixed(2)}
                     </span>
                   </p>
-                  <p className="parsed-text">{criterion.text}</p>
+                  <p className="parsed-text">
+                    <TermText
+                      text={criterion.text}
+                      onSelect={onSelectTerm}
+                      activeId={selectedTermId}
+                    />
+                  </p>
                 </div>
               </li>
             ))}
@@ -272,8 +291,10 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
   const [failure, setFailure] = useState<LoadFailure | null>(null)
   const [loading, setLoading] = useState(true)
   const [reloadKey, setReloadKey] = useState(0)
+  const [selectedTerm, setSelectedTerm] = useState<ReferenceTerm | null>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
   const titleId = useId()
 
   // The criteria drawing mounts after the record arrives, so observe the
@@ -317,6 +338,31 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
       }
     }
   }, [])
+
+  // A new record must not keep a definition open over text it does not belong
+  // to, and the old trigger node is gone with the previous body.
+  useEffect(() => {
+    setSelectedTerm(null)
+    triggerRef.current = null
+  }, [nctId])
+
+  function openTerm(term: ReferenceTerm, trigger: HTMLButtonElement) {
+    triggerRef.current = trigger
+    setSelectedTerm(term)
+  }
+
+  function closeTerm() {
+    setSelectedTerm(null)
+  }
+
+  function restoreTermFocus() {
+    const trigger = triggerRef.current
+    if (trigger?.isConnected) {
+      trigger.focus()
+    } else {
+      closeRef.current?.focus()
+    }
+  }
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === 'Escape') {
@@ -362,6 +408,10 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
   const sentence = brief ? briefSentence({ brief }) : ''
   const conditions = brief?.conditions ?? []
   const interventions = brief?.interventions ?? []
+  const keyTerms = referenceTermsInTexts([
+    ...conditions,
+    ...interventions.map((intervention) => intervention.name),
+  ])
   const interventionDetails = trial?.interventions ?? []
   const countries = brief?.countries ?? []
   const outcomes = trial ? outcomeItems(trial) : []
@@ -421,6 +471,15 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
             </button>
           </div>
         </div>
+
+        {selectedTerm && (
+          <ReferencePanel
+            term={selectedTerm}
+            onClose={closeTerm}
+            onSelectTerm={(term) => setSelectedTerm(term)}
+            onReturnFocus={restoreTermFocus}
+          />
+        )}
 
         {loading && (
           <>
@@ -499,6 +558,40 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
                       limit={12}
                     />
                   )}
+                </div>
+              )}
+              {keyTerms.length > 0 && (
+                <div className="trial-reference-terms">
+                  <p className="mono-label trial-reference-terms__label">
+                    Key terms
+                  </p>
+                  <ul
+                    className="trial-reference-terms__list"
+                    aria-label="Key terms"
+                  >
+                    {keyTerms.map((term) => {
+                      const selected = selectedTerm?.id === term.id
+                      return (
+                        <li key={term.id}>
+                          <button
+                            type="button"
+                            className="term-chip"
+                            data-term={term.id}
+                            aria-label={`Open reference: ${term.label}`}
+                            aria-expanded={selected}
+                            aria-controls={
+                              selected ? 'reference-panel' : undefined
+                            }
+                            onClick={(event) =>
+                              openTerm(term, event.currentTarget)
+                            }
+                          >
+                            {term.label}
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
                 </div>
               )}
               <dl className="spec-table">
@@ -657,6 +750,8 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
                       text={trial.eligibility_text ?? ''}
                       segments={segments}
                       criteria={criteria}
+                      selectedTermId={selectedTerm?.id}
+                      onSelectTerm={openTerm}
                     />
                   </>
                 ) : (
@@ -868,6 +963,11 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
                   >
                     View on ClinicalTrials.gov
                   </a>
+                  <p className="trial-registry__note">
+                    If the registry shows a 403, wait a minute and retry; it
+                    rate-limits automated traffic. The NCT ID above is the
+                    reliable lookup.
+                  </p>
                 </div>
                 <p className="trial-safety">
                   The official registry entry and the trial contact are the

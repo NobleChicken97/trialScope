@@ -63,7 +63,11 @@ describe('TrialDetail', () => {
     expect(list.getByText('confidence 0.90')).toBeInTheDocument()
     expect(list.getByText('confidence 0.82')).toBeInTheDocument()
     expect(list.getByText('adults')).toBeInTheDocument()
-    expect(list.getByText('breast cancer')).toBeInTheDocument()
+    // The recognized term is now a reference button inside the same row;
+    // its full sentence is still the row's text content.
+    expect(
+      list.getByRole('button', { name: 'Open reference: Cancer' }),
+    ).toHaveTextContent('cancer')
     expect(list.getAllByRole('listitem')).toHaveLength(2)
   })
 
