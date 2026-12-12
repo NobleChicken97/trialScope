@@ -8,6 +8,51 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-13
+
+The data-presentation, trust and measurement release.
+
+### Added
+
+- Structured `brief` on every search result and match entry: status, phase,
+  study type, dates, enrollment, countries, conditions, interventions, cleaned
+  summary, criterion counts, age/sex and primary outcomes. Additive to
+  `/api/v1/search` and `/api/v1/match`; no reindex.
+- Trial brief result cards, a compact results table, a structured trial sheet
+  (At a glance, What is being studied, Who can join, What is measured, Where
+  and when, registry text) and match cards with facts and a trial-sheet action.
+- Cited interactive reference layer: 21 NCI/MedlinePlus terms, inline criterion
+  links, a related-term panel, FIG. 03 stage hover, and a `/glossary` page in
+  the footer and sitemap.
+- Privacy-safe demand measurement in `/api/v1/stats`: `query_shapes` (six
+  fixed length buckets) and `events` (`trial_views`, `match_requests`). No query
+  text, profile, IP, NCT id or per-user data is stored.
+- Clean path URLs (`/`, `/search`, `/match`, `/about`, `/glossary`), per-route
+  metadata, JSON-LD, sitemap/robots/manifest, an icon set and a 1200x630 OG
+  card.
+
+### Changed
+
+- Page state stays in the URL fragment, so search text and match profiles never
+  reach the static host or server logs.
+- Mobile filter rail collapses to a strip with an active count; the mobile hero
+  sizes to its content instead of a full viewport.
+- Latency is published per class: short <=40 ms p95 (met), long <=150 ms p95
+  interim (met), 40 ms stretch (unmet). The README separates the 615,411-study
+  registry snapshot from the 615,622-document serving index.
+
+### Fixed
+
+- Eligibility verdict labels no longer clip at 1280px.
+- Trial-sheet and card low-confidence counts share the API's 0.5 threshold.
+- Compact results fit the 1280px results column; conditions sit under the title.
+
+### Decided
+
+- A 2026-12-13 six-juror court found full-registry latency as the next major
+  investment guilty, 6-0. Product/growth/measurement is the next wave; the
+  full-registry deploy stays a priced, evidence-triggered option.
+
 ## [1.1.0] - 2026-12-11
 
 First release under the versioning policy in `AGENTS.md`. The earlier `v1.0`
