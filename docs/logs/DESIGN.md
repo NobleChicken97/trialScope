@@ -2038,8 +2038,21 @@ static server with SPA fallback; headless Chrome 158.0.8127.109 over CDP:
   source link leaves the site.
 - The 21 `Search trials for …` links share the search page's existing
   `/search#q=` state contract; nothing glossary-specific was added to search.
-- The metadata description names the CDC per the approved brief copy, while
-  the curated sources are NCI and MedlinePlus. Changing either string is a
-  content decision outside T13.
+- The metadata description was corrected before commit to name only NCI and
+  MedlinePlus, matching the curated sources; no CDC source is claimed.
 - Safari and Firefox were not exercised; the page uses no newer CSS than the
   rest of the sheet (grid, flex wrap, clamp).
+
+## T14 mobile hero height (2026-12-13)
+
+The phone hero no longer reserves a full viewport. Below 768px it takes its
+content height and starts at the top of the section, so the banner, eyebrow,
+headline, lede and CTAs lead immediately and the pipeline follows about 200px
+sooner. The desktop hero composition is unchanged (`min-height: calc(100dvh -
+8.5rem)` and centered content remain).
+
+Files: `web/src/index.css`. Verified in the production build at 390x844 dark:
+the headline starts at y=234 instead of the previous ~400, no horizontal
+overflow, and the pipeline is visible in the first screen. Existing hero tests
+are structural and unchanged; the full web suite (408 tests at the time) and
+build passed before the T14 commit.

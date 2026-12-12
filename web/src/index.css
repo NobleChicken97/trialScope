@@ -247,6 +247,17 @@
   padding-block: var(--space-9);
 }
 
+/* Phones: the full-viewport hero pushed the search section far down the page.
+   Let the hero take its content height instead of a whole screen, so the
+   headline and CTA still lead but the pipeline and search follow sooner. */
+@media (max-width: 767px) {
+  .hero {
+    min-height: auto;
+    align-content: start;
+    padding-block: var(--space-6) var(--space-7);
+  }
+}
+
 .hero__inner {
   display: grid;
   justify-items: start;
