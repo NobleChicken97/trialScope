@@ -55,6 +55,12 @@ CP19 pipeline before quoting them against the new BM25 baseline
 | Posting compression, VByte | 2.218 bytes/posting | docs/logs/CP6-compression.md |
 | Posting compression, BitPacked | 1.731 bytes/posting | docs/logs/CP6-compression.md |
 | CI fixture index (2,059 docs, one segment) | 6,895,945 bytes | docs/logs/CP-PARITY.md |
+| Serving index documents (full build, 2026-12-10) | 615,622 (25 segments, 8,548,065 terms, 194,773,001 postings, 1,151.1 MiB) | `data/indexes/full/index.manifest.txt` |
+
+The registry snapshot contains 615,411 studies; the full-serving index was
+rebuilt on 2026-12-10 with 615,622 documents. Latency and memory measured on
+that build belong to 615,622; the README names both so the two counts are not
+conflated.
 
 ## Latency
 
