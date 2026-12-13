@@ -68,11 +68,11 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
 name = "browspriv-eligibility"
-version = "1.4.0"
+version = "1.4.1"
 
 [[package]]
 name = "browspriv-engine"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "browspriv-indexer",
  "memmap2",
@@ -82,7 +82,7 @@ dependencies = [
 
 [[package]]
 name = "browspriv-indexer"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "browspriv-engine",
  "memmap2",
@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "browspriv-server"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "axum",
  "browspriv-eligibility",
@@ -110,7 +110,7 @@ dependencies = [
 
 [[package]]
 name = "browspriv-tools"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "browspriv-engine",
  "serde_json",

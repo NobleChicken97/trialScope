@@ -8,6 +8,8 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-13
+
 ### Fixed
 
 - The CloudFront CSP (`script-src 'self'`) no longer blocks the pre-paint

@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-browspriv-engine = { path = "../engine", version = "1.4.0" }
+browspriv-engine = { path = "../engine", version = "1.4.1" }
 serde_json = "1"
 zstd = "0.13"
 
