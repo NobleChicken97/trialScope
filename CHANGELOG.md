@@ -8,6 +8,12 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+### Fixed
+
+- The CloudFront CSP (`script-src 'self'`) no longer blocks the pre-paint
+  theme script. The palette initialiser is now the external `/theme.js`, so a
+  light-theme visitor does not get a dark first paint.
+
 ## [1.4.0] - 2026-12-13
 
 ### Added
@@ -23,10 +29,10 @@ The measurement-surface release.
 
 ### Added
 
-- The About page now surfaces aggregate demand from `/api/v1/stats`: the
-  query-length distribution, the long-query share, trial views, match requests
-  and trial views per search. Counts are process-lifetime and aggregate-only;
-  the panel says so.
+- The Search page's index-statistics panel now surfaces aggregate demand from
+  `/api/v1/stats`: the query-length distribution, the long-query share, trial
+  views, match requests and trial views per search. Counts are process-lifetime
+  and aggregate-only; the panel says so.
 
 ### Fixed
 

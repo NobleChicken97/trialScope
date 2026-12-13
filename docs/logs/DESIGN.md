@@ -2059,7 +2059,7 @@ build passed before the T14 commit.
 
 ## T15 demand panel (2026-12-13)
 
-The About page's `StatsPanel` now shows the court's demand evidence:
+The Search page's `StatsPanel` now shows the court's demand evidence:
 - six query-length bars (1, 2, 3-4, 5-8, 9-16, 17+ terms), with the long
   buckets in accent;
 - the long-query share as a percentage;
@@ -2097,3 +2097,12 @@ and OG/twitter tags in raw HTML; `/match` and `/` still return the SPA shell;
 `/api/v1/trial/NCT99999999` is still JSON 404; assets are 200. The live function
 was updated through the CloudFront API and the Terraform code matches it; the
 full Terraform plan still carries the unrelated EC2 replacement.
+
+## T17 CSP-safe theme initialiser (2026-12-13)
+
+Live browser logs showed `script-src 'self'` blocking the inline pre-paint
+theme script. The palette resolver moved from `index.html` to the external
+`public/theme.js`, loaded synchronously before paint. The CSP stays strict; a
+light-theme visitor gets the light palette on first paint. Verified after
+deploy with a real browser console: no CSP errors on `/`, `/about` or
+`/glossary`; the route titles and hydration still work.
