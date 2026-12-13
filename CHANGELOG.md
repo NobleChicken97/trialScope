@@ -8,12 +8,22 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-13
+
+The measurement-surface release.
+
 ### Added
 
 - The About page now surfaces aggregate demand from `/api/v1/stats`: the
   query-length distribution, the long-query share, trial views, match requests
   and trial views per search. Counts are process-lifetime and aggregate-only;
   the panel says so.
+
+### Fixed
+
+- CloudFront no longer rewrites API 403/404 responses into the SPA shell with
+  HTTP 200. A site-only viewer-request function handles extensionless routes;
+  `/api/*` keeps its JSON status codes (a missing trial is now a real JSON 404).
 
 ## [1.2.0] - 2026-12-13
 
