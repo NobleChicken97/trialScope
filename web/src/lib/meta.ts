@@ -9,6 +9,7 @@
  */
 import { useEffect } from 'react'
 import type { Route } from './router'
+import staticRoutes from './staticRoutes.json'
 
 /** Production origin, used for absolute canonical and Open Graph URLs. */
 export const SITE_ORIGIN = 'https://trialscope.noblechicken.me'
@@ -37,18 +38,8 @@ export const ROUTE_META: Record<Route, RouteMeta> = {
     description:
       'Compare a de-identified profile with trial eligibility criteria and see satisfied, violated and unknown criteria. No account required.',
   },
-  about: {
-    path: '/about',
-    title: 'How TrialScope works - TrialScope',
-    description:
-      'How TrialScope indexes ClinicalTrials.gov, ranks studies with BM25, and parses eligibility criteria. An independent educational project.',
-  },
-  glossary: {
-    path: '/glossary',
-    title: 'Glossary of trial and health terms - TrialScope',
-    description:
-      'Cited definitions of common trial and health terms from NCI and MedlinePlus. General reference, not medical advice.',
-  },
+  about: staticRoutes.about,
+  glossary: staticRoutes.glossary,
 }
 
 /** Absolute URL of a site path. */

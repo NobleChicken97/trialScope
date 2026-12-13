@@ -8,6 +8,13 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+### Added
+
+- Static prerendered HTML shells for `/about` and `/glossary`, with route
+  titles, descriptions, canonicals and OG/Twitter tags visible before
+  JavaScript runs. CloudFront maps only those two paths to their shells; other
+  SPA routes and API status codes are unchanged.
+
 ## [1.3.0] - 2026-12-13
 
 The measurement-surface release.

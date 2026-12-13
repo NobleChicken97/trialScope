@@ -2073,5 +2073,27 @@ server renders the panel as absent rather than empty. Files:
 `web/src/test/helpers.ts`, `web/src/components/StatsPanel.test.tsx`,
 `web/src/App.css`, `CHANGELOG.md`.
 
-Verified: 409 web tests, lint and build. The panel is committed under
-`Unreleased` and is **not deployed**; 1.2.0 remains the live release.
+Verified: 409 web tests, lint and build. The panel shipped in 1.3.0 and is
+live; the 1.2.0 tag remains fixed.
+
+## T16 static route shells (2026-12-13)
+
+`/about` and `/glossary` were serving the root `index.html` to crawlers and
+social unfurls, so their route titles existed only after JavaScript ran. The
+build now prerenders those two shells:
+
+- `src/lib/staticRoutes.json` is the shared source of path/title/description
+  for `meta.ts` and the build script (tsconfig gains `resolveJsonModule`).
+- `scripts/prerender.mjs` copies `dist/index.html` and replaces only title,
+  description, canonical, OG and Twitter tags, writing
+  `dist/about/index.html` and `dist/glossary/index.html`. Any missing tag aborts
+  the build.
+- The CloudFront viewer-request function maps exactly `/about` and `/glossary`
+  to their nested shells; every other extensionless path still gets the SPA
+  shell, and `/api/*` is untouched.
+
+Verified live: `/about` and `/glossary` return their own `<title>`, canonical
+and OG/twitter tags in raw HTML; `/match` and `/` still return the SPA shell;
+`/api/v1/trial/NCT99999999` is still JSON 404; assets are 200. The live function
+was updated through the CloudFront API and the Terraform code matches it; the
+full Terraform plan still carries the unrelated EC2 replacement.
