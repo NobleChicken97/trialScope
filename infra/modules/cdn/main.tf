@@ -85,9 +85,9 @@ locals {
 # extensionless paths on the default (S3) behavior; /api/* has no association,
 # so its status codes reach the client unchanged.
 resource "aws_cloudfront_function" "spa_rewrite" {
-  name    = "${var.name_prefix}-spa-rewrite"
+  name    = "browspriv-spa-rewrite"
   runtime = "cloudfront-js-2.0"
-  comment = "Rewrite extensionless site paths to /index.html; leave /api untouched."
+  comment = "SPA rewrite for site behavior"
   publish = true
 
   code = <<-EOT
