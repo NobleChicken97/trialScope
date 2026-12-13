@@ -101,6 +101,15 @@ curl -fsS "http://$IP:8080/api/v1/stats"
 curl -fsS "http://$IP:8080/api/v1/search?q=diabetes&k=3"
 ```
 
+From the repository root, the public smoke also checks the deployed HTML,
+static route titles, API 404 semantics, search `brief`, stats `query_shapes`
+and `events`, and match/auth/error paths:
+
+```sh
+python scripts/public_smoke.py
+# or: python scripts/public_smoke.py --base https://staging.example
+```
+
 ## 5. Promote to production
 
 Only after a green staging smoke test, a green relevance gate and approval:
