@@ -8,6 +8,8 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-13
+
 ### Added
 
 - Static prerendered HTML shells for `/about` and `/glossary`, with route
