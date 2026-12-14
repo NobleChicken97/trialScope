@@ -1,4 +1,9 @@
 {
+  "match": {
+    "path": "/match",
+    "title": "Check trial eligibility - TrialScope",
+    "description": "Compare a de-identified profile with trial eligibility criteria and see satisfied, violated and unknown criteria. No account required."
+  },
   "about": {
     "path": "/about",
     "title": "How TrialScope works - TrialScope",

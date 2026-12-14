@@ -1,8 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
+  KNOWN_PATHS,
+  NOT_FOUND_META,
   ROUTE_META,
   absoluteUrl,
   applyPageMeta,
+  isKnownPath,
+  normalisePath,
   pageMeta,
 } from './meta'
 import type { Route } from './router'
@@ -63,7 +67,7 @@ describe('route metadata', () => {
   })
 
   it.each([
-    ['search', '/', 'TrialScope - Search clinical trials'],
+    ['search', '/', 'TrialScope - Search clinical trials and check eligibility'],
     ['match', '/match', 'Check trial eligibility - TrialScope'],
     ['about', '/about', 'How TrialScope works - TrialScope'],
     ['info', '/info', 'Data and statistics - TrialScope'],
@@ -111,5 +115,63 @@ describe('route metadata', () => {
       1,
     )
     expect(document.head.querySelectorAll('link[rel="canonical"]')).toHaveLength(1)
+  })
+
+  it('keeps the home-page title identical to the static shell', () => {
+    // The tab must not rename itself when React mounts on `/`.
+    expect(ROUTE_META.search.title).toBe(
+      'TrialScope - Search clinical trials and check eligibility',
+    )
+    expect(ROUTE_META.search.title.length).toBeLessThanOrEqual(60)
+  })
+
+  it('keeps the shipped routes and the known paths in step', () => {
+    const paths = Object.values(ROUTE_META).map((meta) => meta.path)
+    for (const path of paths) expect(KNOWN_PATHS).toContain(path)
+    // `/search` is the legacy alias of `/`; it is the only extra known path.
+    expect([...KNOWN_PATHS].sort()).toEqual(
+      ['/', '/search', '/about', '/glossary', '/info', '/match'].sort(),
+    )
+  })
+
+  it('normalises trailing slashes before deciding a path is known', () => {
+    expect(normalisePath('/about/')).toBe('/about')
+    expect(normalisePath('/')).toBe('/')
+    expect(normalisePath('')).toBe('/')
+    expect(normalisePath('/nope?x=1#y')).toBe('/nope')
+    expect(isKnownPath('/about/')).toBe(true)
+    expect(isKnownPath('/about/team')).toBe(false)
+    expect(isKnownPath('/nope')).toBe(false)
+  })
+
+  it('describes an unknown path as a not-found page and asks not to index it', () => {
+    applyPageMeta('search', document, '/nope')
+
+    expect(document.title).toBe(NOT_FOUND_META.title)
+    expect(
+      document.querySelector('meta[name="description"]')?.getAttribute('content'),
+    ).toBe(NOT_FOUND_META.description)
+    expect(
+      document.querySelector('link[rel="canonical"]')?.getAttribute('href'),
+    ).toBe('https://trialscope.noblechicken.me/nope')
+    expect(
+      document.querySelector('meta[name="robots"]')?.getAttribute('content'),
+    ).toBe('noindex,follow')
+    expect(
+      document.querySelector('meta[property="og:url"]')?.getAttribute('content'),
+    ).toBe('https://trialscope.noblechicken.me/nope')
+  })
+
+  it('returns to an indexable head after a known path', () => {
+    applyPageMeta('search', document, '/nope')
+    applyPageMeta('about', document, '/about')
+
+    expect(document.title).toBe(ROUTE_META.about.title)
+    expect(
+      document.querySelector('meta[name="robots"]')?.getAttribute('content'),
+    ).toBe('index,follow')
+    expect(
+      document.querySelector('link[rel="canonical"]')?.getAttribute('href'),
+    ).toBe('https://trialscope.noblechicken.me/about')
   })
 })

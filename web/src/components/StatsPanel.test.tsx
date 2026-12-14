@@ -1,5 +1,5 @@
 import { render, screen, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { expectNoA11yViolations } from '../test/a11y'
 import { mockApi, statsResponse } from '../test/helpers'
 import { StatsPanel } from './StatsPanel'
@@ -93,6 +93,36 @@ describe('StatsPanel', () => {
     expect(await screen.findByText('No requests measured yet.')).toBeInTheDocument()
     expect(screen.getAllByText('0.0 ms')).toHaveLength(3)
     expect(screen.queryByRole('img')).not.toBeInTheDocument()
+  })
+
+  it('explains an unreachable API instead of echoing the fetch error', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockRejectedValue(new TypeError('Failed to fetch')),
+    )
+    render(<StatsPanel />)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/could not be reached/i)
+    expect(alert).not.toHaveTextContent(/Failed to fetch/)
+    expect(alert).toHaveTextContent(/Check your connection/i)
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
+  it('reports a server failure with its status', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 503,
+        json: async () => ({}),
+        text: async () => '',
+      } as unknown as Response),
+    )
+    render(<StatsPanel />)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/HTTP 503/)
   })
 
   it.each(['dark', 'light'] as const)(

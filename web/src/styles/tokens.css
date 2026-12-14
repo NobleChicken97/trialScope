@@ -70,6 +70,11 @@
 
   --color-border: var(--ink-700);
   --color-border-strong: var(--ink-600);
+  /* Boundary of an interactive control (input, select, outlined button).
+     --color-border is a divider and sits on the page; a control boundary is
+     the only cue that a field exists, so it must clear 3:1 (WCAG 1.4.11)
+     against both the page and the control's own surface. */
+  --color-control-border: #70707c;
 
   --color-accent: var(--magenta-500);
   --color-accent-hover: #ff5c96;
@@ -125,6 +130,7 @@
 
   --color-border: #dad5c8;
   --color-border-strong: #b4ae9f;
+  --color-control-border: #837e72;
 
   --color-accent: var(--magenta-500);
   --color-accent-hover: var(--magenta-600);
@@ -182,6 +188,7 @@
 
     --color-border: #dad5c8;
     --color-border-strong: #b4ae9f;
+    --color-control-border: #837e72;
 
     --color-accent: var(--magenta-500);
     --color-accent-hover: var(--magenta-600);

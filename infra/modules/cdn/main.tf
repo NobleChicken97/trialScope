@@ -99,13 +99,23 @@ resource "aws_cloudfront_function" "spa_rewrite" {
       if (uri.startsWith('/api/')) {
         return request;
       }
-      if (uri === '/about' || uri === '/glossary' || uri === '/info') {
-        request.uri = uri + '/index.html';
+      // Known routes get their prerendered shell (the SPA still hydrates);
+      // anything else extensionless is a not-found page, not the home page.
+      var shells = {
+        '/': '/index.html',
+        '/search': '/index.html',
+        '/match': '/match/index.html',
+        '/about': '/about/index.html',
+        '/info': '/info/index.html',
+        '/glossary': '/glossary/index.html'
+      };
+      if (shells[uri]) {
+        request.uri = shells[uri];
         return request;
       }
       var last = uri.substring(uri.lastIndexOf('/') + 1);
       if (last.indexOf('.') === -1) {
-        request.uri = '/index.html';
+        request.uri = '/404/index.html';
       }
       return request;
     }

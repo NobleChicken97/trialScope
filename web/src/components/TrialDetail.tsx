@@ -16,6 +16,7 @@ import {
 } from '../lib/brief'
 import type { OutcomeItem } from '../lib/brief'
 import { formatKind } from '../lib/criteria'
+import { describeApiError } from '../lib/errors'
 import {
   MAX_PARSED_CRITERIA,
   buildEligibilitySegments,
@@ -374,8 +375,7 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
       .catch((caught: unknown) => {
         if (isAbortError(caught)) return
         setFailure({
-          message:
-            caught instanceof Error ? caught.message : 'Could not load trial',
+          message: describeApiError(caught),
           notFound: caught instanceof ApiError && caught.status === 404,
         })
       })

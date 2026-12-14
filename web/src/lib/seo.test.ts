@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { ROUTE_META } from './meta'
 
 /**
  * Contracts for the static SEO head in `index.html`.
@@ -13,9 +14,20 @@ import { describe, expect, it } from 'vitest'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const html = readFileSync(join(here, '../../index.html'), 'utf8')
+const sitemap = readFileSync(join(here, '../../public/sitemap.xml'), 'utf8')
+const robots = readFileSync(join(here, '../../public/robots.txt'), 'utf8')
 
 const DESCRIPTION =
   'Search 9,000 public ClinicalTrials.gov studies and check eligibility criteria against a profile. Free, no sign-up. Educational, not medical advice.'
+
+/** Route paths the app serves and the sitemap has to list. */
+const INDEXABLE = [
+  '/',
+  '/match',
+  '/about',
+  '/info',
+  '/glossary',
+]
 
 function jsonLd(): {
   '@context': string
@@ -115,5 +127,79 @@ describe('static SEO head', () => {
     expect(html).not.toContain('aggregateRating')
     expect(html).not.toContain('"publisher"')
     expect(html).not.toContain('"author"')
+  })
+
+  it('keeps <title>, og:title and twitter:title on the same string', () => {
+    const title = html.match(/<title>([^<]+)<\/title>/)?.[1]
+    expect(title).toBe(ROUTE_META.search.title)
+    expect(html).toContain(`property="og:title" content="${title}"`)
+    expect(html).toContain(`name="twitter:title" content="${title}"`)
+  })
+})
+
+describe('sitemap.xml', () => {
+  const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(
+    (match) => match[1],
+  )
+  const lastmods = [...sitemap.matchAll(/<lastmod>([^<]+)<\/lastmod>/g)].map(
+    (match) => match[1],
+  )
+
+  it('is well-formed and names every indexable route once', () => {
+    expect(sitemap.trimStart().startsWith('<?xml version="1.0" encoding="UTF-8"?>')).toBe(
+      true,
+    )
+    expect(sitemap.match(/<urlset/g)).toHaveLength(1)
+    expect((sitemap.match(/<url>/g) ?? []).length).toBe(
+      (sitemap.match(/<\/url>/g) ?? []).length,
+    )
+
+    expect(locs).toHaveLength(INDEXABLE.length)
+    expect(new Set(locs).size).toBe(locs.length)
+    for (const path of INDEXABLE) {
+      expect(locs).toContain(`https://trialscope.noblechicken.me${path}`)
+    }
+  })
+
+  it('leaves out the /search alias, which canonicalises to /', () => {
+    expect(sitemap).not.toContain('/search')
+    expect(ROUTE_META.search.path).toBe('/')
+  })
+
+  it('gives every URL an absolute production URL and a real lastmod', () => {
+    for (const loc of locs) {
+      const url = new URL(loc)
+      expect(url.protocol).toBe('https:')
+      expect(url.host).toBe('trialscope.noblechicken.me')
+      expect(url.hash).toBe('')
+    }
+    expect(lastmods).toHaveLength(locs.length)
+    for (const value of lastmods) {
+      expect(value).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+      const date = Date.parse(`${value}T00:00:00Z`)
+      expect(Number.isNaN(date)).toBe(false)
+      // Published routes change after the snapshot; a stale date is a bug.
+      expect(date).toBeGreaterThanOrEqual(Date.parse('2026-12-01T00:00:00Z'))
+    }
+  })
+})
+
+describe('robots.txt', () => {
+  it('points at the absolute sitemap and allows the interface', () => {
+    expect(robots).toContain(
+      'Sitemap: https://trialscope.noblechicken.me/sitemap.xml',
+    )
+    expect(robots).toMatch(/^User-agent: \*$/m)
+    expect(robots).toMatch(/^Allow: \/$/m)
+  })
+
+  it('disallows exactly the JSON API and no route or asset', () => {
+    const disallowed = [...robots.matchAll(/^Disallow:\s*(\S*)/gm)].map(
+      (match) => match[1],
+    )
+    expect(disallowed).toEqual(['/api/'])
+    for (const path of [...INDEXABLE, '/assets/', '/favicon.ico', '/og-image.png']) {
+      expect(disallowed).not.toContain(path)
+    }
   })
 })

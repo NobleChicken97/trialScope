@@ -243,7 +243,9 @@ describe('App', () => {
       }),
     ).toBeInTheDocument()
     expect(window.location.pathname).toBe('/')
-    expect(document.title).toBe('TrialScope - Search clinical trials')
+    expect(document.title).toBe(
+      'TrialScope - Search clinical trials and check eligibility',
+    )
   })
 
   it('serves the glossary from the footer without changing the nav', async () => {
@@ -424,4 +426,35 @@ describe('App', () => {
       await expectNoA11yViolations(container)
     },
   )
+
+  it('exposes a skip link whose target is the main landmark', () => {
+    mockApi()
+    render(<App />)
+
+    const skip = screen.getByRole('link', { name: 'Skip to main content' })
+    expect(skip).toHaveAttribute('href', '#main')
+    expect(document.getElementById('main')).toHaveAttribute('tabindex', '-1')
+  })
+
+  it('moves focus to the new h1 on a client-side route change', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(screen.getByRole('link', { name: 'About' }))
+
+    const heading = await screen.findByRole('heading', {
+      level: 1,
+      name: 'About TrialScope',
+    })
+    expect(document.activeElement).toBe(heading)
+    expect(heading).toHaveAttribute('tabindex', '-1')
+  })
+
+  it('does not steal focus on the initial render', () => {
+    mockApi()
+    render(<App />)
+
+    expect(document.activeElement).toBe(document.body)
+  })
 })

@@ -8,6 +8,40 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-14
+
+### Added
+
+- A real not-found state: unknown paths get a prerendered 404 shell with
+  `noindex` and a view that links back to Search, Match and About. The
+  CloudFront function now maps each known route (`/`, `/search`, `/match`,
+  `/about`, `/info`, `/glossary`) to its shell and everything else extensionless
+  to the 404 shell instead of the home page.
+- `/match` has its own prerendered shell. It previously served the home page's
+  canonical and title while sitting in the sitemap.
+
+### Fixed
+
+- Contrast: input placeholders measured 4.12:1 in dark theme and now measure
+  5.36:1; control boundaries measured as low as 1.26:1 and now measure
+  3.58–4.05:1 in both themes. Disabled controls keep their inactive styling,
+  which WCAG 1.4.3 exempts.
+- Route changes move focus to the new page heading; previously focus stayed on
+  the nav link that was pressed.
+- A closed "Advanced options" disclosure no longer leaves its switches visible
+  and tabbable.
+- 320 px: no route overflows any more (previously 331 px dark / 323 px light at
+  the narrowest width), and the duplicated header CTA is hidden below 375 px.
+- The trial sheet shows a reader-facing sentence when the API fails instead of
+  the raw `Failed to fetch`, matching the search and `/info` panels.
+- Copy corrected against the API and the benchmark logs: "across 9,000" rather
+  than "over 9,000"; the stat band says the 4.1 ms figure is the slowest
+  query's p50; the latency panel says its counts are since process start; the
+  About limitations text no longer claims matching was never evaluated on the
+  TREC pairs the same page cites.
+- The home page no longer renames its own tab when the app hydrates: shell and
+  hydrated titles are the same string.
+
 ## [1.5.0] - 2026-12-14
 
 ### Added

@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import { getStats, isAbortError } from '../api'
+import { describeApiError } from '../lib/errors'
 import type {
   DemandEvents,
   Latency,
@@ -223,9 +224,7 @@ export function StatsPanel() {
       .then((next) => setStats(next))
       .catch((caught: unknown) => {
         if (isAbortError(caught)) return
-        setError(
-          caught instanceof Error ? caught.message : 'Could not load statistics',
-        )
+        setError(describeApiError(caught))
       })
     return () => controller.abort()
   }, [reloadKey])
@@ -279,7 +278,9 @@ export function StatsPanel() {
             <section className="latency" aria-labelledby="latency-heading">
               <div className="latency__head">
                 <h3 id="latency-heading">Request latency</h3>
-                <p className="mono-label latency__note">Bucket counts</p>
+                <p className="mono-label latency__note">
+                  Bucket counts, since process start
+                </p>
               </div>
               <dl className="latency-percentiles">
                 <div>

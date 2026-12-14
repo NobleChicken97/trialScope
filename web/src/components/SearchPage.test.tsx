@@ -1,8 +1,9 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { expectNoA11yViolations } from '../test/a11y'
 import { mockApi, searchResponse } from '../test/helpers'
+import { navigate } from '../lib/router'
 import { SearchPage } from './SearchPage'
 
 describe('SearchPage', () => {
@@ -604,6 +605,51 @@ describe('SearchPage result view', () => {
     expect(compact).toHaveAttribute('aria-pressed', 'true')
     expect(
       screen.getByRole('region', { name: 'Compact search results' }),
+    ).toBeInTheDocument()
+  })
+
+  it('shows a not-found view for a path the app does not serve', async () => {
+    mockApi()
+    window.history.replaceState(null, '', '/nope')
+    const { container } = render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Page not found' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('/nope')).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Search clinical trials' }),
+    ).toHaveAttribute('href', '/')
+    // The search page itself is not rendered under a path that does not exist.
+    expect(
+      screen.queryByLabelText('Search clinical trials'),
+    ).not.toBeInTheDocument()
+    await expectNoA11yViolations(container)
+  })
+
+  it('returns to the search page when the not-found path becomes /', async () => {
+    mockApi()
+    window.history.replaceState(null, '', '/nope')
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Page not found' }),
+    ).toBeInTheDocument()
+
+    act(() => navigate('/'))
+
+    expect(
+      await screen.findByRole('heading', {
+        level: 1,
+        name: 'Search clinical trials',
+      }),
     ).toBeInTheDocument()
   })
 })

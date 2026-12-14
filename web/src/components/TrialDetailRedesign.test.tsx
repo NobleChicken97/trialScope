@@ -254,7 +254,10 @@ describe('TrialDetail states and footer', () => {
     render(<TrialDetail nctId="NCT01234567" onClose={vi.fn()} />)
 
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('index unavailable')
+    // A 5xx is not a reader-facing message: the server's phrasing ("index
+    // unavailable") is replaced by one sentence that says what to do next.
+    expect(alert).toHaveTextContent(/having trouble right now \(HTTP 503\)/i)
+    expect(alert).not.toHaveTextContent('index unavailable')
     expect(
       within(alert).getByRole('button', { name: 'Try again' }),
     ).toBeInTheDocument()

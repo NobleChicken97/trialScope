@@ -27,7 +27,7 @@ export const HERO_LINE_TWO = 'Rank in 4.1 ms.'
 
 /** One-line description: search plus eligibility matching, built from scratch. */
 export const HERO_LEDE =
-  'Full-text search and criterion-level eligibility matching over 9,000 ' +
+  'Full-text search and criterion-level eligibility matching across 9,000 ' +
   'public trial records, built from scratch.'
 
 /**
@@ -35,15 +35,16 @@ export const HERO_LEDE =
  *
  * - 9,000 trials: summary.md "Index and corpus", citing docs/logs/CP3.md.
  * - 4.1 ms: summary.md "Latency"; p50 across queries is 0.3-4.1 ms
- *   (docs/logs/CP8.md), so the headline uses the slowest measured p50.
- * - 0.67: summary.md "Retrieval quality"; ours 0.6701 nDCG@10 on SciFact vs
+ *   (docs/logs/CP8.md), so the band shows the slowest measured p50 and says
+ *   so in the label: it is an upper bound over queries, not the median p50.
+ * - 0.67: summary.md "Retrieval quality"; ours 0.6715 nDCG@10 on SciFact vs
  *   Lucene BM25 0.6789. The caption carries the baseline.
  * - 96.4%: summary.md "Eligibility parser"; negation accuracy 96.0-96.4%,
  *   parser v2 (docs/logs/CP14-16-parser-v2.md).
  */
 export const HERO_STATS = [
   { value: '9,000', label: 'Trials indexed' },
-  { value: '4.1 ms', label: 'P50 query latency' },
+  { value: '4.1 ms', label: 'P50, slowest query' },
   { value: '0.67', label: 'nDCG@10, SciFact (Lucene 0.68)' },
   { value: '96.4%', label: 'Negation accuracy, parser v2' },
 ] as const

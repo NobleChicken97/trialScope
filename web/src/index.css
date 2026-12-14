@@ -59,6 +59,15 @@
   border: 2px solid var(--color-accent-text);
 }
 
+/* The skip link and a client-side route change both focus a programmatic
+   target (main, then its h1), not an operable control. A ring around the
+   whole page is noise rather than an indicator, so those two targets keep
+   their focus but drop the outline; every control still gets one. */
+main:focus,
+main h1[tabindex='-1']:focus {
+  outline: none;
+}
+
 /* Header ----------------------------------------------------------------- */
 
 .site-header {
@@ -181,6 +190,16 @@
 .cta-pill:hover {
   background: var(--color-accent-hover);
   color: var(--color-on-accent-hover);
+}
+
+/* 320px: the wordmark, theme toggle and CTA cannot share a row (the CTA alone
+   is ~130px). The nav below already carries "Search", so the duplicate pill
+   steps aside rather than pushing the header 11px past the viewport. It
+   returns at 375px, where the row fits. */
+@media (max-width: 374px) {
+  .cta-pill {
+    display: none;
+  }
 }
 
 /* Quiet mono pill; the only global control in the header. */
@@ -411,7 +430,9 @@
 }
 
 .search-hero__separator {
-  color: var(--color-border-strong);
+  /* Decorative, but still read as a word separator: subtle text clears AA
+     where a hairline role does not. */
+  color: var(--color-text-subtle);
 }
 
 /* Info header ------------------------------------------------------------ */
@@ -986,6 +1007,12 @@
   gap: var(--space-2);
   min-height: 1.5rem;
   font-size: var(--text-small);
+}
+/* The grid/flex rules above are author declarations and therefore beat the
+   UA rule that hides a closed <details> body. Without this, the two switches
+   stay visible and tabbable while the summary reports the disclosure closed. */
+.advanced-options:not([open]) > :not(summary) {
+  display: none;
 }
 .rerank-unavailable {
   color: var(--color-danger);

@@ -117,19 +117,21 @@ No `aggregateRating`, `author` or `publisher` is claimed. The JSON parses in
 
 `robots.txt` allows the interface, disallows `/api/`, and points at
 `https://trialscope.noblechicken.me/sitemap.xml`. `sitemap.xml` lists `/`,
-`/match` and `/about` with `lastmod` 2026-12-12 and priorities 1.0, 0.8 and
-0.6. Neither file was changed.
+`/match`, `/about`, `/info` and `/glossary` with `lastmod` 2026-12-14. `/search`
+is deliberately absent: it is an alias that canonicalises to `/`.
 
 ## SPA fallback evidence
 
-Path URLs need the origin to answer unknown paths with `index.html`:
+Path URLs need the origin to answer unknown paths with a shell:
 
-- CloudFront: `infra/modules/cdn/main.tf` (lines 82-144) sets
-  `default_root_object = "index.html"` and two `custom_error_response`
-  blocks for 403 and 404 with `response_code = 200` and
-  `response_page_path = "/index.html"`. A direct request to `/match` or
-  `/about` therefore returns the app shell with 200, and the client router
-  reads `location.pathname`.
+- CloudFront: `infra/modules/cdn/main.tf` no longer uses `custom_error_response`
+  (that rewrote API 404s to HTML 200s). A viewer-request function
+  `browspriv-spa-rewrite` maps `/`, `/search`, `/match`, `/about`, `/info` and
+  `/glossary` to their prerendered shells and every other extensionless path to
+  `/404/index.html`. `/api/*` is passed through untouched.
+- The 404 shell carries `noindex` and a self canonical; the status at the edge
+  is still 200, which is recorded as a residual in
+  `docs/logs/SESSION-2026-12-14.md`.
 - Local production check: the Vite build served from a static server with the
   same SPA fallback (unknown paths and the three routes return
   `index.html`), plus a fixture API on the same origin. This is the server

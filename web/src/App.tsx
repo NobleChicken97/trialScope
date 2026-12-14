@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AboutPage } from './components/AboutPage'
 import { GlossaryPage } from './components/GlossaryPage'
 import { InfoPage } from './components/InfoPage'
@@ -28,9 +28,26 @@ function scrollToTop(): void {
 export default function App() {
   const route = useRoute()
   const [selectedTrial, setSelectedTrial] = useState<string | null>(null)
+  const previousRoute = useRef(route)
 
   // The tab title, description and canonical URL follow the route.
   usePageMeta(route)
+
+  // A client-side route change must announce the new page, not leave focus on
+  // the nav link that was pressed. Move it to the new h1 (a landmark fallback),
+  // never let it fall to <body>. The ref keeps the first render from stealing
+  // focus on load.
+  useEffect(() => {
+    if (previousRoute.current === route) return
+    previousRoute.current = route
+    const heading = document.querySelector<HTMLElement>('main h1')
+    if (heading) {
+      heading.tabIndex = -1
+      heading.focus({ preventScroll: true })
+    } else {
+      document.getElementById('main')?.focus({ preventScroll: true })
+    }
+  }, [route])
 
   // One observation pass per route and per trial sheet, so a scroll-reveal
   // element that mounts later (the sheet's criteria drawing) is picked up.

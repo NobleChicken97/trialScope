@@ -95,6 +95,15 @@ select {
   color: inherit;
 }
 
+/* Placeholder text is content a reader needs (an example query, a range), so
+   it uses a role with AA contrast instead of the UA default grey. Firefox and
+   Chrome both honour the pseudo-element colour; opacity:1 stops Firefox
+   dimming it a second time. */
+::placeholder {
+  color: var(--color-text-subtle);
+  opacity: 1;
+}
+
 button {
   display: inline-flex;
   align-items: center;

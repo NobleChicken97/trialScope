@@ -2134,3 +2134,49 @@ at `scale(1.035)` was invisible; the vocabulary is now 65 cited terms and the
 hover is `scale(1.15)` wide / `scale(1.06)` narrow, verified to stay inside the
 viewBox. About gained a plain-language block stating the problem, what the tool
 does and what it does not do.
+
+## T20 Contrast, focus and 320 px (2026-12-14)
+
+Measured, not eyeballed: every rendered text node was sampled against its
+composited background in both themes. Input placeholders sat at 4.12:1 and form
+boundaries between 1.26:1 and 1.34:1 — real WCAG failures that no axe run
+reports. The fix is token-level: a `--color-control-border` role, one
+`::placeholder` rule and one control-boundary rule, after which the lowest
+non-disabled text is 4.92:1 and boundaries are 3.58:1 or better.
+
+Three interaction defects fell out of the same pass. Route changes left focus
+on the nav link that had just been pressed, so a keyboard user had to tab from
+the header on every navigation; focus now moves to the new `h1` (with a
+landmark fallback and no focus steal on first render). A closed "Advanced
+options" disclosure rendered its switches anyway, because an author `display`
+rule beat the UA hiding rule for `details` content — visible and tabbable while
+the summary said closed. And every route overflowed at 320 px, where the header
+CTA collided with the viewport edge; the CTA is now hidden below 375 px, since
+the nav already carries Search.
+
+## T21 Metadata, not-found and copy accuracy (2026-12-14)
+
+`/match` was in the sitemap but served the home page's head: canonical `/` and
+the search title. Any unfurl or non-JS crawler saw the wrong identity. It now
+has its own prerendered shell like `/about`, `/info` and `/glossary`, and the
+CDN function maps each known route explicitly.
+
+Unknown paths used to render the full search page at HTTP 200 with
+`index,follow` and a canonical pointing at `/` — a soft 404 with no signal. The
+build now writes a 404 shell (`noindex`, self canonical) and the function sends
+every unrecognised extensionless path there; the SPA renders the not-found
+view. The status is still 200 at the edge because forcing 404 needs a
+viewer-response function and a distribution update, which is recorded as a
+residual rather than risked for a status code.
+
+Copy was audited line by line against `/api/v1/stats` and
+`docs/benchmarks/summary.md`. Five claims were wrong or misleading: "matching
+over 9,000" when exactly 9,000 are indexed; the stat band presenting the
+slowest query's p50 as the median; a latency panel that read as history when it
+is process-lifetime; a SciFact figure in a source comment; and an About
+limitations paragraph denying that matching had been evaluated on the TREC
+pairs the same page cites. Performance was measured instead of guessed — FCP
+188–208 ms, LCP ~388 ms, CLS 0, 193 KiB total — with the two above-the-fold
+font preloads and `font-display: swap` confirmed. The remaining structural gap
+is that prerendering is head-only: with JavaScript disabled the body is empty,
+so first paint still waits on the 93 KiB bundle.

@@ -9,6 +9,7 @@ import {
   searchParams,
 } from '../lib/filters'
 import { downloadBlob, exportFilename } from '../lib/export'
+import { describeApiError } from '../lib/errors'
 import { HERO_EYEBROW, HERO_LEDE } from '../lib/heroCopy'
 import {
   URL_WRITE_DELAY_MS,
@@ -18,12 +19,14 @@ import {
   writeHashParams,
 } from '../lib/urlstate'
 import type { SearchUrlState } from '../lib/urlstate'
-import { routeHref } from '../lib/router'
+import { routeHref, NAVIGATE_EVENT } from '../lib/router'
 import { useReveal } from '../lib/reveal'
+import { isKnownPath } from '../lib/meta'
 import { AdvancedOptions } from './AdvancedOptions'
 import { CompactResults } from './CompactResults'
 import { CopyLinkButton } from './CopyLinkButton'
 import { Filters } from './Filters'
+import { NotFoundPage } from './NotFoundPage'
 import { ResultCard } from './ResultCard'
 import { ResultsHeader } from './ResultsHeader'
 import { ResultsSkeleton } from './ResultsSkeleton'
@@ -100,7 +103,7 @@ interface SearchPageProps {
  * the whole filter form, and its control group becomes a 2x2 grid (phones) or
  * a horizontal scroll-snap row (tablets).
  */
-export function SearchPage({ onOpenTrial }: SearchPageProps) {
+function SearchView({ onOpenTrial }: SearchPageProps) {
   const [initial] = useState(readSearchState)
   const [response, setResponse] = useState<SearchResponse | null>(null)
   const [query, setQuery] = useState(initial.query)
@@ -176,7 +179,8 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
           setRerankUnavailable(true)
           setOptions((current) => ({ ...current, rerank: false }))
         } else {
-          setError(caught instanceof Error ? caught.message : 'Search failed')
+          // "Failed to fetch" tells a reader nothing; say what to try.
+          setError(describeApiError(caught))
         }
       } finally {
         if (inFlight.current === controller) setLoading(false)
@@ -261,7 +265,7 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
       )
       downloadBlob(blob, exportFilename(query, format))
     } catch (caught) {
-      setExportError(caught instanceof Error ? caught.message : 'Export failed')
+      setExportError(describeApiError(caught))
     } finally {
       setExporting(null)
     }
@@ -517,4 +521,42 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
       </div>
     </>
   )
+}
+
+/**
+ * The pathname, kept in step with the back/forward buttons and with the app's
+ * own `navigate` helper.
+ *
+ * `useRoute` re-renders only when the route changes, so moving from one
+ * unknown path to another - or from an unknown path back to `/` - would leave
+ * the previous view on screen. This watches the path itself, not the route.
+ */
+function useCurrentPathname(): string {
+  const [pathname, setPathname] = useState(() => window.location.pathname)
+  useEffect(() => {
+    function sync() {
+      setPathname(window.location.pathname)
+    }
+    window.addEventListener('popstate', sync)
+    window.addEventListener(NAVIGATE_EVENT, sync)
+    return () => {
+      window.removeEventListener('popstate', sync)
+      window.removeEventListener(NAVIGATE_EVENT, sync)
+    }
+  }, [])
+  return pathname
+}
+
+/**
+ * Search route entry point.
+ *
+ * The router resolves an unrecognised path to the search route, so the address
+ * is checked here: a real search page for `/` and `/search`, and a not-found
+ * view for anything else. Without it a typo rendered a working search page
+ * under a URL that does not exist.
+ */
+export function SearchPage({ onOpenTrial }: SearchPageProps) {
+  const pathname = useCurrentPathname()
+  if (!isKnownPath(pathname)) return <NotFoundPage path={pathname} />
+  return <SearchView onOpenTrial={onOpenTrial} />
 }

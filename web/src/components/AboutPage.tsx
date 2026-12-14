@@ -634,9 +634,12 @@ export function AboutPage() {
               exclude a trial.
             </li>
             <li>
-              Matching has not been evaluated on official TREC
-              patient-to-trial judgments, and parser quality is measured
-              against LLM-proxy labels, not adjudicated clinical ground truth.
+              Matching is scored on official TREC-PM 2019 patient-to-trial
+              judgments (12,994 pairs), but those grades mark a pair as
+              relevant or not, not eligible or excluded, so no public
+              collection validates an eligibility verdict. Parser quality is
+              measured against LLM-proxy labels, not adjudicated clinical
+              ground truth.
             </li>
             <li>
               Not a medical device, and no regulatory compliance (HIPAA, GxP or

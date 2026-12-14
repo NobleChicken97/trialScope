@@ -32,6 +32,7 @@ const SEMANTIC_COLOR_TOKENS = [
   '--color-text-inverse',
   '--color-border',
   '--color-border-strong',
+  '--color-control-border',
   '--color-accent',
   '--color-accent-hover',
   '--color-accent-text',

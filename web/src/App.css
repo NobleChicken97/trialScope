@@ -4664,3 +4664,32 @@ details[open] > summary::after {
     grid-template-columns: 8rem minmax(0, 1fr);
   }
 }
+
+/* --------------------------------------------------------------------------
+   Interactive control boundaries (WCAG 1.4.11).
+   A divider may use --color-border: it sits beside text and is not itself
+   information. The outline of a text field or an outlined button is the only
+   cue that the control exists, so it must clear 3:1 against both the page and
+   the control's surface. This rule is last so it wins over the component
+   border shorthands above; filled/accent buttons keep their own boundary
+   because the fill already separates them from the page.
+   -------------------------------------------------------------------------- */
+.search-row input,
+.filter select,
+.filter input,
+.match-row input,
+.match-row select,
+.match-field input,
+.match-field textarea,
+.lab-cell input,
+.extracted-table input,
+.extracted-table select,
+.results-header__sort,
+.theme-toggle,
+.export-button,
+.secondary-button,
+.match-form .secondary-button,
+.extracted-table .secondary-button,
+.copy-link .secondary-button {
+  border-color: var(--color-control-border);
+}
