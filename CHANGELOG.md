@@ -8,6 +8,46 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-14
+
+### Added
+
+- `/info` holds the query pipeline, the stat band and the live index, latency
+  and demand panel, and joins the navigation as Search / Match / About / Info.
+  `/` is now search-first: the search field sits at the top of the first
+  viewport with results directly below.
+- The reference layer grows from 21 to 65 cited terms, covers the raw registry
+  criteria text (not only the parsed list), and adds a "key terms" chip row
+  derived from the parsed criteria.
+- A plain-language block on About states the problem, what TrialScope does and
+  what it does not do.
+- `scripts/browser_qa.mjs` audits every route at phone and desktop widths in
+  both themes for overflow, duplicate ids, unnamed controls, console and CSP
+  errors and axe violations, and exercises the match contradiction, the
+  reference panel, the underline hierarchy and the FIG. 03 hover bounds.
+
+### Changed
+
+- Parsed criterion spans use a neutral hairline underline; the accent is
+  reserved for interactive terms, so the page no longer underlines every
+  criterion in magenta.
+- FIG. 03 hover zoom is raised from `scale(1.035)` to `scale(1.15)` on the wide
+  drawing and `scale(1.06)` on the narrow one.
+
+### Fixed
+
+- A profile that is both male and pregnant is rejected by the form and by the
+  API with a clear message instead of returning trials.
+
+### Security
+
+- Removed the AWS account ID and the CLI principal name from every tracked
+  markdown file, purged them from history across all branches and tags, and
+  blocked Terraform state and provider caches in `.gitignore`.
+- Added the `RequireMFAForSensitiveActions` policy: IAM, Organizations, Cost
+  Explorer and Budgets mutations are denied unless the session is
+  MFA-authenticated. Deploy paths (S3, CloudFront, SSM) are unaffected.
+
 ## [1.4.1] - 2026-12-13
 
 ### Fixed

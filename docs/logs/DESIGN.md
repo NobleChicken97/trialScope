@@ -2106,3 +2106,31 @@ theme script. The palette resolver moved from `index.html` to the external
 light-theme visitor gets the light palette on first paint. Verified after
 deploy with a real browser console: no CSP errors on `/`, `/about` or
 `/glossary`; the route titles and hydration still work.
+
+## T18 Search-first home and `/info` (2026-12-14)
+
+The search page had become a landing page: hero, pipeline figure, stat band and
+the live stats panel pushed the search field below the fold, which is the wrong
+priority for a tool. `/` is now search-first — a compact `.search-hero` with the
+`SearchBar` in the first viewport at 390 and 1280, results directly below — and
+everything measured moved to `/info`: `PipelineSection`, `StatBand` and
+`StatsPanel`. The nav is Search / Match / About / Info. `/info` has its own
+route metadata, sitemap entry, prerendered shell (`dist/info/index.html`) and a
+mapping in the `browspriv-spa-rewrite` viewer-request function alongside
+`/about` and `/glossary`. Verified with the browser harness: one `h1` per
+route, no overflow at 390/1280 in both themes, axe clean, and no stat band left
+on `/`.
+
+## T19 Reference layer v2 (2026-12-14)
+
+Three defects from real use. First, every parsed criterion was underlined in
+accent magenta, so the underline marked "this is text" rather than "this is
+interactive"; `.criterion-mark` is now a neutral hairline and the accent dotted
+underline is reserved for `.term-link`. Second, only the parsed list was
+clickable while the registered criteria — the text a reader actually reads —
+was inert; both branches of the raw segment map now render `TermText`. Third,
+the vocabulary was too thin to be useful (21 terms) and the FIG. 03 hover zoom
+at `scale(1.035)` was invisible; the vocabulary is now 65 cited terms and the
+hover is `scale(1.15)` wide / `scale(1.06)` narrow, verified to stay inside the
+viewBox. About gained a plain-language block stating the problem, what the tool
+does and what it does not do.

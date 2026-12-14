@@ -60,12 +60,18 @@ def main() -> None:
         ("/", "TrialScope"),
         ("/about", "How TrialScope works"),
         ("/glossary", "Glossary of trial and health terms"),
+        ("/info", "Data and statistics"),
         ("/match", "TrialScope"),
     ]:
         status, ctype, payload = request(base, path)
         text = payload.decode("utf-8", "replace")
         expect(f"{path} 200 html", status == 200 and "text/html" in ctype, f"{status} {ctype}")
         expect(f"{path} title", title_fragment in text)
+
+    status, _, payload = request(base, "/info")
+    info_html = payload.decode("utf-8", "replace")
+    expect("info canonical", 'rel="canonical" href="' + base + '/info"' in info_html)
+    expect("info prerendered shell", 'id="root"' in info_html and "Data and statistics" in info_html)
 
     status, _, payload = request(base, "/glossary")
     html = payload.decode("utf-8", "replace")
