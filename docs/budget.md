@@ -4,12 +4,16 @@ Recorded: 2026-12-06 (checkpoint 1). Re-verify in the console when anything look
 
 ## Account
 
-- Account ID: <ACCOUNT_ID>
-- CLI user: <CLI_USER> (created 2026-11-28), profile `arpan`, region ap-south-1 (Mumbai)
-- Permissions: AdministratorAccess (account-wide). Treat every command as if it could
-  destroy something: read before write, and create nothing without explicit approval.
-- MFA: NOT enabled on the CLI user (checked 2026-12-06 with `iam list-mfa-devices`).
-  ACTION FOR THE USER: enable MFA in the IAM console. It cannot be done from the CLI.
+- Account identifiers, the CLI principal and its access keys are intentionally **not**
+  recorded in this repository; they live in the private operations notes. Older revisions
+  of this file carried them and were purged from history (see
+  `docs/research/AUDIT.md`).
+- The CLI principal holds broad administrative permissions. Treat every command as if it
+  could destroy something: read before write, and create nothing without explicit
+  approval.
+- Region: ap-south-1 (Mumbai).
+- MFA is expected on any principal that can mutate this account. Do not record MFA
+  state, device ARNs, serial numbers or recovery codes in this repository.
 
 ## Existing resources (do not touch)
 

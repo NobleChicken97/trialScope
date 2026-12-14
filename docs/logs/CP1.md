@@ -36,10 +36,10 @@ Started: 2026-12-06. Updated as work lands.
 - WSL toolchain install approved by the user and running (python3, pip, venv, jq, file,
   build-essential, default JDK, nodejs, npm, curl, unzip, zstd, git).
 - AWS reconnaissance (read-only, CLI only):
-  - account <ACCOUNT_ID>, CLI user <CLI_USER>, region ap-south-1.
+  - region ap-south-1; account identifiers and the CLI principal are deliberately omitted
+    from this log.
   - existing 10 USD/month budget; no new budget created.
   - free plan: 118.23 USD credits remaining, expiring 2027-01-13.
-  - MFA is NOT enabled on the CLI user - user action required.
   - existing S3 buckets belong to another project and are not touched.
   - recorded in docs/budget.md.
 - Registry bulk endpoint identified: GET

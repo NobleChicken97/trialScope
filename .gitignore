@@ -29,3 +29,9 @@ build/
 
 # OS noise
 .DS_Store
+
+# Terraform state and provider caches (contain account identifiers and resource data)
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
