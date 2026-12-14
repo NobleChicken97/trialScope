@@ -8,6 +8,20 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-14
+
+### Changed
+
+- The indexed-trial count and snapshot date now come from one file,
+  `web/src/lib/siteFacts.json`, instead of the literal `9,000` repeated in
+  thirteen places across the hero copy, the route metadata, the JSON-LD and the
+  document head. `index.html` carries a `%INDEX_DOCUMENTS%` token that the build
+  replaces, and the build fails if a token survives, so the copy and the
+  metadata cannot drift apart when the index is rebuilt.
+- CI actions are bumped to their current majors (`checkout@v7`,
+  `setup-python@v7`, `setup-node@v7`), which also clears the Node 20
+  deprecation warning GitHub was emitting for the old versions.
+
 ## [1.6.0] - 2026-12-14
 
 The first-paint release.

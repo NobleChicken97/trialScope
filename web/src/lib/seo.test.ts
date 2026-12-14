@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { ROUTE_META } from './meta'
+import { INDEX_DOCUMENTS_LABEL } from './siteFacts'
 
 /**
  * Contracts for the static SEO head in `index.html`.
@@ -13,12 +14,16 @@ import { ROUTE_META } from './meta'
  */
 
 const here = dirname(fileURLToPath(import.meta.url))
-const html = readFileSync(join(here, '../../index.html'), 'utf8')
+// The source document carries the %INDEX_DOCUMENTS% token; the build replaces
+// it. Resolve it here so these assertions check what a crawler actually gets.
+const html = readFileSync(join(here, '../../index.html'), 'utf8').replace(
+  /%INDEX_DOCUMENTS%/g,
+  INDEX_DOCUMENTS_LABEL,
+)
 const sitemap = readFileSync(join(here, '../../public/sitemap.xml'), 'utf8')
 const robots = readFileSync(join(here, '../../public/robots.txt'), 'utf8')
 
-const DESCRIPTION =
-  'Search 9,000 public ClinicalTrials.gov studies and check eligibility criteria against a profile. Free, no sign-up. Educational, not medical advice.'
+const DESCRIPTION = `Search ${INDEX_DOCUMENTS_LABEL} public ClinicalTrials.gov studies and check eligibility criteria against a profile. Free, no sign-up. Educational, not medical advice.`
 
 /** Route paths the app serves and the sitemap has to list. */
 const INDEXABLE = [

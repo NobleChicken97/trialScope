@@ -41,7 +41,7 @@ jobs:
       matrix:
         toolchain: [stable, msrv]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Detect Cargo.toml
         id: detect
@@ -117,7 +117,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: stable
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Detect Cargo.toml
         id: detect
@@ -160,7 +160,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Detect python/ project
         id: detect
@@ -177,7 +177,7 @@ jobs:
 
       - name: Set up Python
         if: steps.detect.outputs.exists == 'yes'
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -237,7 +237,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Detect web/package.json
         id: detect
@@ -254,7 +254,7 @@ jobs:
 
       - name: Set up Node.js
         if: steps.detect.outputs.exists == 'yes'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -306,7 +306,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Markdown files use LF line endings
         run: |
@@ -355,7 +355,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Grep-based scan with an explicit, documented pattern list
       # (scripts/ci_secret_scan.sh). No third-party action, no network.
@@ -372,7 +372,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Detect scripts/disk_check.sh
         id: detect
@@ -404,7 +404,7 @@ jobs:
     timeout-minutes: 30
     needs: [rust, python]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Detect the trimmed judged fixture
         id: detect
@@ -421,7 +421,7 @@ jobs:
 
       - name: Set up Python
         if: steps.detect.outputs.exists == 'yes'
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -589,7 +589,7 @@ jobs:
     # slow checks can be run on demand. A push never pays for them.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The previous version of this job looked for gitignored `data/` and so
       # skipped on every single run. These checks instead use what IS committed:
@@ -600,7 +600,7 @@ jobs:
           rustup show
           cargo --version
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 

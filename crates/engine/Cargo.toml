@@ -19,7 +19,7 @@ memmap2 = "=0.9.12"
 # into an `InMemoryIndex` and compares the two sources. This is a dev-only
 # cycle (the indexer depends on the engine normally), which Cargo allows: a
 # dev-dependency is not part of the engine's build graph for dependents.
-browspriv-indexer = { path = "../indexer", version = "1.6.0" }
+browspriv-indexer = { path = "../indexer", version = "1.6.1" }
 serde_json = "1"
 tempfile = "3"
 

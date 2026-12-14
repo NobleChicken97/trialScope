@@ -11,6 +11,7 @@ import { useEffect } from 'react'
 import { NAVIGATE_EVENT } from './router'
 import type { Route } from './router'
 import staticRoutes from './staticRoutes.json'
+import { INDEX_DOCUMENTS_LABEL } from './siteFacts'
 
 /** Production origin, used for absolute canonical and Open Graph URLs. */
 export const SITE_ORIGIN = 'https://trialscope.noblechicken.me'
@@ -63,7 +64,7 @@ export const ROUTE_META: Record<Route, RouteMeta> = {
     path: '/',
     title: 'TrialScope - Search clinical trials and check eligibility',
     description:
-      'Search 9,000 public ClinicalTrials.gov studies and check eligibility criteria against a profile. Free, no sign-up. Educational, not medical advice.',
+      `Search ${INDEX_DOCUMENTS_LABEL} public ClinicalTrials.gov studies and check eligibility criteria against a profile. Free, no sign-up. Educational, not medical advice.`,
   },
   match: staticRoutes.match,
   about: staticRoutes.about,

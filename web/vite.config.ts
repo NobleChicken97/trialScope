@@ -1,9 +1,31 @@
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
+import siteFacts from './src/lib/siteFacts.json'
+
+/**
+ * Replaces the corpus-size token in `index.html`.
+ *
+ * The HTML cannot import `siteFacts.ts`, and a second literal `9,000` in the
+ * head is exactly how the visible copy and the metadata drift apart. A token
+ * left unreplaced fails the build instead of shipping a `%…%` string.
+ */
+function siteFactsHtml() {
+  return {
+    name: 'site-facts-html',
+    transformIndexHtml(html: string) {
+      const label = siteFacts.indexDocuments.toLocaleString('en-US')
+      const out = html.replaceAll('%INDEX_DOCUMENTS%', label)
+      if (out.includes('%INDEX_DOCUMENTS%')) {
+        throw new Error('site-facts-html: unreplaced %INDEX_DOCUMENTS% in index.html')
+      }
+      return out
+    },
+  }
+}
 
 // https://vite.dev/config/
 export default defineConfig(({ isSsrBuild }) => ({
-  plugins: [react()],
+  plugins: [react(), siteFactsHtml()],
   // The prerender build only renders markup: it must not copy `public/` into
   // its own output directory, which would ship a second copy of the icons,
   // sitemap and theme initialiser.
