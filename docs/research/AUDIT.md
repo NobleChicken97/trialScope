@@ -489,3 +489,48 @@ decompressed lines: 8984
 - **Concurrent edits.** Another worker revised `README.md` (09:53 and 10:08), `docs/limitations.md` (10:05 and 10:17), `docs/about.md` (10:09 and 10:17), added `docs/ROADMAP.md`/`docs/benchmarks/summary.md`/`scripts/claims_check.py` (10:06-10:07) and `docs/research/EXPANSION-CATALOG.md` (10:03) during the audit. Hashes pin the reviewed state; two README findings were fixed mid-audit and the report says so.
 - **Line numbers** refer to the snapshot above and will drift with edits; function names are given where it matters.
 - **External facts** (Node 18 EOL, Anserini version) are general knowledge and labelled where used; no claim in the table depends on them.
+
+---
+
+## Appendix D — remediation, 2026-12-14
+
+The repository is public, so everything below was published before this date.
+
+**What was exposed.** `docs/budget.md` named the AWS account, the CLI principal, its
+account-wide `AdministratorAccess` policy and an MFA status note; `docs/logs/CP1.md`
+repeated the account and principal; runbooks, session logs and `infra/README.md` repeated
+S3 bucket names that embed the account ID; `docs/research/AUDIT.md` (this file) quoted the
+same details. No access keys, session tokens or secret values were ever committed — the
+exposure was identity and posture, not credentials.
+
+**Remediation.**
+
+- All markdown occurrences of the account ID and principal name were replaced with
+  `<ACCOUNT_ID>` / `<CLI_USER>`, and the identity section of `docs/budget.md` now states
+  that identifiers belong in private notes only.
+- `.gitignore` blocks `.terraform/`, `*.tfstate`, `*.tfstate.*` and `crash.log`.
+- History was rewritten across all refs (branches and tags) in a clone, then force-pushed.
+  A verification pass over every ref confirms zero commits containing the principal name
+  or containing the account ID inside markdown.
+- GitHub still serves the pre-rewrite commits by SHA until it runs garbage collection or
+  support purges them. That purge request is the remaining action; a backup bundle of the
+  pre-rewrite repository is kept outside the working tree.
+
+**Correcting this audit.** Item 4 and the secrets row above claimed the CLI user had no
+MFA. That was wrong: `iam list-mfa-devices` on 2026-12-14 shows a U2F device
+(`bitwarden-…`) enabled 2026-12-06. What was missing is *enforcement* — a long-lived access
+key does not need the device. On 2026-12-14 the managed policy
+`RequireMFAForSensitiveActions` was attached to the principal, denying `iam:*`,
+`organizations:*`, `ce:*` and `budgets:*` when the session is not MFA-authenticated. Deploy
+permissions (S3, CloudFront, SSM) were re-tested afterwards and still work.
+
+**Accepted residual.** The account ID remains literal in tracked IaC — `name_prefix`,
+the Terraform backend bucket and `scripts/deploy_instance_setup.sh` — because those
+strings name live S3 buckets, instances and alarms. Account IDs are not secrets; the
+buckets are private and reached only through CloudFront OAC. Removing the literal means
+renaming live resources, which is a separate migration, not a text edit. Revisit it when
+infra is next touched.
+
+**Rule for future edits.** Do not record account IDs, principal names, MFA device ARNs,
+key IDs, recovery codes or state bucket names in tracked files. Use placeholders; keep the
+real values in private operations notes outside the repository.
