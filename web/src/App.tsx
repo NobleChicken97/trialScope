@@ -1,12 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { AboutPage } from './components/AboutPage'
-import { GlossaryPage } from './components/GlossaryPage'
-import { InfoPage } from './components/InfoPage'
-import { MatchPage } from './components/MatchPage'
+import {
+  Component,
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import type { ComponentType, ReactNode } from 'react'
 import { SafetyBanner } from './components/SafetyBanner'
 import { SearchPage } from './components/SearchPage'
 import { ThemeToggle } from './components/ThemeToggle'
-import { TrialDetail } from './components/TrialDetail'
 import { usePageMeta } from './lib/meta'
 import { useReveal } from './lib/reveal'
 import {
@@ -17,7 +22,136 @@ import {
   routeHref,
   useRoute,
 } from './lib/router'
+import type { Route } from './lib/router'
 import './App.css'
+
+/**
+ * Pages mounted by route.
+ *
+ * Only the search page is needed for the first paint, so it stays in the
+ * initial chunk; the matcher, the long-read pages and the glossary are split
+ * into their own chunks and resolved on demand. The trial sheet and its
+ * reference panel are split the same way: they only exist after a click.
+ *
+ * The static build (`entry-server.tsx`) renders every page, so it resolves
+ * them synchronously and passes them in `AppProps.pages`; the client entry
+ * resolves the current route's chunk the same way before it hydrates, so a
+ * prerendered page is never replaced by a loading fallback.
+ */
+export interface AppPages {
+  MatchPage: ComponentType<{ onOpenTrial: (nctId: string) => void }>
+  AboutPage: ComponentType
+  InfoPage: ComponentType
+  GlossaryPage: ComponentType
+}
+
+/**
+ * Dynamic import of each split page.
+ *
+ * These specifiers are the ones `src/main.tsx` pre-resolves before hydrating
+ * (`ROUTE_PAGE_IMPORTS`) and the ones `entry-server.tsx` imports statically;
+ * all three name the same modules, so Vite emits one chunk per page.
+ */
+const loadMatchPage = () =>
+  import('./components/MatchPage').then((module) => module.MatchPage)
+const loadAboutPage = () =>
+  import('./components/AboutPage').then((module) => module.AboutPage)
+const loadInfoPage = () =>
+  import('./components/InfoPage').then((module) => module.InfoPage)
+const loadGlossaryPage = () =>
+  import('./components/GlossaryPage').then((module) => module.GlossaryPage)
+const loadTrialDetail = () =>
+  import('./components/TrialDetail').then((module) => module.TrialDetail)
+
+const LAZY_PAGES: AppPages = {
+  MatchPage: lazy(async () => ({ default: await loadMatchPage() })),
+  AboutPage: lazy(async () => ({ default: await loadAboutPage() })),
+  InfoPage: lazy(async () => ({ default: await loadInfoPage() })),
+  GlossaryPage: lazy(async () => ({ default: await loadGlossaryPage() })),
+}
+
+const TrialDetail = lazy(async () => ({ default: await loadTrialDetail() }))
+
+/** Page component that renders each split route. */
+const ROUTE_PAGE_KEYS: Record<Exclude<Route, 'search'>, keyof AppPages> = {
+  match: 'MatchPage',
+  about: 'AboutPage',
+  info: 'InfoPage',
+  glossary: 'GlossaryPage',
+}
+
+/**
+ * Stand-in while a split route's chunk is in flight.
+ *
+ * The prerendered shells and a hydrated page never show it: the client entry
+ * resolves the route's chunk before it hydrates, and the static build renders
+ * the pages directly. It is only seen when an in-app navigation reaches a
+ * page whose chunk has not been fetched yet.
+ */
+function RouteFallback() {
+  return (
+    <div className="container page-content">
+      <p role="status" className="hint">
+        Loading page…
+      </p>
+    </div>
+  )
+}
+
+/**
+ * Stand-in while the trial sheet's chunk is in flight: the same backdrop and
+ * sheet frame, so opening a trial does not jump the page it covers.
+ */
+function TrialSheetFallback() {
+  return (
+    <div className="modal-backdrop">
+      <div className="modal trial-sheet" aria-busy="true">
+        <p role="status" className="modal-status">
+          Opening trial details…
+        </p>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Catches a split page (or trial sheet) whose chunk failed to load - offline,
+ * or a deploy replaced the hashed files - so one failed navigation cannot
+ * blank the app. The link is a full page load, which fetches the current
+ * build's chunks. It renders its children untouched while nothing has failed,
+ * so it adds no element to the hydrated tree.
+ */
+class ChunkErrorBoundary extends Component<
+  { children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false }
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true }
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children
+    return (
+      <div className="container page-content">
+        <p role="alert" className="error">
+          This part of the page could not be loaded.{' '}
+          <a href={routeHref('search')}>Reload TrialScope</a> to try again.
+        </p>
+      </div>
+    )
+  }
+}
+
+/** Props of the app shell. */
+export interface AppProps {
+  /**
+   * Resolved page components, merged over the lazy defaults. The static build
+   * passes all of them; the client entry passes only the current route's page.
+   */
+  pages?: Partial<AppPages>
+}
 
 /** Scrolls the document to the top without a smooth-scroll animation. */
 function scrollToTop(): void {
@@ -25,8 +159,21 @@ function scrollToTop(): void {
   document.body.scrollTop = 0
 }
 
-export default function App() {
+export default function App({ pages }: AppProps = {}) {
+  const resolved = useMemo<AppPages>(
+    () => ({ ...LAZY_PAGES, ...pages }),
+    [pages],
+  )
+  const { MatchPage, AboutPage, InfoPage, GlossaryPage } = resolved
   const route = useRoute()
+  const pageKey = route === 'search' ? undefined : ROUTE_PAGE_KEYS[route]
+  /**
+   * True when the page for this route is already resolved, so rendering it
+   * cannot suspend: the search page is always in the initial chunk, and the
+   * split pages are preloaded by the client entry before it hydrates or by
+   * the static build.
+   */
+  const pageResolved = pageKey === undefined || pages?.[pageKey] !== undefined
   const [selectedTrial, setSelectedTrial] = useState<string | null>(null)
   const previousRoute = useRef(route)
 
@@ -96,6 +243,33 @@ export default function App() {
     return () => document.removeEventListener('click', handleClick)
   }, [])
 
+  /**
+   * The page for the current route. Built before the shell markup so the
+   * boundary below can wrap it without changing the rendered tree: a Suspense
+   * boundary adds no element of its own.
+   */
+  const routeContent = (
+    <>
+      {route === 'search' && <SearchPage onOpenTrial={openTrial} />}
+      {route === 'match' && (
+        <div className="container page-content">
+          <MatchPage onOpenTrial={openTrial} />
+        </div>
+      )}
+      {route === 'about' && (
+        <div className="container page-content">
+          <AboutPage />
+        </div>
+      )}
+      {route === 'info' && <InfoPage />}
+      {route === 'glossary' && (
+        <div className="container page-content">
+          <GlossaryPage />
+        </div>
+      )}
+    </>
+  )
+
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main">
@@ -140,24 +314,21 @@ export default function App() {
           <SafetyBanner />
         </div>
         {/* Keyed by route: a navigation replays the 180ms page entrance, and
-            the header and footer outside it never animate. */}
+            the header and footer outside it never animate. The boundary
+            covers the split pages: only an in-app navigation to a chunk that
+            has not been fetched yet can suspend here. */}
         <div className="route-frame" key={route}>
-          {route === 'search' && <SearchPage onOpenTrial={openTrial} />}
-          {route === 'match' && (
-            <div className="container page-content">
-              <MatchPage onOpenTrial={openTrial} />
-            </div>
-          )}
-          {route === 'about' && (
-            <div className="container page-content">
-              <AboutPage />
-            </div>
-          )}
-          {route === 'info' && <InfoPage />}
-          {route === 'glossary' && (
-            <div className="container page-content">
-              <GlossaryPage />
-            </div>
+          {/* A boundary exists only for a page whose chunk is not in hand. A
+              resolved page renders without one: a Suspense boundary hydrates
+              its children in a second pass, and the scroll-reveal classes the
+              app adds after the first commit would then disagree with the
+              markup React compares in that pass. */}
+          {pageResolved ? (
+            <ChunkErrorBoundary>{routeContent}</ChunkErrorBoundary>
+          ) : (
+            <ChunkErrorBoundary>
+              <Suspense fallback={<RouteFallback />}>{routeContent}</Suspense>
+            </ChunkErrorBoundary>
           )}
         </div>
       </main>
@@ -182,7 +353,11 @@ export default function App() {
       </footer>
 
       {selectedTrial && (
-        <TrialDetail nctId={selectedTrial} onClose={closeTrial} />
+        <ChunkErrorBoundary>
+          <Suspense fallback={<TrialSheetFallback />}>
+            <TrialDetail nctId={selectedTrial} onClose={closeTrial} />
+          </Suspense>
+        </ChunkErrorBoundary>
       )}
     </div>
   )

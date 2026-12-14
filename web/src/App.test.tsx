@@ -115,8 +115,10 @@ describe('App', () => {
       await screen.findByRole('button', { name: 'View trial brief' }),
     )
 
-    const dialog = await screen.findByRole('dialog')
-    expect(dialog).toHaveAccessibleName(/example therapy/i)
+    const dialog = await screen.findByRole('dialog', {
+      name: /example therapy/i,
+    })
+    expect(dialog).toBeInTheDocument()
     expect(
       await screen.findByText(/Inclusion Criteria/),
     ).toBeInTheDocument()

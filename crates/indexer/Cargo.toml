@@ -12,7 +12,7 @@ license.workspace = true
 # index and the offline evaluation describe different text. Keeping one
 # implementation in `browspriv-engine` is the structural guarantee (see
 # docs/logs/CP-PARITY.md).
-browspriv-engine = { path = "../engine", version = "1.5.1" }
+browspriv-engine = { path = "../engine", version = "1.6.0" }
 # std has no memory-mapping API. memmap2 maps the immutable segment data file
 # read-only, so segment bytes live in reclaimable file-backed page cache
 # instead of the heap. The workspace lints allow `unsafe` with documentation

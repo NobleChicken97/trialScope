@@ -298,10 +298,13 @@ const one = (html, pattern) => html.match(pattern)?.[1] ?? null
 async function auditMetadata(path) {
   const { status, html } = await staticHead(path)
   const scope = `static ${path}`
+  // Only the document head counts: prerendered bodies legitimately contain
+  // inline SVG <title> elements, which are not the page title.
+  const head = html.match(/<head[\s\S]*?<\/head>/i)?.[0] ?? html
   const row = {
     status,
-    title: one(html, /<title>([^<]*)<\/title>/),
-    titleCount: count(html, /<title>/g),
+    title: one(head, /<title>([^<]*)<\/title>/),
+    titleCount: count(head, /<title>/g),
     description: one(html, /<meta\s+name="description"\s+content="([^"]*)"/),
     descriptionCount: count(html, /<meta\s+name="description"/g),
     canonical: one(html, /<link\s+rel="canonical"\s+href="([^"]*)"/),

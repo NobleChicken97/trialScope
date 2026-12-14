@@ -13,7 +13,7 @@ openapi: 3.1.0
 
 info:
   title: TrialScope API
-  version: 1.5.1
+  version: 1.6.0
   summary: Privacy-preserving trial search and patient-profile matching.
   description: |
     HTTP API over a local ClinicalTrials.gov index: ranked full-text search,

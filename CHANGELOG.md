@@ -8,6 +8,40 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-14
+
+The first-paint release.
+
+### Added
+
+- Static body prerendering: every route now ships real markup inside `#root`,
+  so `/`, `/match`, `/about`, `/info`, `/glossary` and the 404 shell paint
+  their header, safety banner and page content before a single byte of
+  JavaScript runs. With scripts disabled each route has a heading and readable
+  text instead of an empty root.
+- The client hydrates that markup when it matches what the first render would
+  produce, and renders fresh otherwise — a visit carrying search or match state
+  in the fragment, a light-palette visitor, or an unknown path still gets a
+  correct full render rather than a mismatched one.
+- Route pages and the trial sheet load as split chunks behind an accessible
+  loading state, with a boundary that reports a failed chunk fetch instead of
+  leaving a blank pane.
+
+### Changed
+
+- Initial JavaScript fell from 94.5 KiB to 65.0 KiB gzip (−31%), and each route
+  pulls only what it needs: `/match` 73.1, `/about` 70.9, `/info` 68.1,
+  `/glossary` 71.2 KiB on the wire.
+- Measured largest-contentful-paint medians improved from 500→364 ms (`/` at
+  1280), 532→328 ms (`/` at 390), 440→272 ms (`/info` at 1280) and 368→264 ms
+  (`/info` at 390). Cumulative layout shift stays 0.
+
+### Fixed
+
+- `scripts/seo_perf_audit.mjs` counted `<title>` across the whole document, so
+  the inline SVG titles that give the diagrams their accessible names looked
+  like duplicate page titles. It now counts inside `<head>` only.
+
 ## [1.5.1] - 2026-12-14
 
 ### Added

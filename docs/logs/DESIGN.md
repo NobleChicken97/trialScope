@@ -2180,3 +2180,34 @@ pairs the same page cites. Performance was measured instead of guessed — FCP
 font preloads and `font-display: swap` confirmed. The remaining structural gap
 is that prerendering is head-only: with JavaScript disabled the body is empty,
 so first paint still waits on the 93 KiB bundle.
+
+## T22 Static body prerender and route splitting (2026-12-14)
+
+The head-only shells were a half-measure: crawlers saw the right title, but a
+reader on a slow connection saw a blank page until 93 KiB of JavaScript
+arrived. The build now renders each route with `react-dom/server` into the
+shell's `#root`, in a fixed environment — dark palette, no fragment state,
+collapsed filter rail, statistics panel in its loading state — so the markup is
+deterministic and contains no number that the API could later contradict.
+
+Hydration is gated by `shouldHydrate`: the prerendered DOM is adopted only when
+it matches what the first client render would produce. A visit carrying search
+or match state in the fragment, a light-palette visitor or an unknown path
+renders fresh, which keeps hydration honest at the cost of a full render on
+those visits. Development-build tests hydrate the real output and fail on any
+`console.error`, because a mismatch that only warns in production is invisible.
+
+Splitting came out of the same measurement. The trial sheet, the four non-home
+route pages and the reference layer are now `lazy()` chunks, resolved before
+hydration so the prerendered markup is never replaced by a suspense fallback.
+Initial JS fell from 94.5 KiB to 65.0 KiB gzip; the largest-contentful-paint
+median moved from about 500 ms to 364 ms on `/`. The trade is honest: an
+in-app navigation to a page whose chunk has not been fetched shows a short
+`role="status"` "Loading page…" instead of being instant.
+
+One self-inflicted oddity was removed in the same pass. `seo_perf_audit.mjs`
+counted `<title>` across the entire document, so the inline SVG titles that
+name the diagrams looked like duplicate page titles; the build briefly
+serialised them as `<title >` to slip past the regex. That was a workaround for
+a bug in my own tool. The audit now counts inside `<head>`, and the
+serialisation is gone.
