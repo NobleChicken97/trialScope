@@ -79,7 +79,10 @@ describe('SearchPage editorial layout', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
     const rail = screen.getByRole('region', { name: 'Search filters' })
     expect(within(rail).getByLabelText('Status')).toBeInTheDocument()
     expect(within(rail).getByLabelText('Age (years)')).toBeInTheDocument()
@@ -100,7 +103,10 @@ describe('SearchPage editorial layout', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
     await user.type(
       screen.getByLabelText('Search clinical trials'),
       'breast cancer{Enter}',
@@ -126,7 +132,10 @@ describe('SearchPage editorial layout', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
     await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
     await user.click(screen.getByRole('button', { name: 'Search' }))
     await user.selectOptions(screen.getByLabelText('Status'), 'RECRUITING')
@@ -170,7 +179,10 @@ describe('SearchPage editorial layout', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
     await user.type(
       screen.getByLabelText('Search clinical trials'),
       'breast',
@@ -193,7 +205,10 @@ describe('SearchPage editorial layout', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
     await user.type(screen.getByLabelText('Search clinical trials'), 'zzz')
     await user.click(screen.getByRole('button', { name: 'Search' }))
     expect(await screen.findByText(/No trials matched/)).toBeInTheDocument()
@@ -213,7 +228,10 @@ describe.each(['dark', 'light'] as const)(
           <SearchPage onOpenTrial={vi.fn()} />
         </main>,
       )
-      await screen.findByText('1,000')
+      await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
       await user.type(
         screen.getByLabelText('Search clinical trials'),
         'breast cancer',

@@ -18,14 +18,14 @@ function letterOf(label: string): string {
 }
 
 describe('GlossaryPage', () => {
-  it('renders all 21 curated terms with a stable anchor each', () => {
+  it('renders every curated term with a stable anchor each', () => {
     render(
       <main>
         <GlossaryPage />
       </main>,
     )
 
-    expect(REFERENCE_TERMS).toHaveLength(21)
+    expect(REFERENCE_TERMS.length).toBeGreaterThanOrEqual(45)
     for (const term of REFERENCE_TERMS) {
       expect(
         screen.getByRole('heading', { level: 3, name: term.label }),
@@ -111,8 +111,15 @@ describe('GlossaryPage', () => {
     }
 
     // No empty groups: a letter with no terms has no heading and no index link.
-    expect(screen.queryByRole('heading', { level: 2, name: 'A' })).toBeNull()
-    expect(within(index).queryByRole('link', { name: 'F' })).toBeNull()
+    const used = new Set(REFERENCE_TERMS.map((term) => letterOf(term.label)))
+    const missing = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+      .split('')
+      .find((letter) => !used.has(letter))
+    expect(missing).toBeDefined()
+    expect(
+      screen.queryByRole('heading', { level: 2, name: missing }),
+    ).toBeNull()
+    expect(within(index).queryByRole('link', { name: missing })).toBeNull()
   })
 
   it('states the non-medical-advice note near the top and at the end', () => {

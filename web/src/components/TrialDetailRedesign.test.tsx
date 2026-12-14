@@ -490,6 +490,117 @@ describe('TrialDetail reference layer', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 
+  it('opens a reference term from the registry text itself', async () => {
+    const user = userEvent.setup()
+    mockApi()
+    const { container } = render(
+      <TrialDetail nctId="NCT01234567" onClose={vi.fn()} />,
+    )
+    await screen.findByText(/Inclusion Criteria/)
+
+    const raw = container.querySelector('.eligibility-text')
+    expect(raw).not.toBeNull()
+    const term = within(raw as HTMLElement).getByRole('button', {
+      name: 'Open reference: Cancer',
+    })
+    expect(term).toHaveTextContent('cancer')
+    expect(raw).toHaveTextContent(
+      /Inclusion Criteria: adults\d* with breast cancer\d*/,
+    )
+    expect(term).toHaveAttribute('aria-expanded', 'false')
+
+    await user.click(term)
+
+    expect(
+      screen.getByRole('heading', { name: 'Cancer' }),
+    ).toBeInTheDocument()
+    expect(term).toHaveAttribute('aria-expanded', 'true')
+    expect(term).toHaveAttribute('aria-controls', 'reference-panel')
+
+    // The registry characters survive; only the two-digit markers are extra.
+    expect((raw!.textContent ?? '').replace(/0[12]/g, '')).toBe(
+      'Inclusion Criteria: adults with breast cancer.',
+    )
+    expect(raw!.querySelector('button button')).toBeNull()
+  })
+
+  it('opens a term that sits in the unparsed registry text', async () => {
+    const user = userEvent.setup()
+    const text =
+      'Inclusion Criteria: adults with breast cancer. Exclusion Criteria: prior chemotherapy.'
+    const record: TrialRecord = {
+      ...trialResponse,
+      eligibility_text: text,
+      eligible_criteria: [
+        {
+          id: 1,
+          polarity: 'inclusion',
+          kind: 'age',
+          confidence: 0.9,
+          text: 'adults',
+          span: [
+            text.indexOf('adults'),
+            text.indexOf('adults') + 'adults'.length,
+          ],
+        },
+        {
+          id: 2,
+          polarity: 'inclusion',
+          kind: 'condition',
+          confidence: 0.82,
+          text: 'breast cancer',
+          span: [
+            text.indexOf('breast cancer'),
+            text.indexOf('breast cancer') + 'breast cancer'.length,
+          ],
+        },
+      ],
+    }
+    mockApi({ trial: record })
+    const { container } = render(
+      <TrialDetail nctId="NCT01234567" onClose={vi.fn()} />,
+    )
+    await screen.findByText(/Exclusion Criteria/)
+
+    const raw = container.querySelector('.eligibility-text') as HTMLElement
+    const term = within(raw).getByRole('button', {
+      name: 'Open reference: Chemotherapy',
+    })
+    expect(raw.querySelector('button button')).toBeNull()
+
+    await user.click(term)
+    expect(
+      screen.getByRole('heading', { name: 'Chemotherapy' }),
+    ).toBeInTheDocument()
+    expect(term).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('lists the key terms found in the parsed criteria', async () => {
+    const user = userEvent.setup()
+    mockApi()
+    render(<TrialDetail nctId="NCT01234567" onClose={vi.fn()} />)
+    await screen.findByText(/Inclusion Criteria/)
+
+    const criteriaTerms = screen.getByRole('list', {
+      name: 'Key terms in these criteria',
+    })
+    expect(criteriaTerms).toBeInTheDocument()
+    const chip = within(criteriaTerms).getByRole('button', {
+      name: 'Open reference: Cancer',
+    })
+    expect(chip).toHaveTextContent('Cancer')
+
+    await user.click(chip)
+    expect(
+      screen.getByRole('heading', { name: 'Cancer' }),
+    ).toBeInTheDocument()
+    expect(chip).toHaveAttribute('aria-expanded', 'true')
+
+    await user.keyboard('{Escape}')
+    expect(chip).toHaveFocus()
+  })
+
   it('opens the same panel from a key-term chip', async () => {
     const user = userEvent.setup()
     mockApi()

@@ -45,6 +45,26 @@ describe('About page redesign contracts', () => {
     }
   })
 
+  it('puts the plain-language block between the hero and section 01', () => {
+    render(<AboutPage />)
+
+    const hero = document.querySelector('.about-hero')
+    const plain = document.querySelector('.about-plain')
+    const sectionOne = document.getElementById('about-what')
+    expect(hero).not.toBeNull()
+    expect(plain).not.toBeNull()
+    expect(sectionOne).not.toBeNull()
+    expect(
+      hero!.compareDocumentPosition(plain!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(
+      plain!.compareDocumentPosition(sectionOne!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(plain!.querySelector('h2')?.textContent).toBe('In plain language')
+  })
+
   it('uses summary.md numbers in the where-it-loses argument', () => {
     render(<AboutPage />)
 

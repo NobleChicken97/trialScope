@@ -9,6 +9,7 @@ import {
   searchParams,
 } from '../lib/filters'
 import { downloadBlob, exportFilename } from '../lib/export'
+import { HERO_EYEBROW, HERO_LEDE } from '../lib/heroCopy'
 import {
   URL_WRITE_DELAY_MS,
   hashParams,
@@ -23,12 +24,10 @@ import { AdvancedOptions } from './AdvancedOptions'
 import { CompactResults } from './CompactResults'
 import { CopyLinkButton } from './CopyLinkButton'
 import { Filters } from './Filters'
-import { Hero } from './Hero'
 import { ResultCard } from './ResultCard'
 import { ResultsHeader } from './ResultsHeader'
 import { ResultsSkeleton } from './ResultsSkeleton'
 import { SearchBar } from './SearchBar'
-import { StatsPanel } from './StatsPanel'
 /** Search options carried in the URL beside the query and filters. */
 interface SearchOptions {
   k: number
@@ -90,10 +89,13 @@ interface SearchPageProps {
   onOpenTrial: (nctId: string) => void
 }
 /**
- * Search mode: query bar, sticky filter rail, ranked results and index
- * statistics.
+ * Search mode: a compact query hero, a sticky filter rail and ranked results.
  *
- * Desktop splits the page into a hairline-ruled rail and a results column;
+ * Search is the first thing on the page: the field sits directly below the
+ * lede, in the first viewport on desktop and phone. The pipeline schematic,
+ * measured stat band and index statistics live on `/info` instead.
+ *
+ * Desktop splits the results into a hairline-ruled rail and a results column;
  * below 1024px the rail folds to a one-line disclosure so results come before
  * the whole filter form, and its control group becomes a 2x2 grid (phones) or
  * a horizontal scroll-snap row (tablets).
@@ -292,11 +294,13 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
   }, [focusSearchField])
   return (
     <>
-      <Hero onSearch={focusSearchField} />
-      <div className="container page-content">
-        <section className="search-section" aria-labelledby="search-heading">
-          <p className="mono-label search-section__kicker">Search</p>
-          <h2 id="search-heading">Find a clinical trial</h2>
+      <section className="search-hero">
+        <div className="container search-hero__inner">
+          <p className="mono-label search-hero__eyebrow">{HERO_EYEBROW}</p>
+          <h1 className="search-hero__title" id="search-hero-title">
+            Search clinical trials
+          </h1>
+          <p className="search-hero__lede">{HERO_LEDE}</p>
           <SearchBar
             key={restoreKey}
             initialValue={query}
@@ -309,7 +313,16 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
             }}
             busy={loading}
           />
-        </section>
+          <p className="search-hero__links">
+            <a href={routeHref('about')}>How it works</a>
+            <span className="search-hero__separator" aria-hidden="true">
+              /
+            </span>
+            <a href={routeHref('match')}>Check eligibility</a>
+          </p>
+        </div>
+      </section>
+      <div className="container page-content">
         <div className="search-layout">
           {/* A labelled region, not <aside>: a complementary landmark must
               not be nested inside main (axe landmark-complementary-is-top-
@@ -436,21 +449,21 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
                 <ol className="search-steps" data-reveal="">
                   <li className="search-step">
                     <p className="mono-label search-step__index">01</p>
-                    <h3 className="search-step__title">Search the registry</h3>
+                    <h2 className="search-step__title">Search the registry</h2>
                     <p className="search-step__text">
                       A condition, an intervention, or an NCT ID.
                     </p>
                   </li>
                   <li className="search-step">
                     <p className="mono-label search-step__index">02</p>
-                    <h3 className="search-step__title">Read the ranked studies</h3>
+                    <h2 className="search-step__title">Read the ranked studies</h2>
                     <p className="search-step__text">
                       Status, phase and the terms that matched.
                     </p>
                   </li>
                   <li className="search-step">
                     <p className="mono-label search-step__index">03</p>
-                    <h3 className="search-step__title">Check eligibility</h3>
+                    <h2 className="search-step__title">Check eligibility</h2>
                     <p className="search-step__text">
                       Criterion-level verdicts, including unknown.
                     </p>
@@ -499,7 +512,6 @@ export function SearchPage({ onOpenTrial }: SearchPageProps) {
                 query={query}
               />
             )}
-            <StatsPanel />
           </div>
         </div>
       </div>

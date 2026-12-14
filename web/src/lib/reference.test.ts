@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { referenceById } from './referenceTerms'
+import { REFERENCE_TERMS, referenceById } from './referenceTerms'
 import {
   findReferenceTerms,
   referenceHref,
@@ -126,5 +126,83 @@ describe('referenceHref', () => {
     expect(referenceHref(referenceById('glucose-control-medications')!)).toBe(
       '/search#q=diabetes%20medications',
     )
+  })
+})
+
+describe('curated vocabulary', () => {
+  it('carries at least 60 unique entries with an https source and aliases', () => {
+    expect(REFERENCE_TERMS.length).toBeGreaterThanOrEqual(60)
+    const ids = new Set(REFERENCE_TERMS.map((term) => term.id))
+    expect(ids.size).toBe(REFERENCE_TERMS.length)
+    for (const term of REFERENCE_TERMS) {
+      expect(term.url, term.id).toMatch(/^https:\/\//)
+      expect(term.definition.length, term.id).toBeGreaterThan(20)
+      expect(term.aliases.length, term.id).toBeGreaterThan(0)
+      for (const alias of term.aliases) {
+        expect(alias, term.id).toBe(alias.toLowerCase())
+      }
+    }
+  })
+
+  it('covers labs, conditions, treatments and trial terms in real criteria', () => {
+    expect(ids('HbA1c 8.2% and eGFR 45')).toEqual(['hba1c', 'egfr'])
+    expect(
+      ids('Alanine aminotransferase and aspartate aminotransferase elevated'),
+    ).toEqual(['alanine-aminotransferase', 'aspartate-aminotransferase'])
+    expect(ids('Platelet count and total bilirubin')).toEqual([
+      'platelets',
+      'bilirubin',
+    ])
+    expect(ids('Creatinine clearance at least 60')).toEqual([
+      'creatinine-clearance',
+    ])
+    expect(ids('History of asthma or COPD')).toEqual(['asthma', 'copd'])
+    expect(ids('History of stroke or heart failure')).toEqual([
+      'stroke',
+      'heart-failure',
+    ])
+    expect(ids('Diagnosis of lupus or rheumatoid arthritis')).toEqual([
+      'lupus',
+      'rheumatoid-arthritis',
+    ])
+    expect(ids("Parkinson's disease and Alzheimer's disease")).toEqual([
+      'parkinsons-disease',
+      'alzheimers-disease',
+    ])
+    expect(ids('Depression, anxiety or bipolar disorder')).toEqual([
+      'depression',
+      'anxiety',
+      'bipolar-disorder',
+    ])
+    expect(ids('Metformin, insulin and NSAIDs')).toEqual([
+      'metformin',
+      'insulin',
+      'nsaids',
+    ])
+    expect(ids('Currently taking antibiotics or antivirals')).toEqual([
+      'antibiotics',
+      'antivirals',
+    ])
+    expect(ids('Prior surgery or biopsy')).toEqual(['surgery', 'biopsy'])
+    expect(ids('MRI and CT scan')).toEqual(['mri', 'ct-scan'])
+    expect(ids('Placebo, double-blind, randomized trial')).toEqual([
+      'placebo',
+      'double-blind',
+      'randomized',
+    ])
+    expect(ids('ECOG performance status 0-1')).toEqual(['performance-status'])
+  })
+
+  it('does not match the ambiguous short forms ALT and AST', () => {
+    expect(ids('ALT 55 U/L')).toEqual([])
+    expect(ids('AST 40 U/L')).toEqual([])
+    expect(ids('Alanine aminotransferase 55 U/L')).toEqual([
+      'alanine-aminotransferase',
+    ])
+  })
+
+  it('does not read ordinary prose as a breastfeeding term', () => {
+    expect(ids('Lives in a nursing home')).toEqual([])
+    expect(ids('Nursing care is provided')).toEqual([])
   })
 })

@@ -15,16 +15,17 @@
 import { useEffect, useState } from 'react'
 
 /** Top-level pages of the web app. */
-export type Route = 'search' | 'match' | 'about' | 'glossary'
+export type Route = 'search' | 'match' | 'about' | 'info' | 'glossary'
 
 /** Routes in navigation order. The glossary is not a nav item. */
-export const ROUTES = ['search', 'match', 'about'] as const
+export const ROUTES = ['search', 'match', 'about', 'info'] as const
 
 /** Navigation label of each route. */
 export const ROUTE_LABELS: Record<Route, string> = {
   search: 'Search',
   match: 'Match',
   about: 'About',
+  info: 'Info',
   glossary: 'Glossary',
 }
 
@@ -33,6 +34,7 @@ const ROUTE_PATHS: Record<Route, string> = {
   search: '/',
   match: '/match',
   about: '/about',
+  info: '/info',
   glossary: '/glossary',
 }
 
@@ -42,6 +44,7 @@ const PATH_ROUTES: Record<string, Route> = {
   '/search': 'search',
   '/match': 'match',
   '/about': 'about',
+  '/info': 'info',
   '/glossary': 'glossary',
 }
 

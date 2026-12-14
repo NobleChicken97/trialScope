@@ -247,6 +247,57 @@ describe('MatchPage', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it('rejects a male profile marked pregnant and sends no match request', async () => {
+    const fetchMock = mockApi()
+    const user = userEvent.setup()
+    render(<MatchPage />)
+
+    await user.selectOptions(screen.getByLabelText('Sex'), 'male')
+    await user.selectOptions(screen.getByLabelText('Pregnant'), 'yes')
+    await user.click(screen.getByRole('button', { name: 'Match trials' }))
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'A profile cannot be both male and pregnant. Change sex or clear pregnancy.',
+    )
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('submits a female profile marked pregnant', async () => {
+    const fetchMock = mockApi()
+    const user = userEvent.setup()
+    render(<MatchPage />)
+
+    await user.selectOptions(screen.getByLabelText('Sex'), 'female')
+    await user.selectOptions(screen.getByLabelText('Pregnant'), 'yes')
+    await user.click(screen.getByRole('button', { name: 'Match trials' }))
+
+    await screen.findByRole('heading', { name: /likely eligible \(1\)/i })
+    const call = fetchMock.mock.calls.find(([input]) =>
+      String(input).includes('/api/v1/match'),
+    )
+    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({
+      sex: 'female',
+      pregnant: true,
+    })
+  })
+
+  it('submits pregnancy when sex is not provided', async () => {
+    const fetchMock = mockApi()
+    const user = userEvent.setup()
+    render(<MatchPage />)
+
+    await user.selectOptions(screen.getByLabelText('Pregnant'), 'yes')
+    await user.click(screen.getByRole('button', { name: 'Match trials' }))
+
+    await screen.findByRole('heading', { name: /likely eligible \(1\)/i })
+    const call = fetchMock.mock.calls.find(([input]) =>
+      String(input).includes('/api/v1/match'),
+    )
+    const submitted = JSON.parse(String(call?.[1]?.body))
+    expect(submitted).toMatchObject({ pregnant: true })
+    expect(submitted).not.toHaveProperty('sex')
+  })
+
   it('requires at least one profile detail', async () => {
     const fetchMock = mockApi()
     const user = userEvent.setup()

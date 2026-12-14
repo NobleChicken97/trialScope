@@ -6,6 +6,7 @@
  * string and no markup from the record, so registry text can never inject
  * elements into the sheet.
  */
+import { useMemo } from 'react'
 import type { ReactNode } from 'react'
 import type { ReferenceTerm } from '../lib/referenceTerms'
 import { findReferenceTerms } from '../lib/reference'
@@ -25,7 +26,9 @@ export function TermText({
   onSelect,
   activeId = null,
 }: TermTextProps) {
-  const matches = findReferenceTerms(text)
+  // The registry text is now matched in every raw segment too, so cache the
+  // scan per text: opening the reference panel re-renders the sheet.
+  const matches = useMemo(() => findReferenceTerms(text), [text])
   if (matches.length === 0) return <>{text}</>
 
   const nodes: ReactNode[] = []

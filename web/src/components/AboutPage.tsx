@@ -254,6 +254,49 @@ export function AboutPage() {
       </div>
 
       <section
+        className="about-section about-plain"
+        aria-labelledby="about-plain"
+        data-reveal=""
+      >
+        <p className="mono-label about-section__label">IN PLAIN LANGUAGE</p>
+        <div className="about-section__body">
+          <h2 id="about-plain">In plain language</h2>
+          <p className="about-prose about-prose--lede">
+            <strong>The problem:</strong> ClinicalTrials.gov records are long
+            and written in research language.
+          </p>
+          <p className="about-prose">
+            <strong>What TrialScope does:</strong> it rearranges those public
+            records into search results and a trial brief. It parses inclusion
+            and exclusion rules, and shows which criteria a described profile
+            appears to meet, violate or leave unknown.
+          </p>
+          <ul className="about-plain__list">
+            <li>
+              <a href={routeHref('search')}>Search</a> finds trials by text.
+            </li>
+            <li>
+              <a href={routeHref('match')}>Match</a> checks a described profile
+              against trial criteria.
+            </li>
+            <li>
+              <a href={routeHref('glossary')}>Glossary</a> defines the words
+              used in criteria.
+            </li>
+            <li>
+              <a href={routeHref('info')}>Info</a> shows what is indexed, how
+              a query moves and how fast it answers.
+            </li>
+          </ul>
+          <p className="about-prose">
+            <strong>What it does not do:</strong> it does not decide whether you
+            can join a trial, diagnose, treat or give medical advice. The study
+            team and the registry entry are the authority.
+          </p>
+        </div>
+      </section>
+
+      <section
         className="about-section"
         aria-labelledby="about-what"
         data-reveal=""

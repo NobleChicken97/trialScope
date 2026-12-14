@@ -635,6 +635,14 @@ async fn match_handler(
     let Ok(request) = serde_json::from_slice::<matching::MatchRequest>(&body) else {
         return bad_request("request body must be JSON matching the match schema");
     };
+    // A male profile cannot be pregnant. Reject the contradiction before the
+    // match so an impossible profile never produces trials; the attempt is
+    // still counted above, and the profile itself is not logged.
+    if request.sex == Some(matching::SexInput::Male) && request.pregnant == Some(true) {
+        return bad_request(
+            "a profile cannot be both male and pregnant; change sex or clear pregnancy",
+        );
+    }
     match matching::run_match(&state, &request) {
         Ok(outcome) => {
             let response = &outcome.response;
@@ -2081,6 +2089,37 @@ mod tests {
 
         let (status, _) = post_json(&app, "/api/v1/match", r#"{"sex": "unknown-value"}"#).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn match_rejects_a_male_profile_marked_pregnant() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+        let body = serde_json::json!({ "sex": "male", "pregnant": true }).to_string();
+
+        let (status, response) = post_json(&app, "/api/v1/match", &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let value: serde_json::Value = serde_json::from_str(&response).expect("error JSON");
+        assert_eq!(
+            value["error"],
+            "a profile cannot be both male and pregnant; change sex or clear pregnancy"
+        );
+        assert_eq!(value["safety"], crate::SAFETY_STATEMENT);
+    }
+
+    #[tokio::test]
+    async fn match_accepts_consistent_sex_and_pregnancy_combinations() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+
+        for body in [
+            serde_json::json!({ "sex": "male", "pregnant": false }),
+            serde_json::json!({ "sex": "female", "pregnant": true }),
+            serde_json::json!({ "pregnant": true }),
+        ] {
+            let (status, response) = post_json(&app, "/api/v1/match", &body.to_string()).await;
+            assert_eq!(status, StatusCode::OK, "{body} -> {response}");
+        }
     }
 
     #[tokio::test]

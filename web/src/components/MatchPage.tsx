@@ -150,6 +150,14 @@ function validate(form: FormValues, body: MatchRequest): string[] {
     }
   }
 
+  // Read from the merged body so an extracted field counts too. Missing sex
+  // is not a conflict: pregnancy implies female when sex is unspecified.
+  if (body.sex === 'male' && body.pregnant === true) {
+    errors.push(
+      'A profile cannot be both male and pregnant. Change sex or clear pregnancy.',
+    )
+  }
+
   form.labs.forEach((row, index) => {
     const empty =
       row.name.trim() === '' && row.value.trim() === '' && row.unit.trim() === ''

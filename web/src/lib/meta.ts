@@ -39,6 +39,7 @@ export const ROUTE_META: Record<Route, RouteMeta> = {
       'Compare a de-identified profile with trial eligibility criteria and see satisfied, violated and unknown criteria. No account required.',
   },
   about: staticRoutes.about,
+  info: staticRoutes.info,
   glossary: staticRoutes.glossary,
 }
 

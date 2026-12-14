@@ -14,7 +14,7 @@ beforeEach(() => {
 
 describe('route metadata', () => {
   it('gives every route a unique title, description and canonical path', () => {
-    const routes: Route[] = ['search', 'match', 'about', 'glossary']
+    const routes: Route[] = ['search', 'match', 'about', 'info', 'glossary']
     const titles = routes.map((route) => ROUTE_META[route].title)
     const descriptions = routes.map((route) => ROUTE_META[route].description)
 
@@ -28,6 +28,7 @@ describe('route metadata', () => {
     expect(ROUTE_META.search.path).toBe('/')
     expect(ROUTE_META.match.path).toBe('/match')
     expect(ROUTE_META.about.path).toBe('/about')
+    expect(ROUTE_META.info.path).toBe('/info')
     expect(ROUTE_META.glossary.path).toBe('/glossary')
   })
 
@@ -37,15 +38,26 @@ describe('route metadata', () => {
     )
   })
 
+  it('describes the info page with its measured numbers', () => {
+    expect(ROUTE_META.info.path).toBe('/info')
+    expect(ROUTE_META.info.title).toBe('Data and statistics - TrialScope')
+    expect(ROUTE_META.info.description).toBe(
+      'Index size, latency and aggregate search demand for TrialScope, with the query pipeline and the measured numbers behind it.',
+    )
+  })
+
   it('builds absolute URLs without fragment state', () => {
     expect(absoluteUrl('/')).toBe('https://trialscope.noblechicken.me/')
     expect(absoluteUrl('/match')).toBe(
       'https://trialscope.noblechicken.me/match',
     )
+    expect(absoluteUrl('/info')).toBe(
+      'https://trialscope.noblechicken.me/info',
+    )
     expect(absoluteUrl('/glossary')).toBe(
       'https://trialscope.noblechicken.me/glossary',
     )
-    for (const route of ['search', 'match', 'about', 'glossary'] as const) {
+    for (const route of ['search', 'match', 'about', 'info', 'glossary'] as const) {
       expect(pageMeta(route).url).not.toContain('#')
     }
   })
@@ -54,6 +66,7 @@ describe('route metadata', () => {
     ['search', '/', 'TrialScope - Search clinical trials'],
     ['match', '/match', 'Check trial eligibility - TrialScope'],
     ['about', '/about', 'How TrialScope works - TrialScope'],
+    ['info', '/info', 'Data and statistics - TrialScope'],
     [
       'glossary',
       '/glossary',

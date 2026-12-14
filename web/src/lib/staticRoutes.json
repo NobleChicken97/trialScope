@@ -4,6 +4,11 @@
     "title": "How TrialScope works - TrialScope",
     "description": "How TrialScope indexes ClinicalTrials.gov, ranks studies with BM25, and parses eligibility criteria. An independent educational project."
   },
+  "info": {
+    "path": "/info",
+    "title": "Data and statistics - TrialScope",
+    "description": "Index size, latency and aggregate search demand for TrialScope, with the query pipeline and the measured numbers behind it."
+  },
   "glossary": {
     "path": "/glossary",
     "title": "Glossary of trial and health terms - TrialScope",

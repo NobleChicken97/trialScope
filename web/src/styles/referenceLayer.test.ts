@@ -52,7 +52,7 @@ describe('T11 reference layer contracts', () => {
     expect(t11Css).toContain('.term-link')
   })
 
-  it('keeps the inline term as underlined text, never a filled control', () => {
+  it('keeps the inline term as accent dotted text, never a filled control', () => {
     const termLink = t11Css.slice(
       t11Css.indexOf('.term-link {'),
       t11Css.indexOf('.term-link::after'),
@@ -60,8 +60,17 @@ describe('T11 reference layer contracts', () => {
     expect(termLink).toContain('display: inline')
     expect(termLink).toContain('background: none')
     expect(termLink).toContain('text-decoration-style: dotted')
-    expect(termLink).not.toContain('--color-accent')
+    // The interactive term is the accent dotted underline; the parsed span
+    // around it is the neutral solid underline.
+    expect(termLink).toContain('text-decoration-color: var(--color-accent)')
     expect(termLink).not.toContain('padding: 0.55rem')
+
+    const hover = t11Css.slice(
+      t11Css.indexOf('.term-link:hover'),
+      t11Css.indexOf('.parsed-criteria__hint'),
+    )
+    expect(hover).toContain('color: var(--color-accent-text)')
+    expect(hover).toContain('text-decoration-thickness: 2px')
   })
 
   it('gates the FIG. 03 stage zoom behind prefers-reduced-motion: no-preference', () => {
@@ -76,13 +85,15 @@ describe('T11 reference layer contracts', () => {
     expect(base).not.toMatch(/scale\(/)
 
     const motion = motionCss()
-    expect(motion).toContain('.criteria-stage:hover')
-    expect(motion).toMatch(/transform:\s*scale\(1\.035\)/)
+    expect(motion).toContain('.criteria--wide .criteria-stage:hover')
+    expect(motion).toContain('.criteria--narrow .criteria-stage:hover')
+    expect(motion).toMatch(/transform:\s*scale\(1\.15\)/)
+    expect(motion).toMatch(/transform:\s*scale\(1\.06\)/)
     expect(motion).toMatch(/transition:\s*transform 180ms/)
     expect(motion).toMatch(/transition:\s*stroke 180ms/)
-    // Scale stays small enough that the outer stages remain inside the
-    // 960/360-unit viewBoxes (3.5% of the widest 296-unit stage is ~5 units).
-    expect(motion).not.toMatch(/scale\((?:1\.[1-9]|[2-9])/)
+    // The wide lift stays at or below 1.15 and the narrow one at or below
+    // 1.06, the largest values checked against the 960/360-unit viewBoxes.
+    expect(motion).not.toMatch(/scale\((?:1\.(?:1[6-9]|[2-9])|[2-9])/)
   })
 
   it('does not animate layout properties and never loops', () => {

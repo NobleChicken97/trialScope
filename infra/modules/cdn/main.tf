@@ -83,9 +83,9 @@ locals {
 # custom_error_response used to rewrite 403/404 to index.html, which also
 # changed API 404s into HTML 200s. This viewer-request function rewrites only
 # extensionless paths on the default (S3) behavior; /api/* has no association,
-# so its status codes reach the client unchanged. The two indexable pages have
-# prerendered shells (`about/index.html`, `glossary/index.html`); other routes
-# fall back to the SPA shell.
+# so its status codes reach the client unchanged. The three indexable pages have
+# prerendered shells (`about/index.html`, `glossary/index.html`,
+# `info/index.html`); other routes fall back to the SPA shell.
 resource "aws_cloudfront_function" "spa_rewrite" {
   name    = "browspriv-spa-rewrite"
   runtime = "cloudfront-js-2.0"
@@ -99,7 +99,7 @@ resource "aws_cloudfront_function" "spa_rewrite" {
       if (uri.startsWith('/api/')) {
         return request;
       }
-      if (uri === '/about' || uri === '/glossary') {
+      if (uri === '/about' || uri === '/glossary' || uri === '/info') {
         request.uri = uri + '/index.html';
         return request;
       }

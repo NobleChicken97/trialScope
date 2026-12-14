@@ -47,14 +47,17 @@ describe('trial detail layout contracts', () => {
     )
   })
 
-  it('marks each parsed span with an accent underline, never a fill', () => {
+  it('marks each parsed span with a neutral underline and keeps the accent number', () => {
     expect(appCss).toMatch(
-      /\.criterion-mark\s*\{[^}]*border-bottom:\s*1px solid var\(--color-accent\)/s,
+      /\.criterion-mark\s*\{[^}]*border-bottom:\s*1px solid var\(--color-border-strong\)/s,
     )
     expect(appCss).toMatch(
       /\.criterion-mark\s*\{[^}]*box-decoration-break:\s*clone/s,
     )
     expect(appCss).not.toMatch(/\.criterion-mark\s*\{[^}]*background:\s*#/s)
+    expect(appCss).toMatch(
+      /\.criterion-marker\s*\{[^}]*color:\s*var\(--color-accent-text\)/s,
+    )
   })
 
   it('sets the kind, polarity and confidence chips in mono', () => {

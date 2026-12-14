@@ -74,6 +74,46 @@ function formatHealthyVolunteers(
   return 'Not reported'
 }
 
+/** One labelled row of reference-term chips, shared by both key-term rows. */
+function TermChipList({
+  terms,
+  label,
+  selectedTermId,
+  onSelectTerm,
+}: {
+  terms: readonly ReferenceTerm[]
+  label: string
+  selectedTermId?: string
+  onSelectTerm: (term: ReferenceTerm, trigger: HTMLButtonElement) => void
+}) {
+  if (terms.length === 0) return null
+  return (
+    <div className="trial-reference-terms">
+      <p className="mono-label trial-reference-terms__label">{label}</p>
+      <ul className="trial-reference-terms__list" aria-label={label}>
+        {terms.map((term) => {
+          const selected = selectedTermId === term.id
+          return (
+            <li key={term.id}>
+              <button
+                type="button"
+                className="term-chip"
+                data-term={term.id}
+                aria-label={`Open reference: ${term.label}`}
+                aria-expanded={selected}
+                aria-controls={selected ? 'reference-panel' : undefined}
+                onClick={(event) => onSelectTerm(term, event.currentTarget)}
+              >
+                {term.label}
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
+
 /** Geometry of the two-column sheet while the record is in flight. */
 function DetailSkeleton() {
   const rows = ['id', 'status', 'phase', 'type', 'enrollment', 'age']
@@ -123,6 +163,9 @@ function EligibilitySchematic({
   onSelectTerm: (term: ReferenceTerm, trigger: HTMLButtonElement) => void
 }) {
   const parsed = criteria
+  const parsedTerms = referenceTermsInTexts(
+    parsed.map((criterion) => criterion.text),
+  )
   return (
     <div className="trial-eligibility">
       <CriteriaSchematic criteria={parsed} />
@@ -131,6 +174,10 @@ function EligibilitySchematic({
           <figcaption className="mono-label">
             As registered · registry text
           </figcaption>
+          <p className="hint criteria-source__hint">
+            Dotted terms in this registry text open the same cited reference
+            definition.
+          </p>
           {/* A scrollable region needs keyboard access: 24rem of registry text
               is taller than a phone viewport, so the pre takes focus and
               scrolls with the arrow keys (axe scrollable-region-focusable). */}
@@ -142,14 +189,24 @@ function EligibilitySchematic({
           >
             {segments.map((segment, index) =>
               segment.criterion === null ? (
-                <Fragment key={index}>{segment.text}</Fragment>
+                <Fragment key={index}>
+                  <TermText
+                    text={segment.text}
+                    onSelect={onSelectTerm}
+                    activeId={selectedTermId}
+                  />
+                </Fragment>
               ) : (
                 <mark
                   key={index}
                   className="criterion-mark"
                   data-criterion={segment.criterion}
                 >
-                  {segment.text}
+                  <TermText
+                    text={segment.text}
+                    onSelect={onSelectTerm}
+                    activeId={selectedTermId}
+                  />
                   <sup className="criterion-marker" aria-hidden="true">
                     {String(segment.criterion).padStart(2, '0')}
                   </sup>
@@ -169,6 +226,12 @@ function EligibilitySchematic({
             Dotted terms open a cited reference definition.
           </p>
         )}
+        <TermChipList
+          terms={parsedTerms}
+          label="Key terms in these criteria"
+          selectedTermId={selectedTermId}
+          onSelectTerm={onSelectTerm}
+        />
         {parsed.length === 0 ? (
           <p className="hint">No criteria were parsed for this trial.</p>
         ) : (
@@ -560,40 +623,12 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
                   )}
                 </div>
               )}
-              {keyTerms.length > 0 && (
-                <div className="trial-reference-terms">
-                  <p className="mono-label trial-reference-terms__label">
-                    Key terms
-                  </p>
-                  <ul
-                    className="trial-reference-terms__list"
-                    aria-label="Key terms"
-                  >
-                    {keyTerms.map((term) => {
-                      const selected = selectedTerm?.id === term.id
-                      return (
-                        <li key={term.id}>
-                          <button
-                            type="button"
-                            className="term-chip"
-                            data-term={term.id}
-                            aria-label={`Open reference: ${term.label}`}
-                            aria-expanded={selected}
-                            aria-controls={
-                              selected ? 'reference-panel' : undefined
-                            }
-                            onClick={(event) =>
-                              openTerm(term, event.currentTarget)
-                            }
-                          >
-                            {term.label}
-                          </button>
-                        </li>
-                      )
-                    })}
-                  </ul>
-                </div>
-              )}
+              <TermChipList
+                terms={keyTerms}
+                label="Key terms"
+                selectedTermId={selectedTerm?.id}
+                onSelectTerm={openTerm}
+              />
               <dl className="spec-table">
                 <SpecRow label="NCT ID">{trial.nct_id}</SpecRow>
                 {brief.status && (

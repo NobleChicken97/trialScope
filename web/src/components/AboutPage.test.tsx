@@ -41,6 +41,45 @@ describe('AboutPage', () => {
     await expectNoA11yViolations(container)
   })
 
+  it('opens with a plain-language what and why before the editorial sections', () => {
+    render(<AboutPage />)
+
+    const plain = screen.getByRole('region', { name: 'In plain language' })
+    expect(plain).toHaveTextContent(
+      /records are long and written in research language/i,
+    )
+    expect(plain).toHaveTextContent(
+      /rearranges those public records into search results and a trial brief/i,
+    )
+    expect(plain).toHaveTextContent(
+      /parses inclusion and exclusion rules/i,
+    )
+    expect(plain).toHaveTextContent(
+      /does not decide whether you can join a trial, diagnose, treat or give medical advice/i,
+    )
+
+    expect(
+      within(plain).getByRole('link', { name: 'Search' }),
+    ).toHaveAttribute('href', '/')
+    expect(
+      within(plain).getByRole('link', { name: 'Match' }),
+    ).toHaveAttribute('href', '/match')
+    expect(
+      within(plain).getByRole('link', { name: 'Glossary' }),
+    ).toHaveAttribute('href', '/glossary')
+    expect(
+      within(plain).getByRole('link', { name: 'Info' }),
+    ).toHaveAttribute('href', '/info')
+    expect(plain).toHaveTextContent(/shows what is indexed/i)
+    expect(plain).toHaveTextContent(/how fast it answers/i)
+
+    const firstSection = screen.getByRole('region', { name: 'What it is' })
+    expect(
+      plain.compareDocumentPosition(firstSection) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  })
+
   it('renders the seven editorial sections under mono labels', () => {
     render(<AboutPage />)
 

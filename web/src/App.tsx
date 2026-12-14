@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AboutPage } from './components/AboutPage'
 import { GlossaryPage } from './components/GlossaryPage'
+import { InfoPage } from './components/InfoPage'
 import { MatchPage } from './components/MatchPage'
 import { SafetyBanner } from './components/SafetyBanner'
 import { SearchPage } from './components/SearchPage'
@@ -135,6 +136,7 @@ export default function App() {
               <AboutPage />
             </div>
           )}
+          {route === 'info' && <InfoPage />}
           {route === 'glossary' && (
             <div className="container page-content">
               <GlossaryPage />

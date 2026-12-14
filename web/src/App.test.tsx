@@ -32,7 +32,7 @@ describe('App', () => {
     const labels = within(nav)
       .getAllByRole('link')
       .map((link) => link.textContent)
-    expect(labels).toEqual(['Search', 'Match', 'About'])
+    expect(labels).toEqual(['Search', 'Match', 'About', 'Info'])
 
     // The one filled pill is a real action, labelled for what it does.
     expect(
@@ -42,8 +42,13 @@ describe('App', () => {
       within(header).getByRole('button', { name: /switch to (light|dark) theme/i }),
     ).toBeInTheDocument()
 
-    // Let the stats request settle so the test ends without an act() warning.
-    expect(await screen.findByText('1,000')).toBeInTheDocument()
+    // Search is first: the compact hero's field is on the initial page.
+    expect(
+      screen.getByRole('heading', {
+        level: 1,
+        name: 'Search clinical trials',
+      }),
+    ).toBeInTheDocument()
   })
 
   it('reaches the search field from the header CTA', async () => {
@@ -54,9 +59,11 @@ describe('App', () => {
     await user.click(screen.getByRole('link', { name: 'Search trials' }))
 
     expect(
-      screen.getByRole('heading', { name: /find a clinical trial/i }),
+      screen.getByRole('heading', {
+        level: 1,
+        name: 'Search clinical trials',
+      }),
     ).toBeInTheDocument()
-    expect(await screen.findByText('1,000')).toBeInTheDocument()
   })
 
   it('shows the safety banner', async () => {
@@ -66,8 +73,6 @@ describe('App', () => {
     expect(screen.getByRole('note', { name: 'Safety notice' })).toHaveTextContent(
       'Not a medical device and not medical advice',
     )
-    // Let the stats request settle so the test ends without an act() warning.
-    expect(await screen.findByText('1,000')).toBeInTheDocument()
   })
 
   it('submits a search with Enter and announces the result count', async () => {
@@ -183,7 +188,7 @@ describe('App', () => {
     expect(trigger).toHaveFocus()
   })
 
-  it('navigates between search, match and about', async () => {
+  it('navigates between search, match, about and info', async () => {
     mockApi()
     const user = userEvent.setup()
     render(<App />)
@@ -213,9 +218,29 @@ describe('App', () => {
     expect(window.location.pathname).toBe('/about')
     expect(document.title).toBe('How TrialScope works - TrialScope')
 
+    await user.click(within(nav).getByRole('link', { name: 'Info' }))
+    expect(
+      await screen.findByRole('heading', {
+        level: 1,
+        name: 'Data and statistics',
+      }),
+    ).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/info')
+    expect(within(nav).getByRole('link', { name: 'Info' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+    expect(document.title).toBe('Data and statistics - TrialScope')
+    expect(
+      document.querySelector('link[rel="canonical"]')?.getAttribute('href'),
+    ).toBe('https://trialscope.noblechicken.me/info')
+
     await user.click(within(nav).getByRole('link', { name: 'Search' }))
     expect(
-      await screen.findByRole('heading', { name: /find a clinical trial/i }),
+      await screen.findByRole('heading', {
+        level: 1,
+        name: 'Search clinical trials',
+      }),
     ).toBeInTheDocument()
     expect(window.location.pathname).toBe('/')
     expect(document.title).toBe('TrialScope - Search clinical trials')
@@ -231,7 +256,7 @@ describe('App', () => {
       within(nav)
         .getAllByRole('link')
         .map((link) => link.textContent)
-    expect(navLabels()).toEqual(['Search', 'Match', 'About'])
+    expect(navLabels()).toEqual(['Search', 'Match', 'About', 'Info'])
 
     await user.click(
       screen.getByRole('link', { name: 'Reference glossary' }),
@@ -252,7 +277,7 @@ describe('App', () => {
     ).toBe('https://trialscope.noblechicken.me/glossary')
 
     // The glossary is not a nav item, so every nav link stays inactive.
-    expect(navLabels()).toEqual(['Search', 'Match', 'About'])
+    expect(navLabels()).toEqual(['Search', 'Match', 'About', 'Info'])
     for (const link of within(nav).getAllByRole('link')) {
       expect(link).not.toHaveAttribute('aria-current')
     }
@@ -284,6 +309,29 @@ describe('App', () => {
     expect(document.title).toBe(
       'Glossary of trial and health terms - TrialScope',
     )
+  })
+
+  it('renders /info on a direct load', async () => {
+    window.history.replaceState(null, '', '/info')
+    mockApi()
+    render(<App />)
+
+    expect(
+      await screen.findByRole('heading', {
+        level: 1,
+        name: 'Data and statistics',
+      }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Info' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+    expect(document.title).toBe('Data and statistics - TrialScope')
+    expect(
+      document.querySelector('link[rel="canonical"]')?.getAttribute('href'),
+    ).toBe('https://trialscope.noblechicken.me/info')
+    expect(await screen.findByRole('heading', { name: 'Index statistics' }))
+      .toBeInTheDocument()
   })
 
   it('keeps a route link a real anchor and intercepts plain clicks', async () => {
@@ -366,7 +414,12 @@ describe('App', () => {
       // ThemeToggle applies the saved choice on mount, the same attribute
       // tokens.css keys off in the browser.
       expect(document.documentElement.dataset.theme).toBe(theme)
-      expect(await screen.findByText('1,000')).toBeInTheDocument()
+      expect(
+        await screen.findByRole('heading', {
+          level: 1,
+          name: 'Search clinical trials',
+        }),
+      ).toBeInTheDocument()
 
       await expectNoA11yViolations(container)
     },

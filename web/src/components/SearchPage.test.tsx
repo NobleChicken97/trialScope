@@ -6,7 +6,7 @@ import { mockApi, searchResponse } from '../test/helpers'
 import { SearchPage } from './SearchPage'
 
 describe('SearchPage', () => {
-  it('renders the search form and statistics, and passes axe', async () => {
+  it('renders the compact search hero and passes axe', async () => {
     mockApi()
     const { container } = render(
       <main>
@@ -15,10 +15,19 @@ describe('SearchPage', () => {
     )
 
     expect(
-      screen.getByRole('heading', { name: /find a clinical trial/i }),
+      screen.getByRole('heading', {
+        level: 1,
+        name: 'Search clinical trials',
+      }),
     ).toBeInTheDocument()
-    // Let the statistics request settle before scanning the rendered tree.
-    expect(await screen.findByText('1,000')).toBeInTheDocument()
+    expect(
+      screen.getByLabelText('Search clinical trials'),
+    ).toBeInTheDocument()
+
+    // The editorial hero and the index statistics belong to /info now.
+    expect(container.querySelector('.hero')).toBeNull()
+    expect(container.querySelector('.stats-panel')).toBeNull()
+    expect(screen.queryByText('FIG. 01 / QUERY PATH')).not.toBeInTheDocument()
 
     await expectNoA11yViolations(container)
   })
@@ -31,7 +40,10 @@ describe('SearchPage', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     await user.type(screen.getByLabelText('Search clinical trials'), 'zzz')
     await user.click(screen.getByRole('button', { name: 'Search' }))
@@ -48,19 +60,23 @@ describe('SearchPage', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
-    // Tab order follows the page: hero CTA, its secondary link, then the
-    // search form (the filters come after it).
-    await user.tab()
-    expect(
-      screen.getByRole('button', { name: 'Search trials' }),
-    ).toHaveFocus()
-    await user.tab()
-    expect(screen.getByRole('link', { name: 'How it works' })).toHaveFocus()
+    // The search field is the first interactive content on the page: the
+    // compact hero puts it directly below the lede, before every link.
     await user.tab()
     const input = screen.getByLabelText('Search clinical trials')
     expect(input).toHaveFocus()
+    expect(screen.getByRole('link', { name: 'How it works' })).toHaveAttribute(
+      'href',
+      '/about',
+    )
+    expect(
+      screen.getByRole('link', { name: 'Check eligibility' }),
+    ).toHaveAttribute('href', '/match')
 
     // One character is below the debounce threshold, so the submit button is
     // enabled but no background search can race the assertions below.
@@ -84,7 +100,10 @@ describe('SearchPage', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
     await user.click(screen.getByRole('button', { name: 'Search' }))
@@ -114,7 +133,10 @@ describe('SearchPage', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     await user.selectOptions(screen.getByLabelText('Status'), 'RECRUITING')
 
@@ -133,7 +155,10 @@ describe('SearchPage', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
     await user.click(screen.getByRole('button', { name: 'Search' }))
@@ -164,7 +189,10 @@ describe('SearchPage', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     const age = screen.getByLabelText('Age (years)')
     const sex = screen.getByLabelText('Sex')
@@ -183,7 +211,10 @@ describe('SearchPage', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     expect(screen.getByLabelText('Search clinical trials')).toHaveValue(
       'diabetes',
@@ -255,7 +286,10 @@ describe('SearchPage', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
     await user.click(screen.getByRole('button', { name: 'Search' }))
@@ -275,7 +309,10 @@ describe('SearchPage', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     const disclosure = screen.getByText('Advanced options').closest('details')
     expect(disclosure).not.toHaveAttribute('open')
@@ -289,7 +326,10 @@ describe('SearchPage', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     await user.keyboard('/')
 
@@ -304,7 +344,10 @@ describe('SearchPage', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     const input = screen.getByLabelText('Search clinical trials')
     await user.click(input)
@@ -322,7 +365,10 @@ describe('SearchPage', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
     await user.click(screen.getByRole('button', { name: 'Search' }))
@@ -357,7 +403,10 @@ describe('SearchPage', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     expect(
       await screen.findByText('The reranker is not available on this server.'),
@@ -384,7 +433,10 @@ describe('SearchPage', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
     await user.click(screen.getByRole('button', { name: 'Search' }))
@@ -400,19 +452,27 @@ describe('SearchPage', () => {
     )
   })
 
-  it('moves focus to the search field from the hero CTA', async () => {
+  it('opens on the compact search hero, not the /info hero', async () => {
     mockApi()
-    const user = userEvent.setup()
-    render(
+    const { container } = render(
       <main>
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
 
-    await user.click(screen.getByRole('button', { name: 'Search trials' }))
-
-    expect(screen.getByLabelText('Search clinical trials')).toHaveFocus()
+    const heading = screen.getByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
+    expect(heading).toHaveClass('search-hero__title')
+    expect(screen.getByText(/CLINICALTRIALS\.GOV/)).toBeInTheDocument()
+    expect(container.querySelector('.hero')).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: 'Search trials' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('heading', { name: 'Index statistics' }),
+    ).not.toBeInTheDocument()
   })
 
   it('starts with the filter rail open where matchMedia is unavailable', async () => {
@@ -422,7 +482,10 @@ describe('SearchPage', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     // jsdom has no matchMedia, which is read as "desktop": the rail body is
     // expanded, the toggle reflects that, and the controls are reachable.
@@ -447,7 +510,10 @@ describe('SearchPage result view', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     await user.type(
       screen.getByLabelText('Search clinical trials'),
@@ -487,7 +553,10 @@ describe('SearchPage result view', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
     await user.type(
       screen.getByLabelText('Search clinical trials'),
       'breast cancer',
@@ -517,7 +586,10 @@ describe('SearchPage result view', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
     await user.type(
       screen.getByLabelText('Search clinical trials'),
       'breast cancer',

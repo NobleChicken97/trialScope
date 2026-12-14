@@ -58,7 +58,10 @@ describe('SearchPage filter rail disclosure below 1024px', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     const toggle = railToggle()
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
@@ -85,7 +88,10 @@ describe('SearchPage filter rail disclosure below 1024px', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     const toggle = railToggle()
     await user.click(toggle)
@@ -108,7 +114,10 @@ describe('SearchPage filter rail disclosure below 1024px', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     const toggle = railToggle()
     await user.click(toggle)
@@ -145,7 +154,10 @@ describe('SearchPage filter rail disclosure below 1024px', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     const toggle = railToggle()
     await user.click(toggle)
@@ -173,7 +185,10 @@ describe('SearchPage filter rail disclosure below 1024px', () => {
         <SearchPage onOpenTrial={vi.fn()} />
       </main>,
     )
-    await screen.findByText('1,000')
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
 
     const toggle = railToggle()
     await user.type(

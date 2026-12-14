@@ -1269,6 +1269,10 @@ details.outcome-description > summary {
   border-bottom: var(--border-hairline);
 }
 
+.criteria-source__hint {
+  margin: var(--space-2) 0 0;
+}
+
 .eligibility-text {
   max-height: 24rem;
   overflow: auto;
@@ -1285,7 +1289,7 @@ details.outcome-description > summary {
 
 .criterion-mark {
   padding: 0 0.04em;
-  border-bottom: 1px solid var(--color-accent);
+  border-bottom: 1px solid var(--color-border-strong);
   background: transparent;
   color: inherit;
   -webkit-box-decoration-break: clone;
@@ -2681,6 +2685,22 @@ details.outcome-description > summary {
   color: var(--color-text);
   font-size: clamp(1.0625rem, 1rem + 0.35vw, 1.25rem);
   line-height: 1.55;
+}
+
+/* Plain-language block: short labelled paragraphs and a compact link list. */
+.about-plain__list {
+  max-width: var(--measure);
+  margin: 0 0 var(--space-3);
+  padding-left: var(--space-5);
+}
+
+.about-plain__list li {
+  margin: 0 0 var(--space-2);
+  line-height: var(--leading-body);
+}
+
+.about-plain__list li::marker {
+  color: var(--color-text-subtle);
 }
 
 .about-figure {
@@ -4111,7 +4131,7 @@ details[open] > summary::after {
   text-decoration-line: underline;
   text-decoration-style: dotted;
   text-decoration-thickness: 1px;
-  text-decoration-color: var(--color-text-subtle);
+  text-decoration-color: var(--color-accent);
   text-underline-offset: 0.18em;
 }
 
@@ -4128,10 +4148,15 @@ details[open] > summary::after {
   background: none;
   color: var(--color-accent-text);
   text-decoration-color: var(--color-accent);
+  text-decoration-thickness: 2px;
 }
 
 .parsed-criteria__hint {
   margin: 0 0 var(--space-3);
+}
+
+.parsed-criteria > .trial-reference-terms {
+  margin-top: var(--space-1);
 }
 
 /* Key terms under the trial brief: one compact chip row, only when the
@@ -4313,8 +4338,9 @@ details[open] > summary::after {
 }
 
 /* FIG. 03 stage hover. Each stage is one group; the pointer lifts the whole
-   group. Geometry stays fixed (transform only), so nothing reflows and the
-   viewBox keeps every stage inside its edges at 1.035 scale. */
+   group. Geometry stays fixed (transform only), so nothing reflows. The wide
+   drawing lifts 1.15x and the narrow drawing 1.06x; both stay inside their
+   viewBoxes, and the connectors paint above the unfilled stage boxes. */
 .criteria-stage {
   transform-box: fill-box;
   transform-origin: center;
@@ -4328,11 +4354,11 @@ details[open] > summary::after {
 }
 
 .criteria-stage:hover .elig-node rect {
-  stroke: var(--color-text-subtle);
+  stroke: var(--color-text);
 }
 
 .criteria-stage:hover .schematic-kicker {
-  fill: var(--color-text-muted);
+  fill: var(--color-text);
 }
 
 .criteria-stage:hover .schematic-note {
@@ -4354,8 +4380,12 @@ details[open] > summary::after {
     transition: stroke 180ms var(--ease-standard);
   }
 
-  .criteria-stage:hover {
-    transform: scale(1.035);
+  .criteria--wide .criteria-stage:hover {
+    transform: scale(1.15);
+  }
+
+  .criteria--narrow .criteria-stage:hover {
+    transform: scale(1.06);
   }
 
   .term-link,
