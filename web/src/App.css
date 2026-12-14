@@ -237,6 +237,170 @@
 .reranker-panel h4 {
   margin-bottom: var(--space-1);
 }
+/* Per-result ranking explanation: a ruled summary line and a scrollable
+   per-field table. Hairlines and mono labels only; the accent marks the
+   expanded control and the share that matters, and state is also in text. */
+.ranking-explanation {
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: var(--border-hairline);
+}
+.ranking-explanation__summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  min-width: 0;
+}
+.ranking-explanation__label {
+  margin: 0;
+  color: var(--color-text-muted);
+}
+.ranking-explanation__items {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: var(--leading-mono);
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+.ranking-explanation__item {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ranking-explanation__field {
+  color: var(--color-text-muted);
+}
+.ranking-explanation__share {
+  color: var(--color-accent-text);
+  font-weight: var(--weight-medium);
+}
+.ranking-explanation__expansion {
+  min-width: 0;
+  padding-left: var(--space-2);
+  border-left: 2px solid var(--color-border-strong);
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  line-height: var(--leading-mono);
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+button.ranking-explanation__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 1.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: var(--color-border-strong);
+  text-underline-offset: 0.4em;
+}
+button.ranking-explanation__toggle:hover:not(:disabled) {
+  background: transparent;
+  color: var(--color-accent-text);
+  text-decoration-color: var(--color-accent-text);
+}
+button.ranking-explanation__toggle[aria-expanded='true'] {
+  color: var(--color-accent-text);
+  text-decoration-color: var(--color-accent-text);
+}
+.ranking-explanation__toggle:focus-visible,
+.ranking-explanation__table-wrap:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+.ranking-explanation__panel {
+  margin-top: var(--space-3);
+  min-width: 0;
+}
+.ranking-explanation__table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  border-top: var(--border-hairline);
+}
+.ranking-explanation__table {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 34rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-feature-settings: var(--font-features-mono);
+}
+.ranking-explanation__table caption {
+  text-align: left;
+  padding: var(--space-2) 0;
+  color: var(--color-text-subtle);
+  font-size: var(--text-mono-label);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.ranking-explanation__table th,
+.ranking-explanation__table td {
+  padding: 0.35rem 0.75rem 0.35rem 0;
+  border-bottom: var(--border-hairline);
+  font-weight: var(--weight-regular);
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+}
+.ranking-explanation__table thead th {
+  color: var(--color-text-subtle);
+  font-size: var(--text-mono-label);
+  font-weight: var(--weight-medium);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.ranking-explanation__table tbody th {
+  color: var(--color-text);
+  font-weight: var(--weight-medium);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ranking-explanation__table th.ranking-explanation__num,
+.ranking-explanation__table td.ranking-explanation__num {
+  text-align: right;
+  padding-right: 0;
+}
+.ranking-explanation__num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: var(--font-features-mono);
+}
+.ranking-explanation__reranker {
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: var(--border-hairline);
+}
+.ranking-explanation__reranker-title {
+  margin: 0 0 var(--space-1);
+}
+.ranking-explanation__reranker-score {
+  margin: 0 0 var(--space-2);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+.ranking-explanation__note {
+  max-width: var(--measure);
+  margin: var(--space-3) 0 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-small);
+}
 /* Brief card: status/phase/type flags, template sentence, four facts,
    condition and intervention chips, matched-field note and eligibility
    preview. Everything sits on the same ruled sheet as the earlier entry. */
@@ -1288,12 +1452,10 @@ details.outcome-description > summary {
 }
 
 .criterion-mark {
-  padding: 0 0.04em;
-  border-bottom: 1px solid var(--color-border-strong);
+  padding: 0;
+  border: 0;
   background: transparent;
   color: inherit;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
 }
 
 .criterion-marker {
@@ -4128,10 +4290,11 @@ details[open] > summary::after {
   text-align: inherit;
   vertical-align: baseline;
   cursor: pointer;
-  text-decoration-line: underline;
-  text-decoration-style: dotted;
-  text-decoration-thickness: 1px;
-  text-decoration-color: var(--color-accent);
+  /* No underline at rest. Every criterion line contains several terms, and a
+     dotted underline under most words turned the paragraph into a wall of
+     underlines that competed with the parsed-span markers. The affordance
+     appears on hover and keyboard focus, and the hint line names it. */
+  text-decoration-line: none;
   text-underline-offset: 0.18em;
 }
 
@@ -4147,8 +4310,10 @@ details[open] > summary::after {
 .term-link:focus-visible {
   background: none;
   color: var(--color-accent-text);
-  text-decoration-color: var(--color-accent);
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
   text-decoration-thickness: 2px;
+  text-decoration-color: var(--color-accent);
 }
 
 .parsed-criteria__hint {
@@ -4338,9 +4503,10 @@ details[open] > summary::after {
 }
 
 /* FIG. 03 stage hover. Each stage is one group; the pointer lifts the whole
-   group. Geometry stays fixed (transform only), so nothing reflows. The wide
-   drawing lifts 1.15x and the narrow drawing 1.06x; both stay inside their
-   viewBoxes, and the connectors paint above the unfilled stage boxes. */
+   group. Geometry stays fixed (transform only), so nothing reflows. Both
+   drawings lift 1.35x — enough to read the labels — and the viewBoxes carry
+   margins on every side so the lifted edge stage is never clipped. The
+   connectors paint above the unfilled stage boxes. */
 .criteria-stage {
   transform-box: fill-box;
   transform-origin: center;
@@ -4381,11 +4547,11 @@ details[open] > summary::after {
   }
 
   .criteria--wide .criteria-stage:hover {
-    transform: scale(1.15);
+    transform: scale(1.35);
   }
 
   .criteria--narrow .criteria-stage:hover {
-    transform: scale(1.06);
+    transform: scale(1.35);
   }
 
   .term-link,

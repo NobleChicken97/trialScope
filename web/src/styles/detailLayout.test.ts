@@ -47,12 +47,17 @@ describe('trial detail layout contracts', () => {
     )
   })
 
-  it('marks each parsed span with a neutral underline and keeps the accent number', () => {
+  it('marks each parsed span without an underline and keeps the accent number', () => {
+    // The parsed spans are not links, so they carry no underline at all; the
+    // accent dotted underline is reserved for interactive terms.
     expect(appCss).toMatch(
-      /\.criterion-mark\s*\{[^}]*border-bottom:\s*1px solid var\(--color-border-strong\)/s,
+      /\.criterion-mark\s*\{[^}]*border:\s*0/s,
     )
-    expect(appCss).toMatch(
-      /\.criterion-mark\s*\{[^}]*box-decoration-break:\s*clone/s,
+    expect(appCss).not.toMatch(
+      /\.criterion-mark\s*\{[^}]*text-decoration:\s*underline/s,
+    )
+    expect(appCss).not.toMatch(
+      /\.criterion-mark\s*\{[^}]*border-bottom:/s,
     )
     expect(appCss).not.toMatch(/\.criterion-mark\s*\{[^}]*background:\s*#/s)
     expect(appCss).toMatch(

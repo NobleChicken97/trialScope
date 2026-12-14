@@ -94,7 +94,9 @@ describe('ResultCard', () => {
 
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(
-      screen.getByRole('table', { name: /per-term/i }),
+      screen.getByRole('table', {
+        name: 'Ranking contributions for NCT01234567',
+      }),
     ).toBeInTheDocument()
     expect(screen.getByRole('rowheader', { name: 'breast' })).toBeInTheDocument()
     expect(screen.getByRole('rowheader', { name: 'cancer' })).toBeInTheDocument()
@@ -114,11 +116,9 @@ describe('ResultCard', () => {
     await user.click(screen.getByRole('button', { name: 'Ranking detail' }))
 
     const panel = screen.getByRole('region', { name: 'Reranker explanation' })
-    expect(panel).toHaveTextContent(
-      'Reranker score 2.250 is the final ranking score',
-    )
+    expect(panel).toHaveTextContent('Model score 2.25')
     expect(
-      screen.getByRole('table', { name: /top reranker feature/i }),
+      screen.getByRole('table', { name: 'Reranker features for NCT01234567' }),
     ).toBeInTheDocument()
     expect(
       screen.getByRole('rowheader', { name: 'bm25_score' }),
@@ -178,7 +178,7 @@ describe('ResultCard brief layout', () => {
       />,
     )
     expect(container.querySelector('b')).toBeNull()
-    const heading = screen.getByRole('heading')
+    const heading = screen.getByRole('heading', { level: 2 })
     const marks = Array.from(heading.querySelectorAll('mark'))
     expect(marks.map((mark) => mark.textContent)).toEqual([
       'Breast',

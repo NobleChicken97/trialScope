@@ -8,6 +8,35 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-14
+
+### Added
+
+- Search results now explain their ranking. Each card shows the largest field
+  contributions (`diabetes — eligibility text 18%, official title 18%, title
+  16%`), flags concept expansions, and opens a table of every term/field
+  contribution with TF, IDF, weight and contribution. The contributions were
+  verified to sum exactly to the reported score (ratio 1.000000 on two live
+  trials), which is what the footnote claims; when a reranker was used, a
+  second block shows its score and features.
+- `scripts/browser_qa.mjs` now covers the ranking panel and writes viewport
+  screenshots to `qa-shots/` for human review.
+
+### Changed
+
+- Criteria no longer look underlined. The parsed spans lost their hairline
+  border and the inline terms lost their permanent dotted underline; a term
+  underlines only on hover or keyboard focus, and the hint says so.
+- FIG. 03 hover zoom is `scale(1.35)` on both drawings, with 40-unit viewBox
+  margins so a lifted edge stage cannot clip.
+- The result-count row shows `<1 ms` instead of `0 ms` for sub-millisecond
+  searches.
+
+### Fixed
+
+- Stale copy on the trial sheet said parsed spans were "underlined"; they are
+  numbered only.
+
 ## [1.6.1] - 2026-12-14
 
 ### Changed

@@ -142,8 +142,8 @@ function DetailSkeleton() {
 }
 
 /**
- * The registered eligibility text with each parsed span underlined and
- * numbered, then the numbered list of the same criteria.
+ * The registered eligibility text with each parsed span numbered and mapped
+ * to the list below.
  *
  * The registered text is the source of truth: every character of it is
  * rendered, the parsed spans are marked, and the unparsed remainder stays
@@ -176,8 +176,8 @@ function EligibilitySchematic({
             As registered · registry text
           </figcaption>
           <p className="hint criteria-source__hint">
-            Dotted terms in this registry text open the same cited reference
-            definition.
+            Hover or focus a term in this registry text to open the same cited
+            reference definition.
           </p>
           {/* A scrollable region needs keyboard access: 24rem of registry text
               is taller than a phone viewport, so the pre takes focus and
@@ -224,7 +224,7 @@ function EligibilitySchematic({
         </h4>
         {parsed.length > 0 && (
           <p className="hint parsed-criteria__hint">
-            Dotted terms open a cited reference definition.
+            Hover or focus a term to open its cited definition.
           </p>
         )}
         <TermChipList
@@ -778,7 +778,7 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
                   <>
                     <p className="trial-section-note">
                       {trial.eligibility_text
-                        ? 'The registered text is the source of truth. Parsed spans are underlined and numbered; the list is the parser\'s reading of the same text.'
+                        ? 'The registered text is the source of truth. Parsed spans are numbered; the list is the parser\'s reading of the same text.'
                         : 'The registry record carries no eligibility text; only the parsed criteria are available.'}
                     </p>
                     <EligibilitySchematic

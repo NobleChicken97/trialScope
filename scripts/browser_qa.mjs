@@ -20,7 +20,16 @@
  * when Chrome is not in a standard location. No npm dependencies.
  */
 import { spawn } from 'node:child_process'
-import { createReadStream, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
@@ -282,6 +291,17 @@ async function clickText(text) {
   })()`)
 }
 
+/** Saves a viewport screenshot for human review and returns its path. */
+async function screenshot(name) {
+  const { data } = await send('Page.captureScreenshot', { format: 'png' })
+  const dir = join(root, 'qa-shots')
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, `${name}.png`)
+  writeFileSync(file, Buffer.from(data, 'base64'))
+  console.log(`shot ${file}`)
+  return file
+}
+
 async function auditPage(label) {
   const info = await evaluate(`JSON.stringify({
     overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
@@ -416,7 +436,37 @@ try {
     JSON.stringify({ ...matchDiagnostics, api: apiCalls.slice(-4), console: consoleErrors.slice(0, 2) }),
   )
 
-  // 6. Trial sheet: raw term links, panel, underline hierarchy, zoom.
+  // 6. Search results explain their ranking.
+  await navigate('/search#q=diabetes', { width: 1280, height: 1000, theme: 'dark', motion: 'no-preference' })
+  await sleep(1800)
+  const ranked = JSON.parse(
+    await evaluate(`JSON.stringify({
+      why: !!document.querySelector('.ranking-explanation'),
+      toggle: [...document.querySelectorAll('button')].find((b) => /ranking detail/i.test(b.textContent || ''))?.getAttribute('aria-expanded') ?? null,
+      expansions: /expansion/i.test(document.body.innerText),
+    })`),
+  )
+  check('search: results state why they ranked', ranked.why, JSON.stringify(ranked))
+  check('search: ranking detail starts collapsed', ranked.toggle === 'false', String(ranked.toggle))
+  await clickText('Ranking detail')
+  await sleep(500)
+  const detail = JSON.parse(
+    await evaluate(`JSON.stringify({
+      rows: document.querySelectorAll('table tbody tr').length,
+      region: [...document.querySelectorAll('[role=region]')].some((r) => r.getAttribute('tabindex') === '0'),
+      caption: document.querySelector('table caption')?.textContent ?? '',
+    })`),
+  )
+  check('search: ranking table has term rows', detail.rows > 0, JSON.stringify(detail))
+  check('search: ranking table is a keyboard region', detail.region, JSON.stringify(detail))
+  // Bring the open panel into the viewport before capturing it.
+  await evaluate(
+    `document.querySelector('.ranking-explanation')?.scrollIntoView({ block: 'center' })`,
+  )
+  await sleep(400)
+  await screenshot('search-ranking-open')
+
+  // 7. Trial sheet: raw term links, panel, underline hierarchy, zoom.
   await navigate('/search#q=diabetes', { width: 1280, height: 1000, theme: 'dark', motion: 'no-preference' })
   await clickText('View trial brief')
   await sleep(2200)
@@ -426,16 +476,54 @@ try {
       rawTerms: document.querySelectorAll('.eligibility-text .term-link').length,
       parsedTerms: document.querySelectorAll('.parsed-text .term-link').length,
       keyTerms: document.querySelectorAll('.term-chip').length,
-      markBorder: (() => { const m = document.querySelector('.criterion-mark'); return m ? getComputedStyle(m).borderBottomColor : null; })(),
-      termColor: (() => { const t = document.querySelector('.term-link'); return t ? getComputedStyle(t).textDecorationColor : null; })(),
+      markBorder: (() => { const m = document.querySelector('.criterion-mark'); return m ? getComputedStyle(m).borderBottomWidth : null; })(),
+      markDecoration: (() => { const m = document.querySelector('.criterion-mark'); return m ? getComputedStyle(m).textDecorationLine : null; })(),
+      termDecoration: (() => { const t = document.querySelector('.term-link'); return t ? getComputedStyle(t).textDecorationLine : null; })(),
     })`),
   )
   check('trial: dialog open', trial.dialog)
+  await screenshot('trial-sheet-1280')
   check('trial: raw criteria have clickable terms', trial.rawTerms > 0, String(trial.rawTerms))
   check('trial: parsed criteria have clickable terms', trial.parsedTerms > 0)
   check('trial: key-term chips present', trial.keyTerms > 0, String(trial.keyTerms))
-  check('trial: criterion marks are not accent pink', trial.markBorder !== 'rgb(255, 45, 120)', String(trial.markBorder))
-  check('trial: term links use accent dotted underline', trial.termColor === 'rgb(255, 45, 120)', String(trial.termColor))
+  // The criterion spans must not be underlined at all: an underline on every
+  // parsed span is what made the accent underline on terms meaningless.
+  check(
+    'trial: criterion spans are not underlined',
+    trial.markBorder === '0px' && !String(trial.markDecoration).includes('underline'),
+    JSON.stringify({ border: trial.markBorder, decoration: trial.markDecoration }),
+  )
+  check(
+    'trial: terms are not underlined at rest',
+    trial.termDecoration === 'none',
+    String(trial.termDecoration),
+  )
+
+  // The affordance appears on hover. Move a real pointer over a raw-text term
+  // and require an underline, so "terms became invisible" is caught too.
+  const termPoint = JSON.parse(
+    await evaluate(`(() => {
+      const t = document.querySelector('.eligibility-text .term-link');
+      if (!t) return 'null';
+      t.scrollIntoView({ block: 'center' });
+      const r = t.getBoundingClientRect();
+      return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 });
+    })()`),
+  )
+  if (termPoint) {
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: termPoint.x, y: termPoint.y })
+    await sleep(300)
+    const hoverDecoration = await evaluate(
+      `getComputedStyle(document.querySelector('.eligibility-text .term-link')).textDecorationLine`,
+    )
+    check(
+      'trial: terms underline on hover',
+      String(hoverDecoration).includes('underline'),
+      String(hoverDecoration),
+    )
+  } else {
+    check('trial: terms underline on hover', false, 'no raw-text term found')
+  }
 
   // Open a raw-text term.
   await evaluate(`document.querySelector('.eligibility-text .term-link')?.click()`)
@@ -476,8 +564,9 @@ try {
         return JSON.stringify({ scale, inside: r.left >= s.left - 1 && r.right <= s.right + 1 && r.top >= s.top - 1 && r.bottom <= s.bottom + 1 });
       })()`),
     )
-    check('zoom: hover scale is noticeable', zoom.scale >= 1.1, String(zoom.scale))
+    check('zoom: hover scale is at least 1.3', zoom.scale >= 1.3, String(zoom.scale))
     check('zoom: stage stays inside the drawing', zoom.inside, JSON.stringify(zoom))
+    await screenshot('trial-schematic-hover')
   } else {
     check('zoom: stage found', false)
   }

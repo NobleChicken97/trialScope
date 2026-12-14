@@ -2211,3 +2211,30 @@ name the diagrams looked like duplicate page titles; the build briefly
 serialised them as `<title >` to slip past the regex. That was a workaround for
 a bug in my own tool. The audit now counts inside `<head>`, and the
 serialisation is gone.
+
+## T23 Ranking explainability, and underlines that meant nothing (2026-12-14)
+
+Every search hit already carried a per-term, per-field explanation (term,
+field, tf, idf, weight, contribution) and the UI threw it away. Each result
+now shows the largest field contributions and a disclosure table; concept
+expansions are named separately because a half-weighted synonym is not a
+literal query match. The footnote's claim that the contributions add up to the
+score was checked rather than assumed: sum(contributions) / score = 1.000000 on
+two live trials.
+
+Two design faults came out of a real screenshot, which is the point of the
+screenshot step. The parsed criterion spans had lost their accent underline but
+kept a neutral hairline, and the inline terms were permanently dotted, so a
+line like "Type 2 diabetes, type 1 diabetes, gestational diabetes" still read
+as fully underlined and the accent no longer signalled anything. Both
+underlines are gone at rest; a term underlines on hover or keyboard focus. The
+copy that claimed parsed spans were "underlined" was fixed in the same pass.
+The hover zoom, previously 1.15/1.06, is 1.35 for both drawings, which only
+works because the SVG viewBoxes gained 40 units of margin per side — at 1.35
+the first stage would otherwise sit at x ≈ −17 and clip.
+
+The harness was wrong in the same way the design was: it asserted "not accent
+pink" and "scale ≥ 1.1", which accepted a neutral underline and a barely
+visible zoom. It now asserts no underline at rest, an underline on hover, and
+scale ≥ 1.3, and it saves screenshots to `qa-shots/` so a computed style is no
+longer the only evidence.

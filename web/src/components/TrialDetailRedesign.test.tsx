@@ -407,7 +407,7 @@ describe('TrialDetail reference layer', () => {
     await screen.findByText(/Inclusion Criteria/)
 
     expect(
-      screen.getByText('Dotted terms open a cited reference definition.'),
+      screen.getByText(/hover or focus a term to open its cited definition/i),
     ).toBeInTheDocument()
 
     const term = within(parsedList()).getByRole('button', {

@@ -46,24 +46,29 @@ describe('ResultCard editorial entry', () => {
     expect(screen.getByText('breast cancer').tagName).toBe('MARK')
     expect(container.querySelector('.result-card__body .snippet')).not.toBeNull()
   })
-  it('toggles a mono why-panel with term, field and contribution', async () => {
+  it('toggles the ranking explanation summary and table', async () => {
     const user = userEvent.setup()
     render(<ResultCard result={result} onOpenTrial={vi.fn()} />)
+    expect(
+      screen.getByRole('heading', { name: 'Ranking' }),
+    ).toBeInTheDocument()
     const toggle = screen.getByRole('button', { name: 'Ranking detail' })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
     await user.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    const table = screen.getByRole('table', { name: /per-term/i })
+    const table = screen.getByRole('table', {
+      name: 'Ranking contributions for NCT01234567',
+    })
     expect(
       within(table).getByRole('columnheader', { name: 'Field' }),
     ).toBeInTheDocument()
     expect(
       within(table).getByRole('rowheader', { name: 'breast' }),
     ).toBeInTheDocument()
-    expect(within(table).getByRole('cell', { name: 'title' })).toBeInTheDocument()
+    expect(within(table).getByRole('cell', { name: 'Title' })).toBeInTheDocument()
     expect(
-      within(table).getByRole('cell', { name: '1.200' }),
+      within(table).getByRole('cell', { name: '1.20' }),
     ).toBeInTheDocument()
     await user.click(
       screen.getByRole('button', { name: 'Hide ranking detail' }),

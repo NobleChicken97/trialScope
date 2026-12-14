@@ -70,7 +70,7 @@ function WideCriteria({ criteria }: CriteriaSchematicProps) {
   return (
     <svg
       className="criteria-diagram criteria--wide"
-      viewBox="0 0 960 160"
+      viewBox="-40 -10 1040 190"
       role="img"
       xmlns="http://www.w3.org/2000/svg"
     >
@@ -150,7 +150,7 @@ function NarrowCriteria({ criteria }: CriteriaSchematicProps) {
   return (
     <svg
       className="criteria-diagram criteria--narrow"
-      viewBox="0 0 360 350"
+      viewBox="-20 -10 400 370"
       role="img"
       xmlns="http://www.w3.org/2000/svg"
     >

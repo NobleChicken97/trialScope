@@ -52,17 +52,17 @@ describe('T11 reference layer contracts', () => {
     expect(t11Css).toContain('.term-link')
   })
 
-  it('keeps the inline term as accent dotted text, never a filled control', () => {
+  it('keeps the inline term as text that underlines on hover, never a filled control', () => {
     const termLink = t11Css.slice(
       t11Css.indexOf('.term-link {'),
       t11Css.indexOf('.term-link::after'),
     )
     expect(termLink).toContain('display: inline')
     expect(termLink).toContain('background: none')
-    expect(termLink).toContain('text-decoration-style: dotted')
-    // The interactive term is the accent dotted underline; the parsed span
-    // around it is the neutral solid underline.
-    expect(termLink).toContain('text-decoration-color: var(--color-accent)')
+    // At rest the term carries no underline: every criterion line has several
+    // terms, and underlining them all made the paragraph a wall of rules.
+    expect(termLink).toContain('text-decoration-line: none')
+    expect(termLink).not.toContain('text-decoration-style: dotted')
     expect(termLink).not.toContain('padding: 0.55rem')
 
     const hover = t11Css.slice(
@@ -70,6 +70,9 @@ describe('T11 reference layer contracts', () => {
       t11Css.indexOf('.parsed-criteria__hint'),
     )
     expect(hover).toContain('color: var(--color-accent-text)')
+    expect(hover).toContain('text-decoration-line: underline')
+    expect(hover).toContain('text-decoration-style: dotted')
+    expect(hover).toContain('text-decoration-color: var(--color-accent)')
     expect(hover).toContain('text-decoration-thickness: 2px')
   })
 
@@ -87,13 +90,13 @@ describe('T11 reference layer contracts', () => {
     const motion = motionCss()
     expect(motion).toContain('.criteria--wide .criteria-stage:hover')
     expect(motion).toContain('.criteria--narrow .criteria-stage:hover')
-    expect(motion).toMatch(/transform:\s*scale\(1\.15\)/)
-    expect(motion).toMatch(/transform:\s*scale\(1\.06\)/)
+    // Both drawings lift far enough to read: 1.35x. The viewBoxes carry
+    // margins on every side (checked in CriteriaSchematic.test.tsx) so the
+    // lifted edge stage is not clipped.
+    expect(motion).toMatch(/transform:\s*scale\(1\.35\)/)
+    expect(motion).not.toMatch(/scale\((?:1\.(?:0[0-9]|1[0-9]|2[0-9]|3[0-4])|[2-9])/)
     expect(motion).toMatch(/transition:\s*transform 180ms/)
     expect(motion).toMatch(/transition:\s*stroke 180ms/)
-    // The wide lift stays at or below 1.15 and the narrow one at or below
-    // 1.06, the largest values checked against the 960/360-unit viewBoxes.
-    expect(motion).not.toMatch(/scale\((?:1\.(?:1[6-9]|[2-9])|[2-9])/)
   })
 
   it('does not animate layout properties and never loops', () => {

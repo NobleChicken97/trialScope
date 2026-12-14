@@ -62,7 +62,7 @@ export function ResultsHeader({
             </p>
             {tookMs !== null && (
               <p className="mono-label results-header__latency" aria-hidden="true">
-                {tookMs} ms
+                {tookMs < 1 ? '<1' : Math.round(tookMs)} ms
               </p>
             )}
             <p

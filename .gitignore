@@ -35,3 +35,6 @@ build/
 *.tfstate
 *.tfstate.*
 crash.log
+
+# Browser-QA screenshots (local review artefacts)
+qa-shots/
