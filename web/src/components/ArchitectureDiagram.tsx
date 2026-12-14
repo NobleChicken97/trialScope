@@ -2,20 +2,24 @@
  * Architecture diagram for the About page (PRD section 7.8).
  *
  * Inline SVG in the same technical-drawing language as the hero pipeline and
- * the eligibility schematics: hairline strokes, square nodes with no fills,
- * uppercase mono metadata and a single accent marker on the serving node. The
- * online request path runs left to right on the top row and continues on the
- * second row; the offline evaluation loop is a separate dashed group so it is
- * not mistaken for serving code.
+ * the eligibility schematics: hairline strokes, square nodes with an opaque
+ * surface fill, uppercase mono metadata and a single accent marker on the
+ * serving node. The online request path runs left to right on the top row and
+ * continues on the second row; the offline evaluation loop is a separate
+ * dashed group so it is not mistaken for serving code.
+ *
+ * Paint order: rules, the offline enclosure and arrows are drawn BEFORE the
+ * node groups, so opaque node boxes always cover connector ends and nothing
+ * runs through a box interior.
  *
  * Two variants are in the DOM and swapped by CSS: the full elevation for
  * desktop widths and a stacked drawing for narrow screens. The compact
  * drawing drops the detailed offline bench to one ruled note instead of
  * shrinking 9px labels to unreadability.
  *
- * Accessibility: each SVG is one image (`role="img"`) named by `aria-label`,
- * with a `<title>` as the fallback name and a `<desc>` that carries the full
- * pipeline sentence. Every box also has a visible text label.
+ * Accessibility: each SVG is one image (`role="img"`) named by `aria-label`
+ * (no `<title>` tooltip) with a `<desc>` that carries the full pipeline
+ * sentence. Every box also has a visible text label.
  */
 
 type NodeTone = 'default' | 'accent' | 'muted'
@@ -112,7 +116,6 @@ function WideArchitecture() {
       viewBox="0 0 960 540"
       xmlns="http://www.w3.org/2000/svg"
     >
-      <title>TrialScope architecture</title>
       <desc>{DIAGRAM_LABEL}</desc>
       <defs>
         <marker
@@ -128,9 +131,30 @@ function WideArchitecture() {
         </marker>
       </defs>
 
+      {/* Rules, enclosure and connectors paint before the opaque nodes. */}
       <path d="M40 42 H920" className="arch-line arch-line--faint" />
 
+      <g className="arch-offline">
+        <rect x={40} y={352} width={880} height={134} rx={0} />
+        <text x={56} y={376} className="arch-group-label">
+          Offline evaluation loop (not on the request path)
+        </text>
+      </g>
+
       {/* Online request path, row 1: registry data to parsed rules. */}
+      <Arrow d="M240 102 H268" />
+      <Arrow d="M448 102 H476" />
+      <Arrow d="M641 102 H669" />
+      {/* Parser output wraps around to the index builder on row 2. */}
+      <Arrow d="M795 140 V180 H135 V216" />
+      {/* Row 2 connectors. */}
+      <Arrow d="M230 264 H280" />
+      <Arrow d="M610 264 H670" />
+      {/* Offline evaluation connectors. */}
+      <Arrow d="M290 430 H350" dashed />
+      <Arrow d="M650 430 H590" dashed />
+
+      {/* Online request path, row 1. */}
       <DiagramNode
         x={40}
         y={64}
@@ -140,35 +164,29 @@ function WideArchitecture() {
         detail={['public registry JSONL']}
       />
       <DiagramNode
-        x={290}
+        x={268}
         y={64}
-        width={150}
+        width={180}
         height={76}
         label="Ingest"
         detail={['streaming, normalized']}
       />
       <DiagramNode
-        x={490}
+        x={476}
         y={64}
-        width={170}
+        width={165}
         height={76}
         label="Document store"
         detail={['zstd-compressed']}
       />
       <DiagramNode
-        x={710}
+        x={669}
         y={64}
-        width={210}
+        width={251}
         height={76}
         label="NLP / eligibility parser"
         detail={['criteria to rules']}
       />
-
-      <Arrow d="M240 102 H290" />
-      <Arrow d="M440 102 H490" />
-      <Arrow d="M660 102 H710" />
-      {/* Parser output wraps around to the index builder on row 2. */}
-      <Arrow d="M815 140 V180 H130 V216" />
 
       {/* Online request path, row 2: index, serving and UI. */}
       <DiagramNode
@@ -197,16 +215,7 @@ function WideArchitecture() {
         detail={['React + TypeScript']}
       />
 
-      <Arrow d="M230 264 H280" />
-      <Arrow d="M610 264 H670" />
-
       {/* Offline evaluation loop: deliberately outside the request path. */}
-      <g className="arch-offline">
-        <rect x={40} y={352} width={880} height={134} rx={0} />
-        <text x={56} y={376} className="arch-group-label">
-          Offline evaluation loop (not on the request path)
-        </text>
-      </g>
       <DiagramNode
         x={60}
         y={398}
@@ -235,16 +244,13 @@ function WideArchitecture() {
         tone="muted"
       />
 
-      <Arrow d="M290 430 H350" dashed />
-      <Arrow d="M650 430 H590" dashed />
-
-      <path d="M40 508 H920" className="arch-line arch-line--faint" />
+      <path d="M40 500 H920" className="arch-line arch-line--faint" />
       <g className="arch-titleblock">
-        <rect x={700} y={510} width={220} height={24} />
-        <text x={710} y={520} className="arch-detail">
+        <rect x={700} y={502} width={220} height={34} />
+        <text x={710} y={516} className="arch-detail">
           TRIALSCOPE · SYSTEM
         </text>
-        <text x={710} y={530} className="arch-detail">
+        <text x={710} y={528} className="arch-detail">
           SNAPSHOT 2026-12-06
         </text>
       </g>
@@ -262,7 +268,6 @@ function NarrowArchitecture() {
       viewBox="0 0 360 566"
       xmlns="http://www.w3.org/2000/svg"
     >
-      <title>TrialScope architecture, compact</title>
       <desc>{COMPACT_LABEL}</desc>
       <defs>
         <marker
@@ -278,12 +283,16 @@ function NarrowArchitecture() {
         </marker>
       </defs>
 
+      {/* Connectors before the opaque node boxes. */}
       <path d="M26 44 V548" className="arch-line arch-line--faint" />
       {[46, 116, 186, 256, 326, 396, 466].map((y) => (
-        <path
-          key={`rail-${y}`}
-          d={`M18 ${y} H34`}
-          className="arch-line"
+        <path key={`rail-${y}`} d={`M18 ${y} H34`} className="arch-line" />
+      ))}
+      {[74, 144, 214, 284, 354, 424].map((y) => (
+        <Arrow
+          key={`flow-${y}`}
+          d={`M180 ${y} V${y + 8}`}
+          markerId="arch-arrowhead-compact"
         />
       ))}
 
@@ -344,14 +353,6 @@ function NarrowArchitecture() {
         label="Web UI"
         detail={['React + TypeScript']}
       />
-
-      {[74, 144, 214, 284, 354, 424].map((y) => (
-        <Arrow
-          key={`flow-${y}`}
-          d={`M180 ${y} V${y + 8}`}
-          markerId="arch-arrowhead-compact"
-        />
-      ))}
 
       <g className="arch-offline">
         <rect x={44} y={510} width={272} height={36} rx={0} />

@@ -11,9 +11,7 @@ describe('ArchitectureDiagram', () => {
     expect(svg).not.toBeNull()
     expect(svg).toHaveAttribute('role', 'img')
     expect(svg).toHaveAccessibleName(/ClinicalTrials\.gov/)
-    expect(svg!.querySelector('title')?.textContent).toBe(
-      'TrialScope architecture',
-    )
+    expect(svg!.querySelector('title')).toBeNull()
     const desc = svg!.querySelector('desc')?.textContent ?? ''
     expect(desc).toMatch(/ClinicalTrials\.gov/)
     expect(desc).toMatch(/offline/i)
@@ -58,7 +56,8 @@ describe('ArchitectureDiagram', () => {
 
     expect(narrow).not.toBeNull()
     expect(narrow).toHaveAttribute('role', 'img')
-    expect(narrow!.querySelector('title')).toHaveTextContent(/compact/i)
+    expect(narrow).toHaveAccessibleName(/compact/i)
+    expect(narrow!.querySelector('title')).toBeNull()
     expect(narrow!.querySelectorAll('.arch-node')).toHaveLength(7)
     expect(narrow!.querySelectorAll('.arch-arrow')).toHaveLength(6)
     expect(narrow).toHaveTextContent('Query server')

@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { EligibleCriterion } from '../api'
@@ -23,6 +26,11 @@ const criteria: EligibleCriterion[] = [
   },
 ]
 
+const appCss = readFileSync(
+  join(dirname(fileURLToPath(import.meta.url)), '../App.css'),
+  'utf8',
+)
+
 afterEach(() => {
   delete document.documentElement.dataset.theme
 })
@@ -36,20 +44,20 @@ describe('CriteriaSchematic', () => {
 
     for (const diagram of diagrams) {
       expect(diagram).toHaveAttribute('role', 'img')
-      expect(diagram.querySelector('title')?.textContent).toBeTruthy()
+      expect(diagram).toHaveAccessibleName(/Parsed eligibility criteria/i)
+      // No <title>: browsers render it as a tooltip over the drawing.
+      expect(diagram.querySelector('title')).toBeNull()
       expect(diagram.querySelector('desc')?.textContent).toMatch(/2 criteria/i)
     }
 
     const wide = container.querySelector('.criteria--wide')!
-    expect(wide.querySelector('title')).toHaveTextContent(
-      'Parsed eligibility criteria',
-    )
+    expect(wide).toHaveAccessibleName('Parsed eligibility criteria')
     expect(wide).toHaveTextContent('2 criteria')
     expect(wide).toHaveTextContent('1 INCLUSION · 1 EXCLUSION')
     expect(wide).toHaveTextContent('ONE ROW PER CRITERION')
 
     const narrow = container.querySelector('.criteria--narrow')!
-    expect(narrow.querySelector('title')).toHaveTextContent(/compact/i)
+    expect(narrow).toHaveAccessibleName(/compact/i)
     expect(narrow).toHaveTextContent('2 criteria')
     expect(narrow).toHaveTextContent('1 INCLUSION · 1 EXCLUSION')
   })
@@ -72,6 +80,85 @@ describe('CriteriaSchematic', () => {
         expect(stage).not.toHaveAttribute('role')
         expect(stage.querySelector('a, button')).toBeNull()
       }
+    }
+  })
+
+  it('fills every stage box opaquely and paints connectors before the stages', () => {
+    expect(appCss).toMatch(
+      /\.elig-node rect,\s*\nrect\.elig-node\s*\{[^}]*fill:\s*var\(--color-schematic-surface\)/s,
+    )
+    const { container } = render(<CriteriaSchematic criteria={criteria} />)
+
+    for (const diagram of container.querySelectorAll('svg.criteria-diagram')) {
+      const descendants = Array.from(diagram.querySelectorAll('*'))
+      const firstStage = descendants.findIndex((el) =>
+        el.matches('g.criteria-stage'),
+      )
+      expect(firstStage).toBeGreaterThan(0)
+      const connectors = descendants.filter((el) =>
+        el.matches('g.schematic-line, path.schematic-tick'),
+      )
+      expect(connectors.length).toBeGreaterThan(0)
+      for (const connector of connectors) {
+        expect(descendants.indexOf(connector)).toBeLessThan(firstStage)
+      }
+
+      const rects = Array.from(
+        diagram.querySelectorAll('.elig-node rect, rect.elig-node'),
+      )
+      expect(rects).toHaveLength(4)
+      for (const rect of rects) {
+        expect(
+          rect.closest('.elig-node') !== null ||
+            rect.classList.contains('elig-node'),
+        ).toBe(true)
+      }
+    }
+  })
+
+  it('aligns stages and keeps every label inside its box', () => {
+    const { container } = render(<CriteriaSchematic criteria={criteria} />)
+
+    for (const [variant, diagram] of [
+      ['wide', container.querySelector('.criteria--wide')!],
+      ['narrow', container.querySelector('.criteria--narrow')!],
+    ] as const) {
+      const stages = Array.from(diagram.querySelectorAll('g.criteria-stage'))
+      expect(stages).toHaveLength(4)
+      const rects = stages.map(
+        (stage) => stage.querySelector('.elig-node rect') as SVGRectElement,
+      )
+      const boxes = rects.map((rect) => ({
+        x: Number(rect.getAttribute('x')),
+        y: Number(rect.getAttribute('y')),
+        width: Number(rect.getAttribute('width')),
+        height: Number(rect.getAttribute('height')),
+      }))
+      if (variant === 'wide') {
+        expect(new Set(boxes.map((box) => box.y)).size).toBe(1)
+        expect(new Set(boxes.map((box) => box.height)).size).toBe(1)
+      } else {
+        expect(new Set(boxes.map((box) => box.x)).size).toBe(1)
+        expect(new Set(boxes.map((box) => box.width)).size).toBe(1)
+        expect(new Set(boxes.map((box) => box.height)).size).toBe(1)
+      }
+
+      stages.forEach((stage, index) => {
+        const box = boxes[index]
+        const right = box.x + box.width
+        const bottom = box.y + box.height
+        for (const text of Array.from(stage.querySelectorAll('text'))) {
+          const content = (text.textContent ?? '').trim()
+          const x = Number(text.getAttribute('x'))
+          const y = Number(text.getAttribute('y'))
+          const size = text.classList.contains('schematic-name') ? 15 : 10
+          const estimate = size * 0.62 * content.length
+          expect(x + estimate, `${variant}: ${content}`).toBeLessThanOrEqual(
+            right - 10,
+          )
+          expect(y, `${variant}: ${content}`).toBeLessThanOrEqual(bottom - 8)
+        }
+      })
     }
   })
 

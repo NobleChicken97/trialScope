@@ -107,7 +107,8 @@ describe('TrialDetail eligibility schematic', () => {
     expect(diagrams).toHaveLength(2)
     for (const diagram of diagrams) {
       expect(diagram).toHaveAttribute('role', 'img')
-      expect(diagram.querySelector('title')?.textContent).toBeTruthy()
+      expect(diagram).toHaveAccessibleName(/Parsed eligibility criteria/i)
+      expect(diagram.querySelector('title')).toBeNull()
       expect(diagram.querySelector('desc')?.textContent).toMatch(/2 criteria/i)
     }
 

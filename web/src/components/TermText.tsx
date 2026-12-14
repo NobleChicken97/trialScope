@@ -18,6 +18,12 @@ interface TermTextProps {
   onSelect: (term: ReferenceTerm, trigger: HTMLButtonElement) => void
   /** Id of the term whose panel is open, so one row shows its state. */
   activeId?: string | null
+  /**
+   * Ids of the terms that are key for this trial (the KEY TERMS chips).
+   * Those keep a visible dotted underline at rest so the critical words stand
+   * out; every other term stays clickable but underlines only on hover/focus.
+   */
+  emphasisIds?: readonly string[]
 }
 
 /** Plain text with a button for every recognized term. */
@@ -25,10 +31,15 @@ export function TermText({
   text,
   onSelect,
   activeId = null,
+  emphasisIds,
 }: TermTextProps) {
   // The registry text is now matched in every raw segment too, so cache the
   // scan per text: opening the reference panel re-renders the sheet.
   const matches = useMemo(() => findReferenceTerms(text), [text])
+  const emphasised = useMemo(
+    () => new Set(emphasisIds ?? []),
+    [emphasisIds],
+  )
   if (matches.length === 0) return <>{text}</>
 
   const nodes: ReactNode[] = []
@@ -36,11 +47,12 @@ export function TermText({
   for (const match of matches) {
     if (match.start > cursor) nodes.push(text.slice(cursor, match.start))
     const selected = activeId === match.term.id
+    const key = emphasised.has(match.term.id)
     nodes.push(
       <button
         key={`${match.term.id}-${match.start}`}
         type="button"
-        className="term-link"
+        className={key ? 'term-link term-link--key' : 'term-link'}
         data-term={match.term.id}
         aria-label={`Open reference: ${match.term.label}`}
         aria-expanded={selected}

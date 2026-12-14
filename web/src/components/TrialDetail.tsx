@@ -167,6 +167,9 @@ function EligibilitySchematic({
   const parsedTerms = referenceTermsInTexts(
     parsed.map((criterion) => criterion.text),
   )
+  // The key terms keep the underline at rest; every other term underlines on
+  // hover/focus only.
+  const keyTermIds = parsedTerms.map((term) => term.id)
   return (
     <div className="trial-eligibility">
       <CriteriaSchematic criteria={parsed} />
@@ -195,6 +198,7 @@ function EligibilitySchematic({
                     text={segment.text}
                     onSelect={onSelectTerm}
                     activeId={selectedTermId}
+                    emphasisIds={keyTermIds}
                   />
                 </Fragment>
               ) : (
@@ -207,6 +211,7 @@ function EligibilitySchematic({
                     text={segment.text}
                     onSelect={onSelectTerm}
                     activeId={selectedTermId}
+                    emphasisIds={keyTermIds}
                   />
                   <sup className="criterion-marker" aria-hidden="true">
                     {String(segment.criterion).padStart(2, '0')}
@@ -266,6 +271,7 @@ function EligibilitySchematic({
                       text={criterion.text}
                       onSelect={onSelectTerm}
                       activeId={selectedTermId}
+                      emphasisIds={keyTermIds}
                     />
                   </p>
                 </div>

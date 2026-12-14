@@ -8,8 +8,7 @@ import { describe, expect, it } from 'vitest'
  *
  * jsdom cannot compute layout, so the editorial and schematic rules are
  * asserted against the shipped stylesheet, the same way the T3-T5 layout tests
- * cover their pages: ruled sections, mono figures, hairline nodes with no
- * fills, and a stats strip that is never a card.
+ * cover their pages: ruled sections, mono figures, opaque hairline nodes, and a stats strip that is never a card.
  */
 const here = dirname(fileURLToPath(import.meta.url))
 const appCss = readFileSync(join(here, '../App.css'), 'utf8')
@@ -57,9 +56,9 @@ describe('about page layout contracts', () => {
     )
   })
 
-  it('draws architecture nodes as unfilled hairline boxes in mono', () => {
+  it('draws architecture nodes as opaque hairline boxes in mono', () => {
     expect(appCss).toMatch(
-      /\.architecture-diagram \.arch-node > rect:first-child\s*\{[^}]*fill:\s*none/s,
+      /\.architecture-diagram \.arch-node > rect:first-child\s*\{[^}]*fill:\s*var\(--color-schematic-surface\)/s,
     )
     expect(appCss).toMatch(
       /\.architecture-diagram \.arch-node > rect:first-child\s*\{[^}]*stroke-width:\s*var\(--schematic-stroke\)/s,

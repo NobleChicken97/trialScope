@@ -84,7 +84,7 @@ describe('Hero', () => {
     expect(onSearch).toHaveBeenCalledTimes(1)
   })
 
-  it('draws the pipeline as a real labelled SVG with a title and desc', () => {
+  it('draws the pipeline as a real labelled SVG with an accessible name and desc', () => {
     const { container } = renderHero()
 
     const diagrams = container.querySelectorAll('.pipeline-diagram')
@@ -92,21 +92,20 @@ describe('Hero', () => {
 
     for (const diagram of diagrams) {
       expect(diagram).toHaveAttribute('role', 'img')
-      expect(diagram.querySelector('title')?.textContent).toBeTruthy()
+      expect(diagram).toHaveAccessibleName(/TrialScope query pipeline/i)
+      expect(diagram.querySelector('title')).toBeNull()
       expect(diagram.querySelector('desc')?.textContent).toMatch(/index/i)
     }
 
     const wide = container.querySelector('.pipeline--wide')!
-    expect(wide.querySelector('title')).toHaveTextContent(
-      'TrialScope query pipeline',
-    )
+    expect(wide).toHaveAccessibleName('TrialScope query pipeline')
     expect(wide.querySelector('.pipeline-fine')).not.toBeNull()
     expect(wide.querySelectorAll('text').length).toBeGreaterThan(10)
 
     const narrow = container.querySelector('.pipeline--narrow')!
     // Fine print is omitted, not shrunk, on the compact drawing.
     expect(narrow.querySelector('.pipeline-fine')).toBeNull()
-    expect(narrow.querySelector('title')).toHaveTextContent(/compact/i)
+    expect(narrow).toHaveAccessibleName(/compact/i)
   })
 
   it.each(['dark', 'light'] as const)(

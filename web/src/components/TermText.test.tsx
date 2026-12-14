@@ -98,4 +98,23 @@ describe('TermText', () => {
     await user.keyboard('{Enter}')
     expect(onSelect).toHaveBeenCalledWith(cancer, button)
   })
+
+  it('marks only the key terms as underlined at rest', () => {
+    render(
+      <TermText
+        text="Breast cancer with diabetes"
+        onSelect={vi.fn()}
+        emphasisIds={['diabetes']}
+      />,
+    )
+
+    const diabetes = screen.getByRole('button', {
+      name: 'Open reference: Diabetes',
+    })
+    expect(diabetes.className).toContain('term-link--key')
+    const cancerButton = screen.getByRole('button', {
+      name: 'Open reference: Cancer',
+    })
+    expect(cancerButton.className).toBe('term-link')
+  })
 })

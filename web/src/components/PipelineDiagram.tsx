@@ -11,10 +11,11 @@
  * - `--narrow`: a stacked section drawing for phones; fine print is omitted
  *   rather than shrunk, so every label stays legible at 360px.
  *
- * Accessibility: each SVG is one image with `role="img"`, a `<title>` (the
- * accessible name) and a `<desc>` (the longer explanation). Geometry is
- * `aria-hidden` through the image role itself, and no marker ids are used, so
- * the two variants can coexist in the DOM without duplicate-id conflicts.
+ * Accessibility: each SVG is one image with `role="img"`, an `aria-label`
+ * (the accessible name; no `<title>`, which browsers render as a hover
+ * tooltip) and a `<desc>` (the longer explanation). Geometry is `aria-hidden`
+ * through the image role itself, and no marker ids are used, so the two
+ * variants can coexist in the DOM without duplicate-id conflicts.
  */
 
 /** Inverted-index post heights, in drawing units; one post is accent-filled. */
@@ -118,9 +119,9 @@ function WideDiagram() {
       className="pipeline-diagram pipeline--wide"
       viewBox="0 0 1160 306"
       role="img"
+      aria-label={WIDE_TITLE}
       xmlns="http://www.w3.org/2000/svg"
     >
-      <title>{WIDE_TITLE}</title>
       <desc>{WIDE_DESC}</desc>
 
       {/* Stage 01: records as a stack of sheets standing on the ground line. */}
@@ -260,9 +261,9 @@ function NarrowDiagram() {
       className="pipeline-diagram pipeline--narrow"
       viewBox="0 0 360 540"
       role="img"
+      aria-label={NARROW_TITLE}
       xmlns="http://www.w3.org/2000/svg"
     >
-      <title>{NARROW_TITLE}</title>
       <desc>{NARROW_DESC}</desc>
 
       {/* Datum rail on the left, with a tick at each stage base. */}

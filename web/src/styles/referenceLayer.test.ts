@@ -55,7 +55,7 @@ describe('T11 reference layer contracts', () => {
   it('keeps the inline term as text that underlines on hover, never a filled control', () => {
     const termLink = t11Css.slice(
       t11Css.indexOf('.term-link {'),
-      t11Css.indexOf('.term-link::after'),
+      t11Css.indexOf('.term-link--key'),
     )
     expect(termLink).toContain('display: inline')
     expect(termLink).toContain('background: none')
@@ -64,6 +64,16 @@ describe('T11 reference layer contracts', () => {
     expect(termLink).toContain('text-decoration-line: none')
     expect(termLink).not.toContain('text-decoration-style: dotted')
     expect(termLink).not.toContain('padding: 0.55rem')
+
+    // Key terms are the exception: they keep the dotted underline at rest so
+    // the words the criteria turn on stay visibly marked.
+    const keyTerm = t11Css.slice(
+      t11Css.indexOf('.term-link--key'),
+      t11Css.indexOf('.term-link::after'),
+    )
+    expect(keyTerm).toContain('text-decoration-line: underline')
+    expect(keyTerm).toContain('text-decoration-style: dotted')
+    expect(keyTerm).toContain('text-decoration-color: var(--color-accent)')
 
     const hover = t11Css.slice(
       t11Css.indexOf('.term-link:hover'),

@@ -3175,9 +3175,9 @@ details.outcome-description > summary {
 }
 
 /* Only the serving node is accent-marked, and only by its small square:
-   node rectangles stay unfilled and hairline-stroked. */
+   node rectangles carry the opaque schematic surface and a hairline stroke. */
 .architecture-diagram .arch-node > rect:first-child {
-  fill: none;
+  fill: var(--color-schematic-surface);
   stroke: var(--color-border-strong);
   stroke-width: var(--schematic-stroke);
 }
@@ -3218,7 +3218,7 @@ details.outcome-description > summary {
 }
 
 .architecture-diagram .arch-offline rect {
-  fill: none;
+  fill: var(--color-schematic-surface);
   stroke: var(--color-border);
   stroke-width: var(--schematic-stroke);
   stroke-dasharray: 5 5;
@@ -3233,7 +3233,7 @@ details.outcome-description > summary {
 }
 
 .architecture-diagram .arch-titleblock rect {
-  fill: none;
+  fill: var(--color-schematic-surface);
   stroke: var(--color-border);
   stroke-width: var(--schematic-stroke);
 }
@@ -3733,11 +3733,12 @@ details.outcome-description > summary {
   stroke-width: var(--schematic-stroke);
 }
 
-/* Shared unfilled node box. */
+/* Shared opaque node box: the surface fill keeps connectors painted behind
+   the stage groups from showing through a box or a zoomed stage. */
 
 .elig-node rect,
 rect.elig-node {
-  fill: none;
+  fill: var(--color-schematic-surface);
   stroke: var(--color-border-strong);
   stroke-width: var(--schematic-stroke);
 }
@@ -4298,6 +4299,16 @@ details[open] > summary::after {
   text-underline-offset: 0.18em;
 }
 
+/* Key terms — the words the parsed criteria actually turn on — keep a dotted
+   underline at rest so the critical terms are visibly marked. Other terms stay
+   clickable and underline on hover/focus only. */
+.term-link--key {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 1px;
+  text-decoration-color: var(--color-accent);
+}
+
 /* A ~30px hit area around an inline word without moving the line box: the
    pseudo-element is out of flow, so text and leading do not shift. */
 .term-link::after {
@@ -4505,16 +4516,16 @@ details[open] > summary::after {
 /* FIG. 03 stage hover. Each stage is one group; the pointer lifts the whole
    group. Geometry stays fixed (transform only), so nothing reflows. Both
    drawings lift 1.35x — enough to read the labels — and the viewBoxes carry
-   margins on every side so the lifted edge stage is never clipped. The
-   connectors paint above the unfilled stage boxes. */
+   margins on every side so the lifted edge stage is never clipped. Connectors
+   paint BEFORE the stage groups and every stage box is opaque, so a lifted
+   stage covers its neighbours and its connectors cleanly. */
 .criteria-stage {
   transform-box: fill-box;
   transform-origin: center;
 }
 
-/* `fill: none` makes the box interior transparent to hit-testing; `all`
-   lets the whole stage box, not just its text and hairline, receive the
-   pointer. */
+/* The whole stage box, not just its text and hairline, receives the
+   pointer so the stage lifts from anywhere inside the rectangle. */
 .criteria-stage .elig-node rect {
   pointer-events: all;
 }

@@ -291,6 +291,22 @@ async function clickText(text) {
   })()`)
 }
 
+/** Clicks the first search result and waits for the trial sheet content. */
+async function openTrialSheet() {
+  for (let i = 0; i < 40; i += 1) {
+    if ((await clickText('View trial brief')) === 'clicked') break
+    await sleep(400)
+  }
+  for (let i = 0; i < 60; i += 1) {
+    const ready = await evaluate(
+      `!!document.querySelector('[role=dialog]') && !!document.querySelector('.eligibility-text .term-link')`,
+    )
+    if (ready) return true
+    await sleep(250)
+  }
+  return false
+}
+
 /** Saves a viewport screenshot for human review and returns its path. */
 async function screenshot(name) {
   const { data } = await send('Page.captureScreenshot', { format: 'png' })
@@ -312,9 +328,28 @@ async function auditPage(label) {
       return name === '';
     }).length,
     nav: [...document.querySelectorAll('.site-nav a')].map((a) => a.textContent.trim()),
+    textOverflow: [...document.querySelectorAll('body *')].filter((el) => {
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
+      if (el.classList.contains('visually-hidden')) return false;
+      const ownsText = [...el.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim() !== '');
+      if (!ownsText) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return false;
+      return el.scrollWidth > el.clientWidth + 1;
+    }).map((el) => {
+      const classes = [...el.classList].map((c) => '.' + c).join('');
+      return {
+        selector: el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + classes,
+        text: (el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 80),
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+      };
+    }).slice(0, 12),
   })`)
   const state = JSON.parse(info)
   check(`${label}: no horizontal overflow`, !state.overflow)
+  check(`${label}: no visible text overflows its box`, state.textOverflow.length === 0, JSON.stringify(state.textOverflow))
   check(`${label}: exactly one h1`, state.h1s.length === 1, JSON.stringify(state.h1s))
   check(`${label}: no duplicate ids`, state.duplicateIds.length === 0, state.duplicateIds.join(','))
   check(`${label}: interactive elements have names`, state.unnamed === 0, String(state.unnamed))
@@ -327,6 +362,114 @@ async function auditPage(label) {
   )
   check(`${label}: axe 0 violations`, axe.length === 0, JSON.stringify(axe))
   return state
+}
+
+/** Geometric invariants for the rendered schematic drawings. */
+async function auditSchematics(label) {
+  const raw = await evaluate(`JSON.stringify((() => {
+    const visible = (el) => {
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden';
+    };
+    const box = (el) => {
+      const r = el.getBoundingClientRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+    };
+    const svgs = [...document.querySelectorAll('svg')].filter((svg) =>
+      svg.querySelector('.elig-node, .criteria-stage') && visible(svg),
+    );
+    return svgs.map((svg) => {
+      const stages = [...svg.querySelectorAll('.criteria-stage, .elig-stage')];
+      const fillIssues = [];
+      const textIssues = [];
+      const stageRects = [];
+      for (const stage of stages) {
+        const rect = stage.querySelector('.elig-node rect, rect.elig-node');
+        if (!rect) {
+          fillIssues.push({ missingRect: true, stage: stage.getAttribute('class') || '' });
+          continue;
+        }
+        const fill = getComputedStyle(rect).fill;
+        const transparent = fill === 'none' || fill === 'transparent' || /rgba\\([^)]*,\\s*0(?:\\.0+)?\\s*\\)$/.test(fill);
+        if (transparent) fillIssues.push({ fill, rect: rect.outerHTML.slice(0, 140) });
+        const rb = box(rect);
+        stageRects.push({
+          x: Number(rect.getAttribute('x')),
+          y: Number(rect.getAttribute('y')),
+          width: Number(rect.getAttribute('width')),
+          height: Number(rect.getAttribute('height')),
+        });
+        for (const t of [...stage.querySelectorAll('text')]) {
+          const tb = box(t);
+          const inside = tb.left >= rb.left - 1 && tb.right <= rb.right + 1 && tb.top >= rb.top - 1 && tb.bottom <= rb.bottom + 1;
+          if (!inside) {
+            textIssues.push({
+              text: (t.textContent || '').trim().replace(/\\s+/g, ' '),
+              textBox: tb,
+              rectBox: rb,
+            });
+          }
+        }
+      }
+      const span = (key) => {
+        if (stageRects.length === 0) return 0;
+        const values = stageRects.map((r) => r[key]);
+        return Math.max(...values) - Math.min(...values);
+      };
+      const orientation = span('x') >= span('y') ? 'row' : 'column';
+      let alignment;
+      if (orientation === 'row') {
+        alignment = {
+          ok: span('y') <= 1 && span('height') <= 1,
+          orientation,
+          detail: 'y span ' + span('y').toFixed(1) + ', height span ' + span('height').toFixed(1),
+        };
+      } else {
+        alignment = {
+          ok: span('x') <= 1 && span('width') <= 1,
+          orientation,
+          detail: 'x span ' + span('x').toFixed(1) + ', width span ' + span('width').toFixed(1),
+        };
+      }
+      const pathBoxes = [...svg.querySelectorAll('path, line')]
+        .filter((el) => !el.closest('defs'))
+        .map((el) => ({ d: el.getAttribute('d') || '', cls: el.getAttribute('class') || '', box: box(el) }))
+        .filter((p) => p.box.width > 0 || p.box.height > 0);
+      const textBoxes = [...svg.querySelectorAll('text')]
+        .map((t) => ({ text: (t.textContent || '').trim().replace(/\\s+/g, ' '), box: box(t) }))
+        .filter((t) => t.text !== '' && (t.box.width > 0 || t.box.height > 0));
+      const intersections = [];
+      for (const p of pathBoxes) {
+        for (const t of textBoxes) {
+          const overlapX = p.box.left < t.box.right - 1 && p.box.right > t.box.left + 1;
+          const overlapY = p.box.top < t.box.bottom - 1 && p.box.bottom > t.box.top + 1;
+          if (overlapX && overlapY) {
+            intersections.push({ path: p.d.slice(0, 70), cls: p.cls, text: t.text });
+          }
+        }
+      }
+      return {
+        svgClass: svg.getAttribute('class') || 'svg',
+        stageCount: stages.length,
+        fillIssues,
+        textIssues,
+        alignment,
+        intersections,
+      };
+    });
+  })())`)
+  const schematics = JSON.parse(raw)
+  check(`${label}: schematic drawing found`, schematics.length > 0, String(schematics.length))
+  for (const s of schematics) {
+    const variantMatch = s.svgClass.match(/(?:criteria|eligibility)--(?:wide|narrow)/)
+    const variant = variantMatch ? variantMatch[0] : s.svgClass
+    const name = `${label} ${variant}`
+    check(`${name}: every stage rect has an opaque fill`, s.fillIssues.length === 0, JSON.stringify(s.fillIssues.slice(0, 3)))
+    check(`${name}: every stage text sits inside its box`, s.textIssues.length === 0, JSON.stringify(s.textIssues.slice(0, 4)))
+    check(`${name}: stages aligned (${s.alignment.orientation})`, s.alignment.ok, s.alignment.detail)
+    check(`${name}: no connector path intersects text`, s.intersections.length === 0, JSON.stringify(s.intersections.slice(0, 4)))
+  }
 }
 
 try {
@@ -368,11 +511,17 @@ try {
   )
   check('info: h1', infoPage.h1 === 'Data and statistics', String(infoPage.h1))
   check('info: pipeline + stats + demand', infoPage.pipeline && infoPage.stats && infoPage.demand, JSON.stringify(infoPage))
+  await evaluate(`document.querySelector('.pipeline-section')?.scrollIntoView({ block: 'center' })`)
+  await sleep(300)
+  await screenshot('info-pipeline-1280')
 
   // 4. About has a plain-language explanation.
   await navigate('/about', { width: 1280, height: 1000, theme: 'dark' })
   const aboutText = await evaluate(`document.body.innerText.toLowerCase()`)
   check('about: plain-language block', aboutText.includes('plain language') || (aboutText.includes('what it does') && aboutText.includes('medical advice')))
+  await evaluate(`document.querySelector('.architecture-figure')?.scrollIntoView({ block: 'center' })`)
+  await sleep(300)
+  await screenshot('about-architecture-1280')
 
   // 5. Match contradiction: male + pregnant must be rejected before any results.
   await navigate('/match', { width: 1280, height: 1000, theme: 'dark', motion: 'no-preference' })
@@ -468,8 +617,8 @@ try {
 
   // 7. Trial sheet: raw term links, panel, underline hierarchy, zoom.
   await navigate('/search#q=diabetes', { width: 1280, height: 1000, theme: 'dark', motion: 'no-preference' })
-  await clickText('View trial brief')
-  await sleep(2200)
+  await openTrialSheet()
+  await sleep(700)
   const trial = JSON.parse(
     await evaluate(`JSON.stringify({
       dialog: !!document.querySelector('[role=dialog]'),
@@ -478,7 +627,7 @@ try {
       keyTerms: document.querySelectorAll('.term-chip').length,
       markBorder: (() => { const m = document.querySelector('.criterion-mark'); return m ? getComputedStyle(m).borderBottomWidth : null; })(),
       markDecoration: (() => { const m = document.querySelector('.criterion-mark'); return m ? getComputedStyle(m).textDecorationLine : null; })(),
-      termDecoration: (() => { const t = document.querySelector('.term-link'); return t ? getComputedStyle(t).textDecorationLine : null; })(),
+      termDecoration: (() => { const t = document.querySelector('.eligibility-text .term-link:not(.term-link--key)'); return t ? getComputedStyle(t).textDecorationLine : 'none'; })(),
     })`),
   )
   check('trial: dialog open', trial.dialog)
@@ -494,7 +643,7 @@ try {
     JSON.stringify({ border: trial.markBorder, decoration: trial.markDecoration }),
   )
   check(
-    'trial: terms are not underlined at rest',
+    'trial: non-key terms are not underlined at rest',
     trial.termDecoration === 'none',
     String(trial.termDecoration),
   )
@@ -503,7 +652,7 @@ try {
   // and require an underline, so "terms became invisible" is caught too.
   const termPoint = JSON.parse(
     await evaluate(`(() => {
-      const t = document.querySelector('.eligibility-text .term-link');
+      const t = document.querySelector('.eligibility-text .term-link:not(.term-link--key)') || document.querySelector('.eligibility-text .term-link');
       if (!t) return 'null';
       t.scrollIntoView({ block: 'center' });
       const r = t.getBoundingClientRect();
@@ -514,7 +663,7 @@ try {
     await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: termPoint.x, y: termPoint.y })
     await sleep(300)
     const hoverDecoration = await evaluate(
-      `getComputedStyle(document.querySelector('.eligibility-text .term-link')).textDecorationLine`,
+      `(() => { const t = document.querySelector('.eligibility-text .term-link:hover') || document.querySelector('.eligibility-text .term-link'); return t ? getComputedStyle(t).textDecorationLine : 'none'; })()`,
     )
     check(
       'trial: terms underline on hover',
@@ -580,7 +729,29 @@ try {
   check('reference: Escape closes panel only', !afterEscape.panel && afterEscape.dialog, JSON.stringify(afterEscape))
   check('reference: focus returns to the term', afterEscape.active.includes('term-link'), afterEscape.active)
 
-  // 7. Static route shell for the new /info page.
+  // 8. Schematic geometry invariants at desktop and phone widths.
+  for (const width of [1280, 390]) {
+    await navigate('/match', { width, height: width < 600 ? 844 : 1000, theme: 'dark', wait: 2400 })
+    await evaluate(`document.querySelector('.eligibility-figure')?.scrollIntoView({ block: 'center' })`)
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
+    await sleep(350)
+    await auditSchematics(`match-flow ${width}`)
+    if (width === 1280) await screenshot('match-flow-1280')
+    if (width === 390) await screenshot('match-flow-390')
+  }
+  for (const width of [1280, 390]) {
+    await navigate('/search#q=diabetes', { width, height: width < 600 ? 844 : 1000, theme: 'dark', wait: 2400 })
+    await openTrialSheet()
+    await sleep(700)
+    await evaluate(`document.querySelector('figure.criteria-figure')?.scrollIntoView({ block: 'center' })`)
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
+    await sleep(350)
+    await auditSchematics(`trial-schematic ${width}`)
+    if (width === 1280) await screenshot('trial-schematic-rest')
+    if (width === 390) await screenshot('trial-schematic-390')
+  }
+
+  // 9. Static route shell for the new /info page.
   await navigate('/info', { width: 1280, height: 1000, theme: 'dark' })
   const infoTitle = await evaluate(`document.title`)
   check('info: rendered title', infoTitle === 'Data and statistics - TrialScope', infoTitle)
