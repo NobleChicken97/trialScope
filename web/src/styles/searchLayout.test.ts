@@ -22,7 +22,7 @@ describe('search page layout contracts', () => {
       /\.search-layout\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s,
     )
     expect(indexCss).toMatch(
-      /\.filter-grid\s*\{[^}]*scroll-snap-type:\s*x mandatory/s,
+      /\.filter-grid\s*\{[^}]*scroll-snap-type:\s*x proximity/s,
     )
     expect(indexCss).toMatch(/\.filter\s*\{[^}]*scroll-snap-align:\s*start/s)
     expect(indexCss).toMatch(/\.filter\s*\{[^}]*flex:\s*0 0 11rem/s)
@@ -42,7 +42,10 @@ describe('search page layout contracts', () => {
     )
     expect(appCss).toMatch(/\.result-card\s*\{[^}]*box-shadow:\s*none/s)
     expect(appCss).toMatch(/\.result-card\s*\{[^}]*border-radius:\s*0/s)
-    expect(appCss).toMatch(/\.result-title\s*\{[^}]*-webkit-line-clamp:\s*2/s)
+    // Titles wrap in full: clipping a study name is a content defect, not a
+    // scannability feature.
+    expect(appCss).not.toMatch(/\.result-title\s*\{[^}]*-webkit-line-clamp/s)
+    expect(appCss).toMatch(/\.result-title\s*\{[^}]*overflow-wrap:\s*anywhere/s)
     expect(appCss).toMatch(
       /\.result-card\s*\{[^}]*grid-template-columns:\s*8\.5rem minmax\(0, 1fr\)/s,
     )

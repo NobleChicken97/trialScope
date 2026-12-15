@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TrialRecord } from '../api'
@@ -234,6 +234,7 @@ describe('TrialDetail states and footer', () => {
     render(<TrialDetail nctId="NCT99999999" onClose={vi.fn()} />)
 
     const alert = await screen.findByRole('alert')
+    await waitFor(() => expect(alert).toHaveFocus())
     expect(alert).toHaveTextContent('Record not found')
     expect(alert).toHaveTextContent('unknown trial: NCT99999999')
     expect(alert).toHaveTextContent('NCT99999999')
@@ -255,6 +256,7 @@ describe('TrialDetail states and footer', () => {
     render(<TrialDetail nctId="NCT01234567" onClose={vi.fn()} />)
 
     const alert = await screen.findByRole('alert')
+    await waitFor(() => expect(alert).toHaveFocus())
     // A 5xx is not a reader-facing message: the server's phrasing ("index
     // unavailable") is replaced by one sentence that says what to do next.
     expect(alert).toHaveTextContent(/having trouble right now \(HTTP 503\)/i)

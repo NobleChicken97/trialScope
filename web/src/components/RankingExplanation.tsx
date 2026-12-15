@@ -131,8 +131,10 @@ export function RankingExplanation({
         </button>
       </div>
 
-      {open && (
-        <div id={panelId} className="ranking-explanation__panel">
+      {/* The panel stays in the DOM while collapsed so aria-controls always
+          names an existing element; `hidden` removes it from layout and the
+          accessibility tree until the disclosure opens. */}
+      <div id={panelId} className="ranking-explanation__panel" hidden={!open}>
           <div
             className="ranking-explanation__table-wrap"
             role="region"
@@ -237,13 +239,14 @@ export function RankingExplanation({
             </section>
           )}
 
-          <p className="ranking-explanation__note">
-            {reranker
-              ? "Each row is one term's BM25F score in one field; these contributions add up to the retrieval score, which the reranker rescores. A concept-expansion term is weighted half."
-              : "Each row is one term's BM25F score in one field; the contributions add up to the result's score. A concept-expansion term is weighted half."}
-          </p>
-        </div>
-      )}
+          {open && (
+            <p className="ranking-explanation__note">
+              {reranker
+                ? "Each row is one term's BM25F score in one field; these contributions add up to the retrieval score, which the reranker rescores. A concept-expansion term is weighted half."
+                : "Each row is one term's BM25F score in one field; the contributions add up to the result's score. A concept-expansion term is weighted half."}
+            </p>
+          )}
+      </div>
     </section>
   )
 }

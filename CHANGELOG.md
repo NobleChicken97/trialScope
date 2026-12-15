@@ -8,6 +8,38 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-15
+
+### Added
+
+- `scripts/ui_audit.mjs`: a generic visual auditor. Routes × 320/390/768/1024/
+  1280/1440 × dark/light × interaction states, checking horizontal overflow,
+  text clipping, out-of-viewport elements, text and control overlap, touch
+  targets under 24 px, focus visibility and sticky-header occlusion, SVG
+  geometry, broken images, duplicate ids, dangling ARIA references, console and
+  CSP errors, failed requests and axe. It writes screenshots and a JSON report
+  to `qa-shots/`, groups failures by cause, and treats a 429 as an API skip
+  rather than a product failure.
+
+### Fixed
+
+- Schematics: stage boxes are opaque and connectors are painted before them, so
+  a zoomed stage no longer shows a neighbour's arrows through it and no rule
+  crosses a label; all four columns share geometry; labels fit their boxes; the
+  native `<title>` tooltips that covered headings are gone.
+- Search result titles wrap instead of being clamped to two lines.
+- The ranking detail panel stays in the document when collapsed, so its
+  `aria-controls` target always resolves.
+- Focused controls are no longer hidden under the sticky header
+  (`scroll-padding-top`), and the filter row no longer clips a focused control.
+- Prose, list, glossary, footer and reference-source links have a 24 px hit
+  area; the latency percentile block reflows to a 2×2 grid on narrow screens.
+
+### Changed
+
+- Key terms keep the dotted accent underline at rest; every other term stays
+  clickable and underlines on hover and keyboard focus.
+
 ## [1.7.0] - 2026-12-14
 
 ### Added

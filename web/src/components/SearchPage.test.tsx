@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { expectNoA11yViolations } from '../test/a11y'
-import { mockApi, searchResponse } from '../test/helpers'
+import { SAFETY, mockApi, searchResponse } from '../test/helpers'
 import { navigate } from '../lib/router'
 import { SearchPage } from './SearchPage'
 
@@ -413,6 +413,26 @@ describe('SearchPage', () => {
       await screen.findByText('The reranker is not available on this server.'),
     ).toBeInTheDocument()
     expect(screen.getByLabelText('Rerank results')).not.toBeChecked()
+  })
+
+  it('focuses the search error alert when the search fails', async () => {
+    window.location.hash = '#/search?q=diabetes'
+    mockApi({
+      search: { error: 'index unavailable', safety: SAFETY },
+      searchStatus: 503,
+    })
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Search failed')
+    await waitFor(() => expect(alert).toHaveFocus())
   })
 
   it('exports the current results as a downloadable file', async () => {

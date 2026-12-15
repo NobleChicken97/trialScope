@@ -241,9 +241,13 @@ describe('MatchPage', () => {
     await user.type(screen.getByLabelText('Age (years)'), '200')
     await user.click(screen.getByRole('button', { name: 'Match trials' }))
 
-    expect(screen.getByRole('alert')).toHaveTextContent(
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent(
       'Age must be a whole number between 0 and 120.',
     )
+    // A failed submit must move focus to the alert, not leave the reader
+    // looking at an unchanged form.
+    await waitFor(() => expect(alert).toHaveFocus())
     expect(fetchMock).not.toHaveBeenCalled()
   })
 

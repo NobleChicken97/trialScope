@@ -610,7 +610,24 @@ export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
   const extractInFlight = useRef<AbortController | null>(null)
   const nextLabKey = useRef((initial.profile.labs?.length ?? 0) + 1)
   const nextExtractedKey = useRef(1)
+  const validationAlertRef = useRef<HTMLDivElement>(null)
+  const matchErrorRef = useRef<HTMLDivElement>(null)
   const formId = useId()
+  // A failed submit can happen while the reader is at the top of the page or
+  // already scrolled past the alert. Move focus to the alert (so screen
+  // readers announce it and keyboard users land on it) and scroll it into
+  // view instead of leaving the reader staring at an unchanged viewport.
+  useEffect(() => {
+    const alert =
+      errors.length > 0
+        ? validationAlertRef.current
+        : error !== null
+          ? matchErrorRef.current
+          : null
+    if (!alert) return
+    alert.focus({ preventScroll: true })
+    alert.scrollIntoView?.({ block: 'center', behavior: 'auto' })
+  }, [errors, error])
 
   useEffect(
     () => () => {
@@ -1105,7 +1122,12 @@ export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
             )}
 
             {errors.length > 0 && (
-              <div className="error" role="alert">
+              <div
+                ref={validationAlertRef}
+                className="error"
+                role="alert"
+                tabIndex={-1}
+              >
                 <p className="mono-label error__label">Check the profile</p>
                 <ul>
                   {errors.map((message) => (
@@ -1152,7 +1174,12 @@ export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
             <VerdictLegend />
 
             {error !== null && (
-              <div className="match-state match-state--error" role="alert">
+              <div
+                ref={matchErrorRef}
+                className="match-state match-state--error"
+                role="alert"
+                tabIndex={-1}
+              >
                 <p className="mono-label match-state__kicker">Match failed</p>
                 <p className="match-state__title">{error}</p>
                 <p className="hint">

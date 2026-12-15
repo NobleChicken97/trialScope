@@ -127,10 +127,25 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
   const [filtersOpen, setFiltersOpen] = useState(initialFiltersOpen)
   const inFlight = useRef<AbortController | null>(null)
   const resultSignature = useRef('')
+  const searchAlertRef = useRef<HTMLDivElement>(null)
+  const exportAlertRef = useRef<HTMLDivElement>(null)
   const effectiveQuery = composeQuery(query, filters)
   // New result sets mount new revealed elements (and remove the empty
   // state), so observe whatever the response render put on the page.
   useReveal([response])
+  // A search or export failure can render below the fold on a small screen;
+  // focus the alert and bring it into view so the error is not silent.
+  useEffect(() => {
+    const alert =
+      error !== null
+        ? searchAlertRef.current
+        : exportError !== null
+          ? exportAlertRef.current
+          : null
+    if (!alert) return
+    alert.focus({ preventScroll: true })
+    alert.scrollIntoView?.({ block: 'center', behavior: 'auto' })
+  }, [error, exportError])
   const runSearch = useCallback(
     async (
       nextQuery: string,
@@ -437,13 +452,23 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
               ))}
             </div>
             {exportError && (
-              <div role="alert" className="error">
+              <div
+                ref={exportAlertRef}
+                role="alert"
+                className="error"
+                tabIndex={-1}
+              >
                 <p className="mono-label error__label">Export failed</p>
                 <p>{exportError}</p>
               </div>
             )}
             {error && (
-              <div role="alert" className="error">
+              <div
+                ref={searchAlertRef}
+                role="alert"
+                className="error"
+                tabIndex={-1}
+              >
                 <p className="mono-label error__label">Search failed</p>
                 <p>{error}</p>
               </div>

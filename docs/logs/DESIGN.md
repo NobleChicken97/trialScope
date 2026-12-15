@@ -2238,3 +2238,35 @@ pink" and "scale ≥ 1.1", which accepted a neutral underline and a barely
 visible zoom. It now asserts no underline at rest, an underline on hover, and
 scale ≥ 1.3, and it saves screenshots to `qa-shots/` so a computed style is no
 longer the only evidence.
+
+## T24 Schematic root cause and a real UI auditor (2026-12-15)
+
+The zoom defect was not a zoom defect. Stage rectangles were unfilled and every
+connector was emitted *after* the stage groups, so SVG paint order drew the
+arrows over the boxes: at rest that put rules through labels, and at 1.35 the
+next stage's arrow showed through the lifted box. Fixing it meant one invariant
+across all four drawings — opaque stage fills, connectors and decorative rules
+painted first, uniform geometry per drawing, labels that fit their box widths,
+and no `<title>` tooltips (the black hover box was covering the "Check"
+heading). `EligibilityFlow` columns now share `y=44, h=148`; FIG. 03 wide boxes
+share `y=36, h=86` and narrow boxes `x=44, w=296`; the architecture row was
+reflowed so every label fits.
+
+The underline went too far in both directions before it was right. Every parsed
+span underlined in accent failed the purpose; removing every underline made the
+critical words invisible. The rule now: the terms in a trial's KEY TERMS set
+carry the dotted accent underline at rest, every other term stays clickable and
+underlines on hover and keyboard focus.
+
+The larger lesson was the testing gap, so `scripts/ui_audit.mjs` now audits
+routes × six widths × two themes × interaction states for overflow, clipping,
+out-of-viewport elements, text and control overlap (measured with text ranges,
+not block boxes), touch targets under 24 px, focus visibility and sticky-header
+occlusion, SVG geometry, broken images, duplicate ids, dangling ARIA
+references, console/CSP errors, failed requests and axe, with screenshots and a
+deduplicated report. Its first strict run produced 1,257 lines that collapsed
+into six causes — three real product bugs (clamped result titles, a dangling
+`aria-controls` on the ranking panel, 24 px hit areas), two auditor bugs
+(unescaped colons in React ids, full-containment focus test for a 1,987 px
+scroll region) and rate-limit noise. All were fixed at the cause; the auditor
+is now a gate rather than a one-off.

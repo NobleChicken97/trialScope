@@ -1,6 +1,6 @@
 [project]
 name = "browspriv-python"
-version = "1.7.0"
+version = "1.8.0"
 description = "Offline tooling for browsPriv: ingest, nlp, eligibility parser, ranker, bench, eval"
 requires-python = ">=3.12"
 dependencies = []

@@ -19,6 +19,10 @@ html {
   height: 100%;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
+  /* Keyboard focus and in-page anchors must clear the sticky header. The
+     header is taller on phones (brand row + nav row), so reserve the larger
+     height here; the extra whitespace is invisible while reading. */
+  scroll-padding-top: 6rem;
   /* Firefox scrollbar, themed through tokens. */
   scrollbar-color: var(--color-border-strong) var(--color-bg);
   scrollbar-width: thin;
@@ -180,6 +184,13 @@ hr {
 ::selection {
   background: var(--color-selection);
   color: var(--color-selection-text);
+}
+/* Inline links in prose and list items: vertical padding enlarges the hit
+   area to the WCAG 2.2 24px minimum without changing the line box, so the
+   text rhythm stays intact. Standalone actions get an explicit min-height
+   in their component rules instead. */
+:where(p, li, dd, dt, blockquote, figcaption) a[href] {
+  padding-block: 0.25rem;
 }
 
 /* Scrollbars (WebKit/Blink; Firefox is themed on html above) ------------- */

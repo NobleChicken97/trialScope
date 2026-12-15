@@ -873,7 +873,10 @@ main h1[tabindex='-1']:focus {
   margin: 0;
   padding: 0 0 var(--space-2);
   overflow-x: auto;
-  scroll-snap-type: x mandatory;
+  /* Proximity, not mandatory: a mandatory snap springs back to the first
+     control after keyboard focus scrolls to a later one, leaving the focused
+     field a few pixels outside the viewport at tablet width. */
+  scroll-snap-type: x proximity;
   scrollbar-width: thin;
 }
 .filter {
@@ -1250,6 +1253,12 @@ main h1[tabindex='-1']:focus {
 
 .site-footer .site-footer__links {
   margin: var(--space-4) 0 0;
+}
+
+.site-footer__links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.5rem;
 }
 
 /* Responsive -------------------------------------------------------------

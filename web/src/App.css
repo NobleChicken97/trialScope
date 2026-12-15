@@ -57,12 +57,10 @@
   font-weight: var(--weight-semibold);
   line-height: 1.15;
   letter-spacing: -0.02em;
-  /* Two lines keep the list scannable; the full title stays in the DOM and
-     in the accessible name. */
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  /* Titles wrap in full. A two-line clamp hid part of a study's name from
+     readers who scan the list (and from anyone zooming text at 320px), so the
+     row grows with the title; long unbroken identifiers still wrap. */
+  overflow-wrap: anywhere;
 }
 .result-meta {
   display: flex;
@@ -3446,6 +3444,19 @@ details.outcome-description > summary {
   color: var(--color-text);
   white-space: nowrap;
 }
+
+/* Four mono columns cannot hold "1000.0 ms" at phone width; the fourth
+   percentile's value collided with the third. Two columns keep each value on
+   its own line. */
+@media (max-width: 639px) {
+  .latency-percentiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .latency-percentiles div:nth-child(3) {
+    padding-left: 0;
+    border-left: 0;
+  }
+}
 .latency-figure {
   margin: var(--space-4) 0 0;
 }
@@ -4065,6 +4076,12 @@ details[open] > summary::after {
   font-size: var(--text-small);
 }
 
+.search-empty__links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.5rem;
+}
+
 /* Keyboard hint: the field shortcut is shown from tablet width up, where
    there is room beside the hint line. */
 .search-kbd {
@@ -4465,6 +4482,13 @@ details[open] > summary::after {
   line-height: var(--leading-mono);
   letter-spacing: 0.04em;
 }
+/* A cited source is a standalone action even though it sits in a sentence:
+   give it the same 24px target as every other control. */
+.reference-panel__source a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.5rem;
+}
 
 .reference-panel__related {
   margin: 0 0 var(--space-4);
@@ -4755,6 +4779,9 @@ details[open] > summary::after {
 }
 
 .glossary-term__source a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.5rem;
   color: var(--color-text-muted);
 }
 
@@ -4785,9 +4812,18 @@ details[open] > summary::after {
   font-size: var(--text-small);
 }
 
+.glossary-term__related-list a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5rem;
+  min-height: 1.5rem;
+}
+
 .glossary-term__search {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
+  min-height: 1.5rem;
   gap: 0.4em;
   margin-top: var(--space-3);
   font-size: var(--text-small);
@@ -4826,6 +4862,12 @@ details[open] > summary::after {
 .glossary-end p:last-child {
   margin-bottom: 0;
   color: var(--color-text);
+}
+
+.glossary-end p a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.5rem;
 }
 
 @media (min-width: 768px) {

@@ -365,11 +365,21 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const failureRef = useRef<HTMLDivElement>(null)
   const titleId = useId()
 
   // The criteria drawing mounts after the record arrives, so observe the
   // sheet again on every load state rather than only when it opens.
   useReveal([nctId, loading, failure])
+  // The load-failure block replaces the skeleton in place; focus and reveal
+  // it so a reader who opened a trial is not left on a blank-looking sheet.
+  useEffect(() => {
+    if (!failure) return
+    const alert = failureRef.current
+    if (!alert) return
+    alert.focus({ preventScroll: true })
+    alert.scrollIntoView?.({ block: 'center', behavior: 'auto' })
+  }, [failure])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -560,7 +570,12 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
         )}
 
         {failure && !failure.notFound && (
-          <div role="alert" className="error trial-error">
+          <div
+            ref={failureRef}
+            role="alert"
+            className="error trial-error"
+            tabIndex={-1}
+          >
             <p className="mono-label">Request failed</p>
             <p>{failure.message}</p>
             <button
@@ -573,7 +588,12 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
         )}
 
         {failure && failure.notFound && (
-          <div role="alert" className="trial-state">
+          <div
+            ref={failureRef}
+            role="alert"
+            className="trial-state"
+            tabIndex={-1}
+          >
             <p className="mono-label trial-state__kicker">Record not found</p>
             <p className="trial-state__message">
               There is no trial record for {nctId} in this index.

@@ -89,25 +89,46 @@ function serveDist(distDir) {
     return join(dist, 'index.html')
   }
   return new Promise((resolvePromise) => {
+    // The matrix revisits the same search/trial/stats endpoints from many
+    // widths and themes. Cache successful GETs so the production rate limiter
+    // is not hammered once per matrix cell, and so the audit is fast enough to
+    // finish. POSTs are never cached.
+    const getCache = new Map()
     const server = createServer(async (request, response) => {
       const url = request.url ?? '/'
       if (url.startsWith('/api/')) {
+        const method = request.method ?? 'GET'
+        const cacheable = method === 'GET' && getCache.has(url)
+        if (cacheable) {
+          const cached = getCache.get(url)
+          response.writeHead(cached.status, {
+            'content-type': cached.type,
+            'cache-control': 'no-store',
+            'x-ui-audit-cache': 'hit',
+          })
+          response.end(cached.body)
+          return
+        }
         try {
           const chunks = []
           for await (const chunk of request) chunks.push(chunk)
           const upstream = await fetch(apiOrigin + url, {
-            method: request.method,
+            method,
             headers: {
               accept: request.headers.accept ?? 'application/json',
               'content-type': request.headers['content-type'] ?? 'application/json',
             },
-            body: ['GET', 'HEAD'].includes(request.method ?? 'GET')
+            body: ['GET', 'HEAD'].includes(method)
               ? undefined
               : Buffer.concat(chunks),
           })
           const body = Buffer.from(await upstream.arrayBuffer())
+          const type = upstream.headers.get('content-type') ?? 'application/json'
+          if (method === 'GET' && upstream.status === 200) {
+            getCache.set(url, { status: upstream.status, type, body })
+          }
           response.writeHead(upstream.status, {
-            'content-type': upstream.headers.get('content-type') ?? 'application/json',
+            'content-type': type,
             'cache-control': 'no-store',
           })
           response.end(body)
@@ -399,6 +420,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', {
 })
 
 const failures = []
+const failureGroups = new Map()
 const skipped = []
 const statesRun = []
 let currentContext = null
@@ -434,11 +456,46 @@ function addFailure(check, message, fields = {}) {
     ...(fields.extra ? { detail: fields.extra } : {}),
   }
   failures.push(failure)
-  console.log(
-    `FAIL [${failure.state} ${failure.route} ${failure.width}/${failure.theme}] ${check}: ${message}` +
-      ` | selector=${failure.selector} rect=${JSON.stringify(failure.rect)} text=${JSON.stringify(failure.text)}` +
-      (fields.extra ? ` detail=${JSON.stringify(fields.extra)}` : ''),
-  )
+  // Console output is grouped after the run: class + selector + aria attribute
+  // identify one cause, so a matrix of repeats becomes one counted line. The
+  // JSON report keeps every occurrence with its full context.
+  const attribute = fields.extra?.attribute ?? ''
+  const key = `${check}|${failure.selector}|${attribute}`
+  const existing = failureGroups.get(key)
+  if (existing) {
+    existing.count += 1
+    existing.contexts.add(
+      `${failure.state} ${failure.route} ${failure.width}/${failure.theme}`,
+    )
+  } else {
+    failureGroups.set(key, {
+      check,
+      selector: failure.selector,
+      attribute,
+      message,
+      rect: failure.rect,
+      text: failure.text,
+      count: 1,
+      contexts: new Set([
+        `${failure.state} ${failure.route} ${failure.width}/${failure.theme}`,
+      ]),
+      extra: fields.extra ?? null,
+    })
+  }
+}
+
+function printFailureGroups() {
+  for (const group of failureGroups.values()) {
+    const contexts = [...group.contexts]
+    const sample = contexts[0]
+    const more = contexts.length > 1 ? ` (+${contexts.length - 1} more states)` : ''
+    console.log(
+      `FAIL (${group.count}x) [${sample}${more}] ${group.check}: ${group.message}` +
+        ` | selector=${group.selector}` +
+        (group.attribute ? ` attribute=${group.attribute}` : '') +
+        ` rect=${JSON.stringify(group.rect)} text=${JSON.stringify(group.text)}`,
+    )
+  }
 }
 
 async function waitUntil(probe, timeoutMs = 8000, intervalMs = 100) {
@@ -468,11 +525,26 @@ async function goto(path, { width, height, theme, motion = 'reduce' }) {
     ],
   })
   const before = loadCount
-  const result = await send('Page.navigate', { url: base + path })
+  // A navigation whose only difference is the fragment can be same-document:
+  // React keeps the previous results on screen and the state probe can read
+  // stale DOM. A unique query value on hash states forces a fresh document
+  // without changing the pathname or hash the app reads.
+  let url = base + path
+  if (path.includes('#')) {
+    const [beforeHash, hash] = path.split('#')
+    const separator = beforeHash.includes('?') ? '&' : '?'
+    url = `${base}${beforeHash}${separator}ui_audit=${Date.now()}#${hash}`
+  }
+  const result = await send('Page.navigate', { url })
   if (result && result.loaderId === undefined) {
     await send('Page.reload', { ignoreCache: true })
   }
-  await waitUntil(async () => loadCount > before, 12000, 30)
+  const loaded = await waitUntil(async () => loadCount > before, 2000, 30)
+  if (!loaded) {
+    const retryFrom = loadCount
+    await send('Page.reload', { ignoreCache: true })
+    await waitUntil(async () => loadCount > retryFrom, 12000, 30)
+  }
   await sleep(80)
 }
 async function waitForReady() {
@@ -615,6 +687,25 @@ function auditInPage() {
     ) {
       result = false
     }
+    // The clip-rect pattern is the accessible way to remove a legend from
+    // sight without removing it from the accessibility tree. Its layout
+    // box still exists and must not take part in overlap/clipping checks.
+    if (result) {
+      const clip = cs.clip
+      if (
+        clip &&
+        clip !== 'auto' &&
+        /rect\(\s*0(?:px)?[\s,]+0(?:px)?[\s,]+0(?:px)?[\s,]+0(?:px)?\s*\)/.test(clip)
+      ) {
+        result = false
+      }
+      const clipPath = cs.clipPath
+      if (clipPath && /inset\(\s*(?:50|100)%/.test(clipPath)) result = false
+    }
+    if (result) {
+      const details = el.closest('details')
+      if (details && !details.open && !el.closest('summary')) result = false
+    }
     if (result && el.parentElement && el !== document.body) {
       if (!visible(el.parentElement)) result = false
     }
@@ -662,6 +753,119 @@ function auditInPage() {
     (el) => !SKIP_TAGS.has(el.tagName),
   )
   const visibleElements = all.filter((el) => visible(el))
+  // A modal backdrop is a full-viewport overlay: content behind it is still in
+  // the DOM but cannot be seen or reached. Audit only the overlay's subtree in
+  // states like the trial sheet, otherwise every header/result text pair
+  // "overlaps" the dialog that visually covers it.
+  const overlays = all.filter((el) => {
+    const cs = csOf(el)
+    if (cs.position !== 'fixed' && cs.position !== 'absolute') return false
+    const r = rectOf(el)
+    if (r.width < window.innerWidth - 2 || r.height < window.innerHeight - 2) return false
+    if (
+      cs.display === 'none' ||
+      cs.visibility === 'hidden' ||
+      parseFloat(cs.opacity) <= 0.01 ||
+      cs.pointerEvents === 'none'
+    ) {
+      return false
+    }
+    return true
+  })
+  const occludedByOverlay = (el) =>
+    overlays.some((overlay) => overlay !== el && !overlay.contains(el) && !el.contains(overlay))
+  // Partial overlays (the reference panel over the trial sheet) cover only
+  // part of the page. Hit-test a few points inside the element; when every
+  // point lands in the same foreign positioned layer, the element is visually
+  // covered and its overlap with that layer is not a text-collision defect.
+  const positionedOwner = (node) => {
+    let current = node
+    let owner = null
+    while (current && current !== document.body && current !== document.documentElement) {
+      const cs = csOf(current)
+      if (
+        (cs.position === 'fixed' || cs.position === 'absolute') &&
+        parseFloat(cs.opacity) > 0.01
+      ) {
+        owner = current
+      }
+      current = current.parentElement
+    }
+    return owner
+  }
+  const occludedByHitTest = (el) => {
+    const r = rectOf(el)
+    if (r.width <= 0 || r.height <= 0) return false
+    const insetX = Math.min(4, r.width / 2)
+    const insetY = Math.min(4, r.height / 2)
+    const points = [
+      [r.left + r.width / 2, r.top + r.height / 2],
+      [r.left + insetX, r.top + insetY],
+      [r.right - insetX, r.top + insetY],
+      [r.left + insetX, r.bottom - insetY],
+      [r.right - insetX, r.bottom - insetY],
+    ].filter(
+      ([x, y]) =>
+        x >= 0 && x <= window.innerWidth - 1 && y >= 0 && y <= window.innerHeight - 1,
+    )
+    if (points.length === 0) return false
+    let foreignOwner = null
+    for (const [x, y] of points) {
+      const top = document.elementFromPoint(x, y)
+      if (!top) return false
+      if (top === el || el.contains(top) || top.contains(el)) return false
+      const owner = positionedOwner(top)
+      if (!owner) return false
+      if (foreignOwner && foreignOwner !== owner) return false
+      foreignOwner = owner
+    }
+    return foreignOwner !== null
+  }
+  // Positioned opaque layers (the reference panel, modal backdrop, popovers)
+  // cover content underneath them even when their geometry is only partial.
+  const coveringLayers = all.filter((el) => {
+    const cs = csOf(el)
+    if (cs.position !== 'fixed' && cs.position !== 'absolute') return false
+    const zIndex = Number(cs.zIndex)
+    if (!Number.isFinite(zIndex) || zIndex < 10) return false
+    if (
+      cs.display === 'none' ||
+      cs.visibility === 'hidden' ||
+      parseFloat(cs.opacity) <= 0.01
+    ) {
+      return false
+    }
+    const r = rectOf(el)
+    if (r.width * r.height < 5000) return false
+    const background = cs.backgroundColor
+    const transparent =
+      !background ||
+      background === 'transparent' ||
+      /rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(background)
+    const hasShadow = cs.boxShadow && cs.boxShadow !== 'none'
+    return !transparent || hasShadow
+  })
+  const coveredByLayer = (el) => {
+    const r = rectOf(el)
+    if (r.width <= 0 || r.height <= 0) return false
+    return coveringLayers.some((layer) => {
+      if (layer === el || layer.contains(el) || el.contains(layer)) return false
+      const lr = rectOf(layer)
+      const overlapWidth =
+        Math.min(r.right, lr.right) - Math.max(r.left, lr.left)
+      const overlapHeight =
+        Math.min(r.bottom, lr.bottom) - Math.max(r.top, lr.top)
+      if (overlapWidth <= 0 || overlapHeight <= 0) return false
+      // A substantial part of the element sits under an opaque layer. The
+      // layer defines what the reader sees there, so its text overlapping the
+      // covered fragment is not a collision defect.
+      return (
+        (overlapWidth * overlapHeight) / (r.width * r.height) >= 0.25
+      )
+    })
+  }
+  const occluded = (el) =>
+    occludedByOverlay(el) || coveredByLayer(el) || occludedByHitTest(el)
 
   // ---------------------------------------------------------------- 1/3. overflow / out of viewport
   const docEl = document.documentElement
@@ -680,6 +884,7 @@ function auditInPage() {
     if (el === docEl || el === bodyEl) continue
     if (isAriaHidden(el)) continue
     if (isOffscreenSkipLink(el)) continue
+    if (occluded(el)) continue
     const r = rectOf(el)
     if (r.width <= 0 || r.height <= 0) continue
     if (r.right <= viewportWidth + 1 && r.left >= -1) continue
@@ -726,10 +931,26 @@ function auditInPage() {
   const textLeaves = []
   for (const el of visibleElements) {
     if (isOffscreenSkipLink(el)) continue
+    if (occluded(el)) continue
     if (!isLeafText(el)) continue
-    const fragments = [...el.getClientRects()]
-      .filter((r) => r.width > 0 && r.height > 0)
-      .map(rectObj)
+    // Measure the text itself, not the element's layout box: a wide block
+    // heading can span under a side panel while its glyphs stop at the column
+    // edge, and an element box would report a collision that no text has.
+    let fragments = []
+    try {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      fragments = [...range.getClientRects()]
+        .filter((r) => r.width > 0 && r.height > 0)
+        .map(rectObj)
+    } catch {
+      fragments = []
+    }
+    if (fragments.length === 0) {
+      fragments = [...el.getClientRects()]
+        .filter((r) => r.width > 0 && r.height > 0)
+        .map(rectObj)
+    }
     if (fragments.length === 0) {
       const r = rectOf(el)
       if (r.width > 0 && r.height > 0) fragments.push(rectObj(r))
@@ -758,6 +979,7 @@ function auditInPage() {
     if (el === docEl || el === bodyEl) continue
     if (el.closest('.visually-hidden')) continue
     if (isOffscreenSkipLink(el)) continue
+    if (occluded(el)) continue
     if (['INPUT', 'SELECT', 'TEXTAREA', 'OPTION', 'SVG'].includes(el.tagName)) continue
     const cs = csOf(el)
     const overflowX = cs.overflowX
@@ -863,6 +1085,7 @@ function auditInPage() {
     seenControls.add(el)
     if (!visible(el)) continue
     if (isOffscreenSkipLink(el)) continue
+    if (occluded(el)) continue
     if (el === docEl || el === bodyEl) continue
     controlEls.push(el)
   }
@@ -925,10 +1148,68 @@ function auditInPage() {
   }
 
   // ---------------------------------------------------------------- 5. touch targets
+  // The hit area is not always the element rect: an associated label makes an
+  // input's whole label clickable, and a positioned ::before/::after can
+  // deliberately extend an inline control without moving its line box (the
+  // trial term links do exactly that). Measure the effective target before
+  // comparing with 24x24, otherwise compliant controls look too small.
+  const effectiveTargetRect = (el, base) => {
+    let left = base.left
+    let top = base.top
+    let right = base.right
+    let bottom = base.bottom
+    const union = (r) => {
+      left = Math.min(left, r.left)
+      top = Math.min(top, r.top)
+      right = Math.max(right, r.right)
+      bottom = Math.max(bottom, r.bottom)
+    }
+    for (const pseudo of ['::before', '::after']) {
+      let pcs
+      try {
+        pcs = getComputedStyle(el, pseudo)
+      } catch {
+        continue
+      }
+      if (!pcs || pcs.content === 'none' || pcs.content === 'normal') continue
+      if (pcs.position !== 'absolute' || pcs.pointerEvents === 'none') continue
+      const insetTop = parseFloat(pcs.top)
+      const insetRight = parseFloat(pcs.right)
+      const insetBottom = parseFloat(pcs.bottom)
+      const insetLeft = parseFloat(pcs.left)
+      if (
+        Number.isNaN(insetTop) &&
+        Number.isNaN(insetRight) &&
+        Number.isNaN(insetBottom) &&
+        Number.isNaN(insetLeft)
+      ) {
+        continue
+      }
+      union({
+        left: Number.isNaN(insetLeft) ? base.left : base.left + insetLeft,
+        top: Number.isNaN(insetTop) ? base.top : base.top + insetTop,
+        right: Number.isNaN(insetRight) ? base.right : base.right - insetRight,
+        bottom: Number.isNaN(insetBottom) ? base.bottom : base.bottom - insetBottom,
+      })
+    }
+    if (el.matches('input, select, textarea')) {
+      let label = el.closest('label')
+      if (!label && el.id) {
+        try {
+          label = document.querySelector('label[for="' + CSS.escape(el.id) + '"]')
+        } catch {}
+      }
+      if (label && visible(label)) {
+        const lr = label.getBoundingClientRect()
+        if (lr.width > 0 && lr.height > 0) union(lr)
+      }
+    }
+    return { left, top, right, bottom, width: right - left, height: bottom - top }
+  }
   const touchTargets = []
   if (window.innerWidth < 768) {
     for (const control of controls) {
-      const r = control.rect
+      const r = effectiveTargetRect(control.el, control.rect)
       if (r.width < 24 - 0.01 || r.height < 24 - 0.01) {
         touchTargets.push({
           selector: control.selector,
@@ -936,6 +1217,7 @@ function auditInPage() {
           text: control.text,
           width: round(r.width),
           height: round(r.height),
+          elementRect: roundRect(control.rect),
         })
       }
     }
@@ -1059,7 +1341,10 @@ function auditInPage() {
     }
   }
   const schematicSvgs = [...document.querySelectorAll('svg')].filter(
-    (svg) => svg.querySelector('.elig-node, .criteria-stage') && svgVisible(svg),
+    (svg) =>
+      svg.querySelector('.elig-node, .criteria-stage') &&
+      svgVisible(svg) &&
+      !occluded(svg),
   )
   for (const svg of schematicSvgs) {
     const stageEls = [...svg.querySelectorAll('.criteria-stage, .elig-stage')]
@@ -1538,22 +1823,52 @@ async function checkTabFocus(context) {
         coveredByHeader = !!top && (top === header || header.contains(top));
       }
       const isSkip = !!(el.closest && el.closest('.skip-link'));
+      let scrollAncestor = null;
+      let ancestor = el.parentElement;
+      while (ancestor && ancestor !== document.documentElement) {
+        const acs = getComputedStyle(ancestor);
+        if (
+          (acs.overflowX === 'auto' || acs.overflowX === 'scroll') &&
+          ancestor.scrollWidth > ancestor.clientWidth + 1
+        ) {
+          const ar = ancestor.getBoundingClientRect();
+          scrollAncestor = {
+            selector: ancestor.className || ancestor.tagName,
+            scrollLeft: Math.round(ancestor.scrollLeft * 10) / 10,
+            scrollWidth: ancestor.scrollWidth,
+            clientWidth: ancestor.clientWidth,
+            left: Math.round(ar.left * 10) / 10,
+            right: Math.round(ar.right * 10) / 10,
+          };
+          break
+        }
+        ancestor = ancestor.parentElement;
+      }
       const outlineStyle = cs.outlineStyle;
       const outlineWidth = parseFloat(cs.outlineWidth) || 0;
       const boxShadow = cs.boxShadow;
       const hasRing = (outlineStyle !== 'none' && outlineWidth > 0) || (boxShadow && boxShadow !== 'none');
       const id = el.id ? '#' + el.id : '';
       const cls = el.classList ? [...el.classList].slice(0, 2).map((c) => '.' + c).join('') : '';
+      // Occluded/off-screen means "no positive intersection": a focused
+      // scroll region can be taller than the viewport, and a control inside a
+      // horizontal scroller can be partly clipped without becoming unusable.
+      // The sticky-header check separately catches the case where the
+      // focused part itself is hidden.
+      const intersectsViewport =
+        Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0) > 0 &&
+        Math.min(r.right, window.innerWidth) - Math.max(r.left, 0) > 0;
       return {
         tag: el.tagName.toLowerCase(),
         selector: el.tagName.toLowerCase() + id + cls,
         text: (el.getAttribute('aria-label') || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 70),
         rect: { x: Math.round(r.left * 10) / 10, y: Math.round(r.top * 10) / 10, width: Math.round(r.width * 10) / 10, height: Math.round(r.height * 10) / 10 },
         left: r.left, right: r.right, top: r.top, bottom: r.bottom,
-        insideViewport: r.left >= -1 && r.right <= window.innerWidth + 1 && r.top >= -1 && r.bottom <= window.innerHeight + 1,
+        insideViewport: intersectsViewport,
         coveredByHeader,
         inHeader,
         isSkip,
+        scrollAncestor,
         headerBottom: hr ? Math.round(hr.bottom * 10) / 10 : 0,
         hasRing,
         outline: outlineStyle + ' ' + cs.outlineWidth,
@@ -1606,7 +1921,16 @@ function stateList() {
     const seen = await waitUntil(
       async () =>
         await evaluate(`(() => {
-          if (document.querySelector('.result-card')) return 'results';
+          // Skeleton rows also carry .result-card; wait for a real entry or
+          // the empty state, never for the loading placeholder. While a new
+          // query is in flight, keep the previous result set from satisfying
+          // the probe.
+          const submit = document.querySelector('.search-bar button[type="submit"]');
+          const loading =
+            !!document.querySelector('.results--skeleton') ||
+            /searching/i.test(submit ? submit.textContent || '' : '');
+          if (loading) return '';
+          if (document.querySelector('.result-card:not(.result-card--skeleton)')) return 'results';
           if (document.querySelector('.results-empty')) return 'empty';
           const alert = document.querySelector('[role="alert"].error, .error[role="alert"], .match-state--error');
           if (alert) return 'error:' + (alert.textContent || '').replace(/\\s+/g, ' ').slice(0, 120);
@@ -1654,9 +1978,22 @@ function stateList() {
       state: 'hover',
       motion: 'no-preference',
       setup: async () => {
+        // The primary control on the search page is the submit button. It is
+        // disabled while the field is empty, so type one character (below the
+        // two-character debounce) to make it operable without starting a
+        // search, then hover it. The header CTA/theme toggle are fallbacks for
+        // any page where the field is absent.
+        await evaluate(`(() => {
+          const button = document.querySelector('.search-bar button[type="submit"]');
+          if (button && button.disabled) {
+            window.__uiAuditHelpers.setFieldByLabel('Search clinical trials', 'a');
+          }
+          return true;
+        })()`)
+        await sleep(80)
         const point = await evaluate(`(() => {
           const candidates = [
-            ...document.querySelectorAll('.cta-pill, .cta, main button:not([disabled]), main a.cta-secondary'),
+            ...document.querySelectorAll('.search-bar button[type="submit"]:not([disabled]), .cta-pill, main a.cta-secondary, .theme-toggle'),
           ];
           const shown = (el) => {
             const r = el.getBoundingClientRect();
@@ -1830,21 +2167,101 @@ function stateList() {
       route: '/match',
       state: 'match-error',
       setup: async () => {
-        const set = await evaluate(`window.__uiAuditHelpers.setFieldByLabel('Age (years)', '500')`)
-        if (!set) return { fail: 'age field not found' }
-        await sleep(100)
-        const clicked = await evaluate(`window.__uiAuditHelpers.clickText('Match trials')`)
-        if (!clicked) return { fail: 'Match trials button not found' }
-        const alert = await waitUntil(
-          async () => await evaluate(`(() => {
-            const alert = document.querySelector('form .error[role="alert"], [role="alert"]');
-            return alert ? (alert.textContent || '').replace(/\\s+/g, ' ').slice(0, 120) : '';
-          })()`),
-          3000,
+        // Wait for the hydrated form, not just the prerendered shell: clicking
+        // before React's handlers attach leaves the DOM unchanged.
+        const formReady = await waitUntil(
+          async () =>
+            await evaluate(`(() => {
+              const form = document.querySelector('form.match-form');
+              if (!form) return false;
+              const age = document.querySelector('form.match-form input[id$="-age"]');
+              return !!age && !age.disabled;
+            })()`),
+          6000,
           100,
         )
+        if (!formReady) return { fail: 'match form did not become ready' }
+        const set = await evaluate(
+          `window.__uiAuditHelpers.setFieldByLabel('Age (years)', '500')`,
+        )
+        if (!set) return { fail: 'age field not found' }
+        await waitUntil(
+          async () =>
+            await evaluate(`(() => {
+              const age = document.querySelector('form.match-form input[id$="-age"]');
+              return !!age && age.value === '500';
+            })()`),
+          2000,
+          50,
+        )
+        await sleep(120)
+        const clickSubmit = () =>
+          evaluate(`(() => {
+            const form = document.querySelector('form.match-form');
+            if (!form) return false;
+            const submit = [...form.querySelectorAll('button[type="submit"]')].find(
+              (button) => (button.textContent || '').trim() === 'Match trials',
+            );
+            if (!submit || submit.disabled) return false;
+            submit.scrollIntoView({ block: 'center' });
+            submit.focus();
+            submit.click();
+            return true;
+          })()`)
+        let clicked = await clickSubmit()
+        if (!clicked) return { fail: 'Match trials submit button not found in form' }
+        const readAlert = async () =>
+          await evaluate(`(() => {
+            const alert = document.querySelector('form .error[role="alert"], [role="alert"]');
+            return alert ? (alert.textContent || '').replace(/\\s+/g, ' ').slice(0, 120) : '';
+          })()`)
+        let alert = await waitUntil(readAlert, 1200, 100)
+        if (!alert) {
+          // One retry covers hydration arriving a beat after the first click.
+          await clickSubmit()
+          alert = await waitUntil(readAlert, 2500, 100)
+        }
         if (!alert) return { fail: 'validation error did not appear' }
-        await sleep(100)
+        const readState = () =>
+          evaluate(`(() => {
+            const alert = document.querySelector('form .error[role="alert"], [role="alert"]');
+            if (!alert) return null;
+            const rect = alert.getBoundingClientRect();
+            const cs = getComputedStyle(alert);
+            const active = document.activeElement;
+            return {
+              visible:
+                cs.display !== 'none' &&
+                cs.visibility !== 'hidden' &&
+                parseFloat(cs.opacity) > 0 &&
+                rect.width * rect.height > 0 &&
+                rect.bottom > 0 &&
+                rect.top < window.innerHeight &&
+                rect.right > 0 &&
+                rect.left < window.innerWidth,
+              focused: !!active && (active === alert || alert.contains(active)),
+              rect: { top: rect.top, bottom: rect.bottom, height: rect.height },
+              scrollY: window.scrollY,
+              active: active ? active.tagName : null,
+            };
+          })()`)
+        const state = await waitUntil(async () => {
+          const current = await readState()
+          return current && current.visible && current.focused ? current : null
+        }, 1500, 100)
+        if (!state) {
+          const last = await readState()
+          const reasons = []
+          if (!last || !last.visible) reasons.push('not visible in viewport')
+          if (!last || !last.focused) reasons.push('did not receive focus')
+          return {
+            fail: `validation alert was rendered but ${reasons.join(' and ') || 'not revealed'} (${JSON.stringify(last)})`,
+          }
+        }
+        // Return to the top for the geometry checks; the focus/visibility
+        // guard above is what this state exists to verify.
+        await evaluate(`window.scrollTo(0, 0)`)
+        await sleep(80)
         return null
       },
     },
@@ -1881,6 +2298,8 @@ function stateList() {
   ]
 }
 
+const API_STATE_WIDTHS = new Set([390, 1280])
+
 async function runOneState(stateInfo, width, height, theme) {
   const context = {
     route: stateInfo.route,
@@ -1890,14 +2309,29 @@ async function runOneState(stateInfo, width, height, theme) {
     theme,
   }
   currentContext = context
+  if (stateInfo.applicable && !stateInfo.applicable(width)) return
   if (stateInfo.needsApi && !apiAvailable) {
     skipped.push({ ...context, reason: 'API unavailable' })
     console.log(`skip [${stateInfo.slug} ${stateInfo.route} ${width}/${theme}] API unavailable`)
     return
   }
-  if (stateInfo.applicable && !stateInfo.applicable(width)) return
+  if (stateInfo.needsApi && !API_STATE_WIDTHS.has(width)) {
+    // API-backed interaction states run at the two representative widths;
+    // the pure-layout matrix still covers every width. This keeps the
+    // production rate limiter out of the result and halves the runtime.
+    skipped.push({
+      ...context,
+      reason: 'API-dependent state limited to 390/1280 to respect API rate limits',
+    })
+    console.log(`skip [${stateInfo.slug} ${stateInfo.route} ${width}/${theme}] API-dependent state limited to 390/1280`)
+    return
+  }
   const beforeFailures = failures.length
   try {
+    // Begin capture before navigation so load-time console/CSP/network errors
+    // are part of this state, not silently discarded with the previous page.
+    capture = freshCapture()
+    requestUrls.clear()
     await goto(stateInfo.route, {
       width,
       height,
@@ -1905,14 +2339,20 @@ async function runOneState(stateInfo, width, height, theme) {
       motion: stateInfo.motion || 'reduce',
     })
     await waitForReady()
+    // A reload restores the previous scroll offset. Each state is audited from
+    // the top of the page so sticky chrome is compared with the layout a reader
+    // first sees, not with content scrolled underneath it.
+    await evaluate(`window.scrollTo(0, 0)`).catch(() => {})
+    await sleep(60)
     await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 }).catch(() => {})
-    capture = freshCapture()
-    requestUrls.clear()
-    await evaluate(`(() => { if (window.__uiAudit) { window.__uiAudit.csp = []; window.__uiAudit.rejections = []; } return true; })()`).catch(() => {})
     const setupResult = await stateInfo.setup()
     if (setupResult && setupResult.apiSkip) {
-      skipped.push({ ...context, reason: `API unavailable: ${setupResult.detail}` })
-      console.log(`skip [${stateInfo.slug} ${stateInfo.route} ${width}/${theme}] API unavailable (${setupResult.detail})`)
+      const rateLimited = [...capture.httpErrors, ...capture.network].some((entry) =>
+        /429|too many requests|rate[ -]?limit/i.test(entry),
+      )
+      const reason = rateLimited ? 'API rate-limited' : 'API unavailable'
+      skipped.push({ ...context, reason: `${reason}: ${setupResult.detail}` })
+      console.log(`skip [${stateInfo.slug} ${stateInfo.route} ${width}/${theme}] ${reason} (${setupResult.detail})`)
       return
     }
     if (setupResult && setupResult.fail) {
@@ -1922,6 +2362,10 @@ async function runOneState(stateInfo, width, height, theme) {
         text: stateInfo.slug,
       })
     }
+    // Interactions such as scrolling a validation alert into view leave the
+    // page scrolled. Geometry checks below assume the top-of-page layout even
+    // when setup failed, so reset it unconditionally.
+    await evaluate(`window.scrollTo(0, 0)`).catch(() => {})
     await waitForReady()
     await sleep(120)
     const auditResult = await evaluate(`(${auditInPage.toString()})()`)
@@ -2002,6 +2446,7 @@ async function auditThemeToggle() {
     await send('Page.reload', { ignoreCache: true })
     await waitUntil(async () => loadCount > beforeLoad, 10000, 30)
     await waitForReady()
+    await evaluate(`window.scrollTo(0, 0)`).catch(() => {})
     const reloaded = await evaluate(`({ theme: document.documentElement.dataset.theme || null, stored: localStorage.getItem('trialscope-theme') })`)
     if (reloaded.theme !== 'light') {
       addFailure('theme-toggle', `persisted theme did not survive reload (data-theme=${reloaded.theme})`, {
@@ -2078,10 +2523,14 @@ try {
   }
   mkdirSync(join(root, 'qa-shots'), { recursive: true })
   writeFileSync(join(root, 'qa-shots', 'ui-report.json'), JSON.stringify(report, null, 2))
+  if (failures.length > 0) {
+    console.log('')
+    printFailureGroups()
+  }
   console.log(
     failures.length === 0
-      ? '\nui audit: OK'
-      : `\nui audit: ${failures.length} failure(s)`,
+      ? `\nui audit: OK`
+      : `\nui audit: ${failures.length} failure(s) across ${failureGroups.size} distinct cause(s)`,
   )
   if (skipped.length > 0) {
     console.log(`ui audit: ${skipped.length} API-dependent state(s) skipped`)

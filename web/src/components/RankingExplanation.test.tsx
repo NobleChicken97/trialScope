@@ -55,7 +55,11 @@ describe('RankingExplanation', () => {
 
     const toggle = screen.getByRole('button', { name: 'Ranking detail' })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(toggle).toHaveAttribute('aria-controls')
+    // The panel stays in the DOM (hidden) while collapsed so aria-controls
+    // always names an existing element.
+    const panelId = toggle.getAttribute('aria-controls') ?? ''
+    expect(document.getElementById(panelId)).toBeInTheDocument()
+    expect(document.getElementById(panelId)).toHaveAttribute('hidden')
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
   })
 
