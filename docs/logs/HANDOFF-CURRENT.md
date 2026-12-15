@@ -1,139 +1,104 @@
-# HANDOFF — current state (written 2026-12-14, end of day)
+# HANDOFF — current state (updated 2026-12-15)
 
-Read this first, then resume at "Next steps". Everything below was verified
-today unless marked otherwise.
+Read this first. Everything below is verified unless marked unverified.
 
 ## TL;DR
 
-- **Live production = 1.7.0**, commit `c4e9d76` (also `main` and `origin/main`).
-  CI on `c4e9d76` is green (`49338821411`).
-- **Work in progress** is committed on branch **`wip/ui-polish`** (`70c4209`),
-  NOT deployed. It contains the schematic root-cause fixes, the key-term
-  underline rule, `browser_qa.mjs` geometry invariants and a `scripts/ui_audit.mjs`
-  scaffold. Verified on the branch: eslint clean, **58 files / 521 tests**,
-  build + prerender ok, `browser QA: OK`. `ui_audit.mjs` has syntax OK but has
-  NOT been run to green yet.
-- Nothing is half-committed: working tree is clean.
+- **Live production = 1.8.0**, commit `5f8e3a6` (`main == origin/main`).
+  CI green (`49490564509`). Deployed to distribution `E3L4JHOIY7D944`,
+  invalidations `I839U2PEYOLUXMANJTMJB66J4R` then
+  `IF3UCE3NE18EEPUD7YTLZTRDQZ` (the second carried the error-focus fix).
+- **Working tree is clean on `main`.** The old `wip/ui-polish` branch was
+  fast-forwarded into `main`; it can be deleted.
+- All gates were run on this tree before push: eslint clean, **522 tests / 58
+  files**, build + prerender, `ui audit: OK` (dist, 115 states, 48 API-width
+  cells skipped by design), `browser QA: OK` (dist), `public smoke: OK`.
+- Production re-verification of the final build: `browser QA: OK`,
+  **`ui audit: OK`** (48 API-dependent width cells skipped by design).
 
-## Next steps (in order)
+## What shipped in 1.8.0
 
-1. `git checkout wip/ui-polish` (already checked out if you resume in place).
-2. Run the new auditor against the built dist — this is the unfinished task:
-   ```powershell
-   cd \\wsl.localhost\Ubuntu\root\projects\trialscope\web
-   # in WSL: VITE_API_BASE= npm run build
-   node "\\wsl.localhost\Ubuntu\root\projects\trialscope\scripts\ui_audit.mjs" --dist "\\wsl.localhost\Ubuntu\root\projects\trialscope\web\dist"
-   ```
-   The worker implementing `ui_audit.mjs` was interrupted; treat the script as
-   **unverified** until it runs end-to-end. Fix every real violation it reports
-   (root cause, no exclusions), re-run until `ui audit: OK`.
-3. Re-run the other gates: `scripts/browser_qa.mjs --dist …` (must stay
-   `browser QA: OK`), `scripts/seo_perf_audit.mjs --dist …`, `npm run lint`,
-   `npx vitest run`, `python3 scripts/public_smoke.py` (production, read-only).
-4. Version bump to **1.8.0** (`bash scripts/version.sh set 1.8.0`, then
-   `cargo check --workspace`, then `bash scripts/version.sh check`) and a
-   CHANGELOG entry covering: schematic parent-cause fix, key-term underline
-   restored, `ui_audit.mjs`.
-5. Deploy web (see Deploy commands), verify live: `/match` flow screenshot,
-   trial sheet criteria underlined only for key terms, FIG. 03 zoom clean
-   (no arrows through boxes), `browser_qa.mjs --base` and `ui_audit.mjs --base`
-   against production.
-6. Commit on `main` (fast-forward `wip/ui-polish` or merge), push with the
-   askpass recipe, and **watch the CI run for that exact commit** (`gh run watch`).
-7. Update `docs/logs/DESIGN.md` (add T24) and `docs/logs/SESSION-2026-12-14.md`.
+- **Schematics root cause**: stage rects opaque (`--color-schematic-surface`);
+  connectors/arrows/rules emitted before stage groups in `CriteriaSchematic`,
+  `EligibilityFlow`, `ArchitectureDiagram`; uniform geometry (match columns
+  `y=44,h=148`; FIG. 03 wide `y=36,h=86`, narrow `x=44,w=296,h=64`); labels fit
+  (`MEDS · LABS`); `<title>` tooltips replaced with `aria-label` + `<desc>`.
+- **Underline rule**: `.term-link--key` (KEY TERMS set) keeps the dotted accent
+  underline at rest; every other term underlines on hover/focus only. Parsed
+  span `<mark>` has no underline.
+- **`scripts/ui_audit.mjs`**: routes × 320/390/768/1024/1280/1440 × dark/light
+  × interaction states; checks overflow, text clipping, out-of-viewport, text
+  and control overlap (text ranges), touch targets <24px, focus + sticky-header
+  occlusion, SVG geometry, broken images, duplicate ids, dangling ARIA refs,
+  console/CSP/network, axe; screenshots + deduplicated JSON report; 429 = skip.
+- **Product fixes from the audit**: result titles wrap (no 2-line clamp);
+  `RankingExplanation` panel always in DOM (`hidden={!open}`) so
+  `aria-controls` resolves; `scroll-padding-top:6rem`; 24px hit areas for
+  prose/list/glossary/footer/reference links; responsive latency grid;
+  validation/server-error alerts in Match, Search and TrialDetail take focus
+  and `scrollIntoView({block:'center'})` so a failed submit on a phone is seen.
+- **Key-term underline** and **ranking explainability** (1.7.0) are live.
 
-## What is on `wip/ui-polish` (70c4209)
+## Next steps
 
-- **Schematics (root cause)**: all stage rects now opaque (`--color-schematic-surface`);
-  every connector/arrow/rule is emitted BEFORE the stage groups in
-  `CriteriaSchematic.tsx`, `EligibilityFlow.tsx`, `ArchitectureDiagram.tsx`
-  (and swept `PipelineDiagram.tsx`). Match flow columns share `y=44, h=148`;
-  FIG. 03 wide boxes share `y=36, h=86`, narrow `x=44, w=296, h=64`; labels fit
-  (`MEDICATIONS · LABS` → `MEDS · LABS`); `<title>` tooltips replaced by
-  `aria-label` + `<desc>`.
-- **Underline**: `.term-link--key` (only the KEY TERMS set) keeps dotted accent
-  underline at rest; other terms underline on hover/focus only.
-- **Harness**: `browser_qa.mjs` gained SVG geometry invariants (opaque rects,
-  text inside box, aligned stages, paths not intersecting text) and a
-  text-overflow sweep on all routes at 1280/390; screenshots saved to
-  `qa-shots/` (gitignored).
-- **`scripts/ui_audit.mjs`**: 72 KB scaffold by the interrupted worker —
-  syntax ok, NOT validated.
+1. All gates are green on the live 1.8.0. Delete the merged branch:
+   `git branch -d wip/ui-polish` (if it still exists).
+2. Re-run the gates only when you change something:
+   `node "\\wsl.localhost\Ubuntu\root\projects\trialscope\scripts\ui_audit.mjs" --base https://trialscope.noblechicken.me`
+3. Optional product next steps (pick with the owner): hydration for
+   fragment-carrying visits; true HTTP 404 at the edge (viewer-response
+   function + distribution update); stale `demo/harmful-change` branch (its CI
+   run fails by design); the `9,000` snapshot when the index is rebuilt.
+4. Security follow-up: GitHub support purge request for pre-rewrite SHAs
+   (`a9368d3`, `37dd435`) — paste-ready text in
+   `docs/logs/SESSION-2026-12-14.md`. The 09:00 reminder fired 2026-12-15;
+   confirm with the owner whether it was filed.
 
-## Environment facts you need
+## Environment facts
 
-- Repo is WSL2: `/root/projects/trialscope` (Windows
-  `\\wsl.localhost\Ubuntu\root\projects\trialscope`). Session cwd is
-  `C:\Users\arpan\Desktop\projects\project X\browser_medial`.
-- Shell scripts: write to `/tmp/x.sh` (via the WSL path) then
+- Repo WSL2: `/root/projects/trialscope` (`\\wsl.localhost\Ubuntu\root\projects\trialscope`).
+  Session cwd: `C:\Users\arpan\Desktop\projects\project X\browser_medial`.
+- Shell scripts: write to `\\wsl.localhost\Ubuntu\tmp\x.sh`, run
   `wsl -d Ubuntu -e bash -lc "bash /tmp/x.sh"`. `cargo` needs
-  `export PATH="$HOME/.cargo/bin:$PATH"` inside the script.
-- Browser scripts (`browser_qa.mjs`, `seo_perf_audit.mjs`, `ui_audit.mjs`) run
-  with **Windows node** (v26 has `WebSocket`); WSL node is v18. Run them from
-  PowerShell, `--dist` accepts a WSL UNC path. They serve `/api` via a proxy to
-  production.
-- `gh` is on Windows only (PowerShell). AWS CLI is on Windows only (profile
-  `arpan`), with the `RequireMFAForSensitiveActions` policy attached — S3,
-  CloudFront and SSM work; IAM/billing calls are denied without MFA (by design).
-- Push recipe (PowerShell):
-  ```powershell
-  $env:GIT_TOKEN = (gh auth token); $env:WSLENV = "GIT_TOKEN"
-  wsl -d Ubuntu -e bash -lc "bash /tmp/push.sh"
-  ```
-  where `/tmp/push.sh` writes `/tmp/askpass.sh` (echo `$GIT_TOKEN`), exports
-  `GIT_ASKPASS=/tmp/askpass.sh`, `GIT_TERMINAL_PROMPT=0`, and runs
-  `git push origin main`.
+  `export PATH="$HOME/.cargo/bin:$PATH"`.
+- Browser scripts use **Windows node** (v26 has WebSocket); WSL node is v18.
+  Run from PowerShell; `--dist` takes the UNC dist path; `--base` audits
+  production. Screenshots + JSON reports go to `qa-shots/` (gitignored).
+- `gh` and AWS CLI live on Windows only. AWS profile `arpan` has
+  `RequireMFAForSensitiveActions` attached: S3/CloudFront/SSM allowed, IAM and
+  billing denied without MFA by design.
+- Push: set `$env:GIT_TOKEN = (gh auth token); $env:WSLENV = "GIT_TOKEN"` then
+  run a script that writes `/tmp/askpass.sh` (`echo "$GIT_TOKEN"`), exports
+  `GIT_ASKPASS=/tmp/askpass.sh GIT_TERMINAL_PROMPT=0`, `git push origin main`.
 - Web deploy: `cd web && VITE_API_BASE= npm run build`; copy `dist` to
   `C:\Users\arpan\AppData\Local\Temp\ts-dist-<ver>`; PowerShell
   `aws s3 sync <dir> s3://browspriv-522412052856-staging-site --delete --quiet`;
   `aws cloudfront create-invalidation --distribution-id E3L4JHOIY7D944 --paths "/*"`;
-  wait `invalidation-completed` before verifying.
-- Server deploy (only when Rust changed): copy
-  `target/release/browspriv-server` to Windows temp, `aws s3 cp … s3://browspriv-522412052856-staging-artifacts/bin/browspriv-server`,
-  then SSM `send-command` `AWS-RunShellScript` `commands=["sudo browspriv-sync"]`
-  on `i-0ac5378c6f4d51aac`.
-- CloudFront function `browspriv-spa-rewrite` maps known routes
-  (`/`, `/search`, `/match`, `/about`, `/info`, `/glossary`) to shells and
-  everything else extensionless to `/404/index.html`. `get-function` takes the
-  outfile as a POSITIONAL arg in this CLI; config JSON must be passed via
-  `file://` (PowerShell strips quotes); publish is a separate
-  `publish-function` call. Terraform source in `infra/modules/cdn/main.tf`
-  mirrors the live function. Do **not** run a full `terraform apply` (EC2
-  replacement drift).
-- CI minutes are near the monthly cap; each push costs ~25 billable minutes.
-  Node 20 deprecation warning is gone (actions bumped to v7).
-- A reminder is scheduled for **2026-12-15 09:00 IST** (`aut_274a38e12001uaDi7hfS15akun`)
-  to file the GitHub support purge request for the pre-rewrite SHAs
-  (`a9368d3`, `37dd435`). The paste-ready text is in
-  `docs/logs/SESSION-2026-12-14.md`.
+  wait invalidation; then `browser_qa.mjs --base …` and `ui_audit.mjs --base …`.
+- Server deploy (only if Rust changed): copy
+  `target/release/browspriv-server` to Windows temp, upload to
+  `s3://browspriv-522412052856-staging-artifacts/bin/browspriv-server`, SSM
+  `AWS-RunShellScript` `commands=["sudo browspriv-sync"]` on
+  `i-0ac5378c6f4d51aac`.
+- CloudFront function `browspriv-spa-rewrite`: known routes → shells, other
+  extensionless paths → `/404/index.html`. CLI quirk: `get-function` takes the
+  outfile as a positional arg; config JSON via `file://`; `publish-function` is
+  separate. Terraform `infra/modules/cdn/main.tf` mirrors live. Never run a
+  full `terraform apply` (EC2 replacement drift).
+- CI is near the monthly minutes cap: each push ≈ 25 billable minutes. Docs-only
+  commits can use `[skip ci]` in the subject.
 - OpenCode config: `browser_medial\opencode.json` and
-  `~/.config/opencode/opencode.jsonc` both pin
-  `opencode-go/deepseek-v4.1-flash` with no `variant` (default thinking).
+  `~/.config/opencode/opencode.jsonc` both `opencode-go/deepseek-v4.1-flash`,
+  no variant. Global `AGENTS.md` rule **H0** auto-reads this file.
 
-## Known residuals (deliberate, documented)
+## Known residuals (deliberate)
 
-- Unknown paths return HTTP 200 at the edge (404 content + `noindex`); a true
-  404 status needs a viewer-response function + distribution update.
-- Hydration is skipped for visits carrying fragment state or light palette
-  (they render client-side, still correct, slightly slower first paint).
-- `main` has a stale branch `demo/harmful-change` whose CI run fails by design;
-  the branch carries only the accepted IaC occurrences of the account ID.
+- Unknown paths return HTTP 200 at the edge (404 content + `noindex`).
+- Fragment-state and light-palette visits skip hydration (client render, still
+  correct).
+- `demo/harmful-change` stale branch, failing CI by design; carries only the
+  accepted IaC account-ID occurrences.
 - Account ID remains literal in 11 tracked IaC/script files (names live AWS
-  resources). Accepted; record in `AUDIT.md` Appendix D.
-- `docs/logs/SEO.md` describes the 5-URL sitemap but may still mention old
-  head-only wording — check when touching docs.
-- Trial detail "Why it matched" snippet can begin with a leading ellipsis; not
-  fixed.
-
-## Verified product state live (1.7.0)
-
-- Routes `/`, `/search`, `/match`, `/about`, `/info`, `/glossary` all serve
-  prerendered bodies; 404 shell for unknown paths; `/match` has its own
-  canonical.
-- Match API rejects `male + pregnant` with 400; form blocks it too.
-- Reference layer: 65 cited terms, key terms underlined (1.8.0 branch), raw
-  criteria clickable, reference panel with Escape/focus return.
-- Search results explain ranking (summary + table, sum/score = 1.000000
-  verified on two live trials).
-- FIG. 03 zoom 1.35 (1.8.0 fixes transparency/paint order).
-- Public smoke OK; browser QA OK on production (1.7.0).
+  resources) — accepted, recorded in `AUDIT.md` Appendix D.
+- Trial detail "Why it matched" snippet can begin with a leading ellipsis.
+- `docs/logs/SEO.md` may still mention head-only shells.
