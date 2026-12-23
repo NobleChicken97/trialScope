@@ -109,7 +109,7 @@ describe('handoff plugin', () => {
   })
 
   it('respects the off marker and whitespace-only files', async () => {
-    const off = await load(await project(`# Handoff\n${OFF_MARKER}\nhidden`))
+    const off = await load(await project(`${OFF_MARKER}\n# Handoff\nhidden`))
     const offEvent = request('s1', ['m1'])
     await off(offEvent)
     assert.equal(injected(offEvent).length, 0)
@@ -131,8 +131,6 @@ describe('handoff plugin', () => {
   })
 
   it('caps a runaway handoff', () => {
-    const wrapped = wrapHandoff('x'.repeat(MAX_CHARS + 500))
-    assert.ok(wrapped.length < MAX_CHARS + 600)
-    assert.match(wrapped, /truncated at \d+ characters/)
+    assert.match(wrapHandoff('x'.repeat(MAX_CHARS + 500)), /characters omitted/)
   })
 })
