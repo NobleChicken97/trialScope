@@ -38,3 +38,6 @@ crash.log
 
 # Browser-QA screenshots (local review artefacts)
 qa-shots/
+
+# Project handoff: local-only state injected by .opencode/plugins/handoff.js
+.opencode/handoff/

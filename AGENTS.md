@@ -101,6 +101,11 @@ history and is never moved or renumbered. Pre-releases use `X.Y.Z-rc.N`.
 - **Numbers:** a number may enter `README.md` only if it appears in
   `docs/benchmarks/summary.md` or another measured doc. `scripts/claims_check.py`
   enforces this; run it before pushing docs.
+- **Handoff:** session state for this project lives in
+  `.opencode/handoff/CURRENT.md` (gitignored, injected automatically by
+  `.opencode/plugins/handoff.js`). Write it with `/handoff`, read it with
+  `/handoff-show`. It never contains secrets or personal data, and it is
+  project-local by design: do not add a global rule pointing at it.
 
 ## W16 additions for this project
 
