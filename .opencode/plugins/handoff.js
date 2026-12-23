@@ -7,10 +7,10 @@
  * the file inside the project location it was loaded for. There is no global
  * rule and no shared path, so another project's agent cannot see this handoff.
  *
- * Injection policy: once per session, again when the handoff file changed
- * (so `/handoff` mid-session takes effect), and again after a compaction
- * replaced the history the block was injected into. The file is re-read only
- * when its mtime or size changed.
+ * Injection policy: the handoff is added to the system context on every
+ * agent-loop request (including tool continuations), because the system part
+ * is per-request and not persisted in history. The file is re-read only when
+ * its mtime or size changed.
  */
 
 /** Project-relative path of the handoff file. */
@@ -109,30 +109,16 @@ export default {
       }
     }
 
-    /** sessionID -> { anchorMessageId, hash } */
-    const records = new Map()
-
     await ctx.session.hook('context', async (event) => {
       try {
         const handoff = await current()
         if (!handoff || !handoff.text.trim() || handoff.text.includes(OFF_MARKER)) {
-          records.delete(event.sessionID)
           return
         }
-        const ids = (event.messages ?? []).map(messageId).filter(Boolean)
-        const first = ids[0] ?? null
-        const record = records.get(event.sessionID)
-        if (!needsInjection(record, ids, handoff.hash)) {
-          if (record.anchorMessageId === null && first !== null) {
-            record.anchorMessageId = first
-          }
-          return
-        }
+        // The system part is per-request, not persisted history: add the
+        // handoff on every agent-loop request (including tool continuations)
+        // or the model loses it after its first tool call.
         event.system.push({ type: 'text', text: wrapHandoff(handoff.text) })
-        records.set(event.sessionID, {
-          anchorMessageId: first,
-          hash: handoff.hash,
-        })
       } catch {
         // A handoff problem must never break a model request.
       }

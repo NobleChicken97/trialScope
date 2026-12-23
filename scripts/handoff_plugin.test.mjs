@@ -14,14 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 
-import plugin, {
-  HANDOFF_PATH,
-  MAX_CHARS,
-  OFF_MARKER,
-  fingerprint,
-  needsInjection,
-  wrapHandoff,
-} from '../.opencode/plugins/handoff.js'
+import plugin, { HANDOFF_PATH, MAX_CHARS, OFF_MARKER, wrapHandoff } from '../.opencode/plugins/handoff.js'
 
 const roots = []
 
@@ -77,7 +70,7 @@ afterEach(async () => {
 })
 
 describe('handoff plugin', () => {
-  it('injects the handoff once per session history', async () => {
+  it('injects on every request, so tool continuations keep the handoff', async () => {
     const hook = await load(await project('# Handoff\nNext: run the tests.'))
     const first = request('s1', ['m1'])
     await hook(first)
@@ -86,20 +79,15 @@ describe('handoff plugin', () => {
 
     const second = request('s1', ['m1', 'm2'])
     await hook(second)
-    assert.equal(injected(second).length, 0)
+    assert.equal(injected(second).length, 1)
   })
 
-  it('injects again after a compaction replaced the anchored history', async () => {
+  it('injects again after a compaction replaced the history', async () => {
     const hook = await load(await project('# Handoff\nState: mid-flight.'))
     await hook(request('s1', ['m1']))
-    // Compaction: the old history is replaced by a summary message.
     const compacted = request('s1', ['summary-1'])
     await hook(compacted)
     assert.equal(injected(compacted).length, 1)
-    // ...and not again on the next ordinary call.
-    const next = request('s1', ['summary-1', 'm2'])
-    await hook(next)
-    assert.equal(injected(next).length, 0)
   })
 
   it('injects again when the handoff file changed', async () => {
@@ -146,16 +134,5 @@ describe('handoff plugin', () => {
     const wrapped = wrapHandoff('x'.repeat(MAX_CHARS + 500))
     assert.ok(wrapped.length < MAX_CHARS + 600)
     assert.match(wrapped, /truncated at \d+ characters/)
-  })
-})
-
-describe('needsInjection', () => {
-  it('decides from anchor, hash and history', () => {
-    const hash = fingerprint('a')
-    assert.equal(needsInjection(undefined, ['m1'], hash), true)
-    assert.equal(needsInjection({ anchorMessageId: 'm1', hash }, ['m1', 'm2'], hash), false)
-    assert.equal(needsInjection({ anchorMessageId: 'm1', hash }, ['summary'], hash), true)
-    assert.equal(needsInjection({ anchorMessageId: 'm1', hash }, ['m1'], fingerprint('b')), true)
-    assert.equal(needsInjection({ anchorMessageId: null, hash }, ['m1'], hash), false)
   })
 })

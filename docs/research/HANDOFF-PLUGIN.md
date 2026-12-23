@@ -24,10 +24,10 @@ construction.
 
 - The plugin resolves the project directory from `ctx.location` and reads
   `.opencode/handoff/CURRENT.md` from it. No other path is ever read.
-- On every primary model request (`context` hook) it decides whether to
-  inject: once per session, again when the file's fingerprint changes, and
-  again after a compaction, detected because the message the block was
-  anchored to no longer exists in the history.
+- On every primary model request (`context` hook, including tool
+  continuations) it appends the handoff to the system array. The system part
+  is per-request and not persisted in history, so injecting on every request is
+  what keeps it present after a tool call; compaction is covered the same way.
 - The block is labelled as recorded project state that may be stale, not as
   instructions from the user.
 - The file read is cached by mtime and size, so the steady-state cost is one
