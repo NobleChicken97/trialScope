@@ -28,6 +28,7 @@ Things that look tempting but are wrong (paths not to touch, unsafe deploys,
 stale assumptions), each with one line of why.
 
 Rules:
+- Ignore rule first: if this is a git repository, run `git check-ignore -q .opencode/handoff/CURRENT.md`. If it is NOT ignored, add `.opencode/handoff/` to `.gitignore` before writing the handoff, and say that you did. If this is not a git repository, skip this step.
 - No secrets, credentials, tokens, account IDs, personal data or private URLs.
   Describe the need instead ("deploy credentials live outside the repo").
 - Prefer specific file paths, command lines and numbers over prose.
