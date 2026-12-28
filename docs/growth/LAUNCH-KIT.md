@@ -1,5 +1,10 @@
 # TrialScope launch kit
 
+> Note (2026-12-28): live hosting is paused (cloud credits expired; the AWS
+> stack was removed and `trialscope.noblechicken.me` is offline). Do not post
+> or submit the live links in this kit until a new deployment target exists;
+> the product runs locally (`make local`, `docs/runbooks/local-testing.md`).
+
 Prepared 2026-12-12. **Nothing in this file may be posted outside the repository
 without the owner's explicit approval.** External posting, account creation and
 email are owner actions.

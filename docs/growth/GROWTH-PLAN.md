@@ -1,5 +1,11 @@
 # TrialScope growth plan
 
+> Note (2026-12-28): live hosting is paused (cloud credits expired; the AWS
+> stack was removed and `trialscope.noblechicken.me` is offline). References
+> below to the live site describe the target state for a relaunch; until a new
+> deployment target is chosen, run locally (`make local`,
+> `docs/runbooks/local-testing.md`) and do not publish links to the dead site.
+
 Status: **G0 started 2026-12-12; re-evaluated by court 2026-12-13.** This
 document is the re-evaluation of the programme after the design, motion and SEO
 pass. It does not replace [the roadmap](../ROADMAP.md); it adds the growth
