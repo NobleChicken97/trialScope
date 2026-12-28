@@ -261,10 +261,7 @@ fn ends_cvc(word: &[char]) -> bool {
         return false;
     }
     let flags = vowel_flags(word);
-    !flags[len - 3]
-        && flags[len - 2]
-        && !flags[len - 1]
-        && !matches!(word[len - 1], 'w' | 'x' | 'y')
+    !flags[len - 3] && flags[len - 2] && !flags[len - 1] && !matches!(word[len - 1], 'w'..='y')
 }
 
 /// Step 1a: plural forms.
