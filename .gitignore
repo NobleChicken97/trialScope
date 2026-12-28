@@ -41,3 +41,6 @@ qa-shots/
 
 # Project handoff: local-only state injected by .opencode/plugins/handoff.js
 .opencode/handoff/
+
+# Serena MCP project cache (tool state, not source)
+.serena/
