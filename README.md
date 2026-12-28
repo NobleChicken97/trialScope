@@ -1,10 +1,17 @@
 # TrialScope
 
-**Live: <https://trialscope.noblechicken.me/>** — a 9,000-study public demo of
-the engine described here. `TrialScope` is the product name; the Rust crates,
-Python packages and AWS resources retain the `browsPriv` name.
+> **Live hosting is paused.** Cloud credits expired and the hosted demo at
+> `trialscope.noblechicken.me` is offline (the AWS stack was removed; confirmed
+> offline on 2026-12-28). The project is local-testing-first until a new
+> deployment target is chosen: run it with `make local` and gate changes with
+> `make local-smoke` (see [Run locally](#run-locally) and
+> [docs/runbooks/local-testing.md](docs/runbooks/local-testing.md)).
 
-[![TrialScope - search 9,000 clinical trials and read the eligibility criteria](web/public/og-image.png)](https://trialscope.noblechicken.me/)
+A 9,000-study public demo of the engine described here. `TrialScope` is the
+product name; the Rust crates, Python packages and AWS resources retain the
+`browsPriv` name.
+
+![TrialScope - search 9,000 clinical trials and read the eligibility criteria](web/public/og-image.png)
 
 A from-scratch search and eligibility-matching engine over the public ClinicalTrials.gov registry.
 
@@ -18,11 +25,43 @@ browsPriv indexes the public ClinicalTrials.gov registry with its own compressed
 
 ## Try it
 
-1. Search a condition, an intervention, or an NCT ID on the [live demo](https://trialscope.noblechicken.me/).
+Run the demo locally with `make local` and open <http://127.0.0.1:3000> (see [Run locally](#run-locally)):
+
+1. Search a condition, an intervention, or an NCT ID.
 2. Open a trial to see its parsed inclusion and exclusion criteria beside the source text.
 3. Open **Match**, describe a de-identified profile, and read the satisfied, violated and unknown criteria. No account is required and the API does not log profile text; do not enter identifying information.
 
 The demo indexes 9,000 studies from the 2026-12-06 snapshot, not the full registry. The full-scale measurements are in the table below.
+
+## Run locally
+
+Live cloud hosting is paused (see the note at the top), so the supported way
+to use the product is the local stack. It runs the real server binary against
+the data already on disk and serves the built site with a same-origin `/api`
+proxy and the same routing the CDN provided.
+
+Prerequisites: WSL2 Ubuntu (or Linux), the Rust toolchain, Node 20+ (the WSL
+Node 18 already installed also works), Python 3.10+, and the data directories
+`data/indexes/v2`, `data/parsed/v1`, `data/eligibility/v2` (they are
+gitignored; see [docs/runbooks/local-testing.md](docs/runbooks/local-testing.md)
+and [docs/runbooks/rebuild-index.md](docs/runbooks/rebuild-index.md)).
+
+```sh
+make local         # start the stack: web http://127.0.0.1:3000, API http://127.0.0.1:8080
+make local-smoke   # start, run scripts/public_smoke.py against it, stop; non-zero on failure
+make local-server  # API only on 127.0.0.1:8080
+make local-web     # static web + /api proxy only on 127.0.0.1:3000
+make local-build   # build target/release/browspriv-server and web/dist (VITE_API_BASE=)
+```
+
+- Web: <http://127.0.0.1:3000> (routes `/`, `/match`, `/about`, `/info`, `/glossary`).
+- API: <http://127.0.0.1:8080> (`/healthz`, `/api/v1/stats`, `/api/v1/search?q=diabetes`, `/api/v1/trial/{id}`), also proxied at `/api/*` on port 3000.
+- Everything binds `127.0.0.1` only; `Ctrl-C` stops both processes. No secrets and no network access at runtime.
+- Docker alternative: `docker compose -f docker/compose.yaml up --build` — not verified on this host (Docker daemon unavailable on 2026-12-28); see the runbook before using it.
+
+The full workflow, server environment variables, smoke-test options,
+troubleshooting and UI audit commands are in
+[docs/runbooks/local-testing.md](docs/runbooks/local-testing.md).
 
 ## Architecture
 
@@ -66,7 +105,7 @@ Measured on the 9,000-study registry sample. Every number here is traceable to a
 | **Patient-to-trial ranking on TREC-PM 2019** (12,994 judged pairs, 485 Definitely Relevant) | **F1 0.1710 for Definitely-Relevant vs the rest at a 4.54% false-exclusion rate** (court bar: F1 >= 0.15 with <= 5%), up from 0.0755 / 0.41% for the rule verdict alone (paired delta +0.0990 [+0.0493, +0.1586]). nDCG@10 of the returned order 0.2317 vs 0.1890 (random 0.1327), and 0.5221 when the relevance score is used alone. The ranker is disease specificity + gene/variant + demographics; the rule verdict stays as the exclusion filter and explanation. TREC-PM grades are Definitely/Partially Relevant, not eligible/excluded, so this measures topical ranking (docs/benchmarks/eligibility-trec-pm.md, docs/research/ELIGIBILITY-RANKING.md) |
 | Server memory | 102 MB RSS at 9k, 469 MB at 100k trials (full-registry extrapolation ~2.8 GB) |
 | **Full registry, measured** (registry snapshot 615,411; serving index 615,622) | Store 888 MB, index 1.5 GB, build 396.92 s at 261 MB peak RSS, **server 2.06 GB idle** - so a 1 GB instance cannot serve it. Cold p50 583 ms / p95 2,876 ms at 98 segments; rebuilding at 8 M postings per segment gave 25 segments, **139 ms p50** and a 1.15 GB index. The serving path now uses the engine's Block-Max WAND and segment-parallel retrieval: median of three rounds, warm p50 13.7 ms / p95 100.1 ms over the eight search requests, with short queries at p95 14.6-24.0 ms and long natural-language queries at p95 95.1-120.2 ms (median 100.1) - the 40 ms target is met for the short class only. Full numbers: [docs/logs/CP-SERVING.md](docs/logs/CP-SERVING.md) |
-| Monthly cost | TBD actual; staging is deployed and runs on free-plan credits (expire 2027-01-13) within a 10 USD/month budget alarm |
+| Monthly cost | Hosting paused 2026-12-28 (cloud credits expired); cost of the next deployment target TBD |
 
 ## Repository layout
 
@@ -100,6 +139,7 @@ The pipeline enforces pre-registered gates on relevance, eligibility, latency an
 - [docs/safety.md](docs/safety.md) - safety, privacy, legal and ethics policy
 - [docs/adr/](docs/adr/) - architecture decision records
 - [docs/CI.md](docs/CI.md) - what each CI job proves and how to reproduce it locally
+- [docs/runbooks/local-testing.md](docs/runbooks/local-testing.md) - local run, smoke test and UI audits while hosting is paused
 
 ## License
 

@@ -7,7 +7,7 @@
 SHELL := /bin/sh
 .DEFAULT_GOAL := help
 
-.PHONY: help fmt lint test disk ci clean
+.PHONY: help fmt lint test disk ci clean local local-server local-web local-smoke local-build
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "; print "browsPriv targets:"} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-8s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -32,6 +32,24 @@ disk: ## Report disk usage (never fails)
 
 ci: fmt lint test disk ## Run everything CI runs
 	@echo "make ci: all checks passed (or skipped)."
+
+# Local stack (live cloud hosting is paused; see docs/runbooks/local-testing.md).
+# Everything binds 127.0.0.1 only: web on 3000, API on 8080, /api/* proxied
+# same-origin. Run from WSL2 Ubuntu: the server spawns the Linux release binary.
+local: ## Run the local stack: API 127.0.0.1:8080 + web 127.0.0.1:3000 (Ctrl-C stops both)
+	@node scripts/local_stack.mjs
+
+local-server: ## Run only the local API server on 127.0.0.1:8080
+	@node scripts/local_stack.mjs --server-only
+
+local-web: ## Run only the local web + /api proxy on 127.0.0.1:3000
+	@node scripts/local_stack.mjs --web-only
+
+local-smoke: ## Start the local stack, run scripts/public_smoke.py against it, stop (non-zero on failure)
+	@node scripts/local_stack.mjs --check
+
+local-build: ## Build the server binary and web/dist for local runs (VITE_API_BASE=)
+	@node scripts/local_stack.mjs --build-only
 
 clean: ## Remove build artifacts
 	@if command -v cargo >/dev/null 2>&1 && [ -f Cargo.toml ]; then cargo clean; else echo "SKIP clean/rust: nothing to clean"; fi

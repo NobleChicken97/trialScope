@@ -1,5 +1,11 @@
 # Runbook: deploy
 
+> **Hosting is paused (2026-12-28).** The AWS stack was taken down when the
+> cloud credits expired and `trialscope.noblechicken.me` is offline; this
+> runbook is kept for the next deployment target and must not be run now.
+> Local testing and smoke: `docs/runbooks/local-testing.md` (`make local`,
+> `make local-smoke`).
+
 Owner checkpoint: CP12 (first deploy) - see `docs/checkpoints.md`.
 Promotion to production: CP20. Topology: `docs/adr/016-cloud-topology-and-cost-plan.md`.
 

@@ -1,5 +1,12 @@
 # SEO and metadata log
 
+> Note (2026-12-28): production hosting is paused (cloud credits expired; the
+> site is offline). The canonical/OG URLs below still describe the metadata
+> baked into `web/dist` and are kept for the next deployment target. Local
+> runs serve the same build on `127.0.0.1`; `scripts/public_smoke.py` checks
+> these origin-dependent tags with `--origin` (see
+> `docs/runbooks/local-testing.md`). This log is otherwise unchanged history.
+
 - Date: 2026-12-12
 - Repo: /root/projects/trialscope (WSL2 Ubuntu)
 - Scope: `web/index.html`, `web/src/lib/router.ts`,

@@ -107,9 +107,30 @@ history and is never moved or renumbered. Pre-releases use `X.Y.Z-rc.N`.
   `/handoff-show`. It never contains secrets or personal data, and it is
   project-local by design: do not add a global rule pointing at it.
 
+## Hosting paused: local-testing-first (2026-12-28)
+
+Live AWS hosting was taken down when the cloud credits expired;
+`https://trialscope.noblechicken.me` is offline until a new deployment target
+is chosen. Until then:
+
+- Verify product changes with the local stack: `make local-smoke` (starts the
+  API on 127.0.0.1:8080 and the built web app on 127.0.0.1:3000, runs
+  `scripts/public_smoke.py`, stops, exits non-zero on failure). Use
+  `make local` for manual checks. Full workflow:
+  `docs/runbooks/local-testing.md`.
+- Do not run the deploy runbooks, Terraform apply, or `scripts/public_smoke.py`
+  against production; nothing is serving there. The supported local form is
+  `public_smoke.py --base http://127.0.0.1:<port> --origin <build origin>`,
+  which `make local-smoke` passes for you.
+- Keep `infra/` and `docs/runbooks/deploy.md` for the next deployment target;
+  do not rewrite deployment history or remove the production defaults.
+- Deployment is paused, not the commit workflow: commits at checkpoints get
+  pushed (global W17), with the CI run for the pushed commit watched.
+
 ## W16 additions for this project
 
 - [ ] `bash scripts/version.sh check` passes (VERSION mirrors agree)
 - [ ] `CHANGELOG.md` updated in the same commit as any release bump
 - [ ] No pushed tag was moved or deleted
 - [ ] Full Terraform plan reviewed (no unexpected destroy/replace) before apply
+- [ ] While hosting is paused: `make local-smoke` passes (or the reason it could not run is stated)

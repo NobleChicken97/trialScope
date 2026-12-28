@@ -1,11 +1,20 @@
 #!/usr/bin/env python3
-"""Public smoke test for the deployed TrialScope site.
+"""Public smoke test for a deployed or locally served TrialScope site.
 
 No credentials, no writes beyond one trial read and one de-identified match
-request. Run after a deploy:
+request. Run after a deploy, or against the local stack (make local-smoke):
 
     python scripts/public_smoke.py
     python scripts/public_smoke.py --base https://staging.example
+
+Canonical and Open Graph URLs in the built HTML encode the site origin the
+frontend was built for (https://trialscope.noblechicken.me, even while hosted
+locally). When --base is a different origin (a local stack, a staging mirror),
+pass the build's origin with --origin so those assertions check the HTML
+rather than the URL you happen to be hitting:
+
+    python scripts/public_smoke.py --base http://127.0.0.1:3000 \
+        --origin https://trialscope.noblechicken.me
 """
 
 from __future__ import annotations
@@ -53,8 +62,14 @@ def json_body(payload: bytes) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", default=DEFAULT_BASE)
+    parser.add_argument(
+        "--origin",
+        default=None,
+        help="site origin encoded in the build's canonical/OG URLs (default: --base)",
+    )
     args = parser.parse_args()
     base = args.base.rstrip("/")
+    origin = (args.origin or base).rstrip("/")
 
     for path, title_fragment in [
         ("/", "TrialScope"),
@@ -70,13 +85,14 @@ def main() -> None:
 
     status, _, payload = request(base, "/info")
     info_html = payload.decode("utf-8", "replace")
-    expect("info canonical", 'rel="canonical" href="' + base + '/info"' in info_html)
+    expect("info canonical", 'rel="canonical" href="' + origin + '/info"' in info_html)
     expect("info prerendered shell", 'id="root"' in info_html and "Data and statistics" in info_html)
 
     status, _, payload = request(base, "/glossary")
     html = payload.decode("utf-8", "replace")
-    expect("glossary canonical", 'rel="canonical" href="' + base + '/glossary"' in html)
+    expect("glossary canonical", 'rel="canonical" href="' + origin + '/glossary"' in html)
     expect("glossary og:title", 'property="og:title"' in html and "Glossary of trial" in html)
+    expect("glossary og:url", 'property="og:url" content="' + origin + '/glossary"' in html)
 
     for path, ctype_fragment in [
         ("/robots.txt", "text/plain"),
