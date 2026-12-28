@@ -12,7 +12,7 @@
  * moving any state into the fragment. `replaceState` fires no event, so the
  * migration cannot loop.
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 
 /** Top-level pages of the web app. */
 export type Route = 'search' | 'match' | 'about' | 'info' | 'glossary'
@@ -120,36 +120,65 @@ function currentRoute(): Route {
   return parseRoute(window.location.pathname, window.location.hash)
 }
 
+/** Rewrites a legacy `#/match` style address to its clean path in place. */
+function migrateLegacyUrl(): void {
+  const clean = legacyCleanUrl(window.location.pathname, window.location.hash)
+  if (clean !== null) {
+    window.history.replaceState(null, '', clean)
+  }
+}
+
+function subscribeToRoute(onStoreChange: () => void): () => void {
+  function sync(): void {
+    migrateLegacyUrl()
+    onStoreChange()
+  }
+  window.addEventListener('popstate', sync)
+  window.addEventListener('hashchange', sync)
+  window.addEventListener(NAVIGATE_EVENT, sync)
+  return () => {
+    window.removeEventListener('popstate', sync)
+    window.removeEventListener('hashchange', sync)
+    window.removeEventListener(NAVIGATE_EVENT, sync)
+  }
+}
+
+function getClientRoute(): Route {
+  return currentRoute()
+}
+
+/**
+ * Route the prerendered shell was rendered with.
+ *
+ * `entry-server.tsx` installs an empty fragment, so the hydration render
+ * resolves the route from the path alone. A legacy hash route (`/#/match`)
+ * adopts the shell as the search route and switches after hydration, once the
+ * URL has migrated to its clean path.
+ */
+function getServerRoute(): Route {
+  if (typeof window === 'undefined') return 'search'
+  return routeFromPath(window.location.pathname)
+}
+
 /**
  * Current route, kept in sync with back/forward navigation and with the
  * app's own `navigate` helper.
  *
  * A `hashchange` that only edits page state does not change the route and so
  * does not re-render the page; a legacy route hash is migrated in place.
+ * The hydration render uses the shell's path-only route, then the client
+ * snapshot resolves the fragment the same way it always has.
  */
 export function useRoute(): Route {
-  const [route, setRoute] = useState<Route>(() =>
-    typeof window === 'undefined' ? 'search' : currentRoute(),
+  const route = useSyncExternalStore(
+    subscribeToRoute,
+    getClientRoute,
+    getServerRoute,
   )
 
+  // Normalise a legacy link on first load, before any shared state is read.
   useEffect(() => {
-    function sync() {
-      const clean = legacyCleanUrl(window.location.pathname, window.location.hash)
-      if (clean !== null) {
-        window.history.replaceState(null, '', clean)
-      }
-      setRoute(currentRoute())
-    }
-    window.addEventListener('popstate', sync)
-    window.addEventListener('hashchange', sync)
-    window.addEventListener(NAVIGATE_EVENT, sync)
-    // Normalise a legacy link on first load, before any shared state is read.
-    sync()
-    return () => {
-      window.removeEventListener('popstate', sync)
-      window.removeEventListener('hashchange', sync)
-      window.removeEventListener(NAVIGATE_EVENT, sync)
-    }
+    migrateLegacyUrl()
   }, [])
 
   return route

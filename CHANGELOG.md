@@ -8,6 +8,24 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+### Changed
+
+- Hydration now also adopts the prerendered shell for visits that carry search
+  or match state in the fragment (`#q=`, `#p=`), a light palette, a saved
+  compact result layout, a desktop-width filter rail or a legacy `#/match`
+  hash. Those values are read through `useSyncExternalStore` hooks whose
+  hydration snapshot reproduces the prerender environment, so React adopts the
+  shell and switches to the browser's real state in the re-render right after;
+  only unknown paths (and shells without markup) render fresh.
+- `useTheme` follows OS palette changes until the visitor picks a theme.
+
+### Fixed
+
+- A `#` anchor (`#main`, `#term`) no longer wipes search or match state on
+  `hashchange`, and a restored fragment whose state normalises differently
+  (for example `rerank=1` turned off after a 400, or comma-split conditions)
+  no longer freezes the URL sync.
+
 ## [1.8.0] - 2026-12-15
 
 ### Added

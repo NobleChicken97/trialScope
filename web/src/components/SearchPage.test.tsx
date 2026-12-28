@@ -274,6 +274,80 @@ describe('SearchPage', () => {
     )
   })
 
+  it('restores state in place when a hashchange carries a new query', async () => {
+    const fetchMock = mockApi()
+    window.history.replaceState(null, '', '/search#q=diabetes')
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
+    await waitFor(() =>
+      expect(screen.getByLabelText('Search clinical trials')).toHaveValue(
+        'diabetes',
+      ),
+    )
+
+    act(() => {
+      window.history.replaceState(null, '', '/search#q=cancer')
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+    })
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('Search clinical trials')).toHaveValue(
+        'cancer',
+      ),
+    )
+    await waitFor(() => {
+      const searchCalls = fetchMock.mock.calls
+        .map(([input]) => String(input))
+        .filter((url) => url.includes('/api/v1/search'))
+      expect(searchCalls.length).toBeGreaterThan(0)
+      const last = new URL(searchCalls[searchCalls.length - 1])
+      expect(last.searchParams.get('q')).toBe('cancer')
+    })
+  })
+
+  it('keeps updating the URL after a restored rerank state is turned off', async () => {
+    window.history.replaceState(null, '', '/search#q=breast&rerank=1')
+    mockApi({
+      search: { error: 'rerank=on requires a loaded reranker model' },
+      searchStatus: 400,
+    })
+    const user = userEvent.setup()
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
+    expect(
+      await screen.findByText('The reranker is not available on this server.'),
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText('Rerank results')).not.toBeChecked()
+
+    // The restored state no longer round-trips after rerank was turned off;
+    // the URL sync must still run once the normalised state settles.
+    await waitFor(() => expect(window.location.hash).toBe('#q=breast'), {
+      timeout: 3000,
+    })
+
+    const input = screen.getByLabelText('Search clinical trials')
+    await user.clear(input)
+    await user.type(input, 'cancer{Enter}')
+
+    await waitFor(() => expect(window.location.hash).toBe('#q=cancer'), {
+      timeout: 3000,
+    })
+  })
+
   it('copies the current search link to the clipboard', async () => {
     mockApi()
     const user = userEvent.setup()

@@ -13,8 +13,6 @@ import { describeApiError } from '../lib/errors'
 import { HERO_EYEBROW, HERO_LEDE } from '../lib/heroCopy'
 import {
   URL_WRITE_DELAY_MS,
-  hashParams,
-  searchStateFromParams,
   searchStateToParams,
   writeHashParams,
 } from '../lib/urlstate'
@@ -22,6 +20,9 @@ import type { SearchUrlState } from '../lib/urlstate'
 import { routeHref, NAVIGATE_EVENT } from '../lib/router'
 import { useReveal } from '../lib/reveal'
 import { isKnownPath } from '../lib/meta'
+import { useSearchFragmentState } from '../lib/fragmentState'
+import { useMediaQuery } from '../lib/mediaQuery'
+import { useResultView } from '../lib/resultView'
 import { AdvancedOptions } from './AdvancedOptions'
 import { CompactResults } from './CompactResults'
 import { CopyLinkButton } from './CopyLinkButton'
@@ -40,40 +41,8 @@ interface SearchOptions {
 }
 /** Formats the export buttons offer, in display order. */
 const EXPORT_FORMATS: SearchFormat[] = ['json', 'csv', 'trec']
-/** Result layouts the page can show. */
-type ResultView = 'brief' | 'compact'
 /** Media query that turns the filter rail into a side column. */
 const DESKTOP_RAIL_QUERY = '(min-width: 1024px)'
-/** Local storage key of the chosen result layout. */
-const RESULT_VIEW_KEY = 'trialscope-result-view'
-/** Reads the saved layout; storage may be unavailable (private mode). */
-function readResultView(): ResultView {
-  try {
-    return window.localStorage.getItem(RESULT_VIEW_KEY) === 'compact'
-      ? 'compact'
-      : 'brief'
-  } catch {
-    return 'brief'
-  }
-}
-/** Saves the chosen layout, ignoring storage that refuses writes. */
-function writeResultView(view: ResultView): void {
-  try {
-    window.localStorage.setItem(RESULT_VIEW_KEY, view)
-  } catch {
-    // The page still switches; only the memory of the choice is lost.
-  }
-}
-/**
- * Whether the filter rail starts expanded: always on desktop, and always in
- * environments without `matchMedia` (jsdom, tests), where the rail body must
- * stay reachable. Below 1024px it starts collapsed so results are not pushed
- * under the whole filter form.
- */
-function initialFiltersOpen(): boolean {
-  if (typeof window.matchMedia !== 'function') return true
-  return window.matchMedia(DESKTOP_RAIL_QUERY).matches
-}
 /** Splits URL state into the fields the page keeps in separate state. */
 function optionsOf(state: SearchUrlState): SearchOptions {
   return {
@@ -82,10 +51,6 @@ function optionsOf(state: SearchUrlState): SearchOptions {
     expand: state.expand,
     sort: state.sort,
   }
-}
-/** Reads the search state described by the current hash. */
-function readSearchState(): SearchUrlState {
-  return searchStateFromParams(hashParams(window.location.hash))
 }
 interface SearchPageProps {
   /** Opens the trial detail view for an NCT id. */
@@ -104,11 +69,15 @@ interface SearchPageProps {
  * a horizontal scroll-snap row (tablets).
  */
 function SearchView({ onOpenTrial }: SearchPageProps) {
-  const [initial] = useState(readSearchState)
+  const fragment = useSearchFragmentState()
+  const urlState = fragment.state
+  const urlKey = searchStateToParams(urlState).toString()
   const [response, setResponse] = useState<SearchResponse | null>(null)
-  const [query, setQuery] = useState(initial.query)
-  const [filters, setFilters] = useState<FilterValues>(initial.filters)
-  const [options, setOptions] = useState<SearchOptions>(() => optionsOf(initial))
+  const [query, setQuery] = useState(urlState.query)
+  const [filters, setFilters] = useState<FilterValues>(urlState.filters)
+  const [options, setOptions] = useState<SearchOptions>(() =>
+    optionsOf(urlState),
+  )
   /** Remounts the search bar when a link or back/forward replaces the query. */
   const [restoreKey, setRestoreKey] = useState(0)
   const [loading, setLoading] = useState(false)
@@ -122,13 +91,18 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
    *  new results play the staggered entrance. */
   const [animateResults, setAnimateResults] = useState(false)
   /** Brief cards or the compact table; remembered across visits. */
-  const [view, setView] = useState<ResultView>(readResultView)
+  const [view, changeView] = useResultView()
   /** Mobile disclosure of the filter rail; desktop ignores it in CSS. */
-  const [filtersOpen, setFiltersOpen] = useState(initialFiltersOpen)
+  const filtersDefault = useMediaQuery(DESKTOP_RAIL_QUERY, true)
+  const [filtersOverride, setFiltersOverride] = useState<boolean | null>(null)
+  const filtersOpen = filtersOverride ?? filtersDefault
   const inFlight = useRef<AbortController | null>(null)
   const resultSignature = useRef('')
   const searchAlertRef = useRef<HTMLDivElement>(null)
   const exportAlertRef = useRef<HTMLDivElement>(null)
+  /** Latest fields, read by the URL-sync effect without rerunning it. */
+  const latest = useRef({ query, filters, options })
+  latest.current = { query, filters, options }
   const effectiveQuery = composeQuery(query, filters)
   // New result sets mount new revealed elements (and remove the empty
   // state), so observe whatever the response render put on the page.
@@ -203,36 +177,60 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
     },
     [],
   )
-  // Re-run the search that a reloaded or shared link describes.
-  const mounted = useRef(false)
+  // Run the search the URL describes, and restore its state on back/forward
+  // or a hand-edited hash. The shell renders the empty server snapshot, so a
+  // shared link's state is applied here after hydration, in the same path as
+  // any other restored state. Events that parse to the state already shown
+  // (e.g. a stale hash change queued before mount) are ignored.
+  const initialised = useRef(false)
+  // Key of the state shown before a restore (the shell's empty key during
+  // hydration). The URL writer waits while the fields still match it.
+  const pendingUrl = useRef<string | null>(null)
   useEffect(() => {
-    if (mounted.current) return
-    mounted.current = true
-    void runSearch(initial.query, initial.filters, optionsOf(initial))
-  }, [initial, runSearch])
-  // Back/forward and hand-edited hashes restore the state they describe.
-  // Events that parse to the state already shown (e.g. a stale hash change
-  // queued before mount) are ignored.
-  useEffect(() => {
-    function handleHashChange() {
-      const next = readSearchState()
-      const current = searchStateToParams({ query, filters, ...options })
-      if (searchStateToParams(next).toString() === current.toString()) return
-      void runSearch(next.query, next.filters, optionsOf(next))
-      setRestoreKey((key) => key + 1)
+    if (!fragment.client) return
+    const currentKey = searchStateToParams({
+      query: latest.current.query,
+      filters: latest.current.filters,
+      ...latest.current.options,
+    }).toString()
+    if (currentKey === urlKey) {
+      pendingUrl.current = null
+      if (initialised.current) return
+      initialised.current = true
+      void runSearch(urlState.query, urlState.filters, optionsOf(urlState))
+      return
     }
-    window.addEventListener('hashchange', handleHashChange)
-    return () => window.removeEventListener('hashchange', handleHashChange)
-  }, [query, filters, options, runSearch])
-  // Keep the URL in step with the state, without flooding the history.
+    initialised.current = true
+    pendingUrl.current = currentKey
+    void runSearch(urlState.query, urlState.filters, optionsOf(urlState))
+    setRestoreKey((key) => key + 1)
+  }, [fragment, urlKey, urlState, runSearch])
+  // Keep the URL in step with the state, without flooding the history. After
+  // hydration the shell's empty state is not written back over a fragment
+  // that has not been applied yet; once applied, the URL state is written
+  // unchanged.
   useEffect(() => {
-    const params = searchStateToParams({ query, filters, ...options })
-    const timer = window.setTimeout(
-      () => writeHashParams('search', params),
-      URL_WRITE_DELAY_MS,
-    )
+    if (!fragment.client) return
+    const params = searchStateToParams({
+      query,
+      filters,
+      ...options,
+    }).toString()
+    if (pendingUrl.current !== null) {
+      if (params === pendingUrl.current) return
+      pendingUrl.current = null
+    }
+    const targetHash = params === '' ? '' : `#${params}`
+    const scheduledHash = window.location.hash
+    const timer = window.setTimeout(() => {
+      // A navigation that changed the URL since this write was scheduled
+      // supersedes it; never overwrite the address the reader moved to.
+      const current = window.location.hash
+      if (current !== scheduledHash && current !== targetHash) return
+      writeHashParams('search', new URLSearchParams(params))
+    }, URL_WRITE_DELAY_MS)
     return () => window.clearTimeout(timer)
-  }, [query, filters, options])
+  }, [fragment, query, filters, options])
   const results = response?.results ?? []
   /** Filters and advanced switches the collapsed strip reports as active. */
   const activeFilterCount =
@@ -248,11 +246,6 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
     : response
       ? `${results.length} result${results.length === 1 ? '' : 's'} for “${effectiveQuery}” in ${response.took_ms} ms`
       : 'Enter a search term to see trials.'
-  /** Switches the result layout and remembers the choice. */
-  function changeView(next: ResultView) {
-    setView(next)
-    writeResultView(next)
-  }
   /** Flushes the pending URL write and returns the absolute link. */
   function copyLink(): string {
     writeHashParams(
@@ -327,7 +320,7 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
               // A text search is the moment the results matter: fold the
               // mobile rail away so the first studies sit under the query.
               // Individual filter changes leave the rail open on purpose.
-              if (next.trim() !== '') setFiltersOpen(false)
+              if (next.trim() !== '') setFiltersOverride(false)
               void runSearch(next, filters, options)
             }}
             busy={loading}
@@ -361,7 +354,7 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
               className="filter-rail__toggle"
               aria-expanded={filtersOpen}
               aria-controls="filter-rail-body"
-              onClick={() => setFiltersOpen((open) => !open)}
+              onClick={() => setFiltersOverride(!filtersOpen)}
             >
               <span className="filter-rail__toggle-label">Filters</span>
               <span className="filter-rail__toggle-meta">

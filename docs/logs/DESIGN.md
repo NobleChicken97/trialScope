@@ -2194,7 +2194,10 @@ Hydration is gated by `shouldHydrate`: the prerendered DOM is adopted only when
 it matches what the first client render would produce. A visit carrying search
 or match state in the fragment, a light-palette visitor or an unknown path
 renders fresh, which keeps hydration honest at the cost of a full render on
-those visits. Development-build tests hydrate the real output and fail on any
+those visits. (Superseded 2026-12-28, see T25: state-carrying and light-palette
+visits now hydrate through fixed server snapshots and update in place; only an
+unknown path, or a shell with no markup, renders fresh.) Development-build tests
+hydrate the real output and fail on any
 `console.error`, because a mismatch that only warns in production is invisible.
 
 Splitting came out of the same measurement. The trial sheet, the four non-home
@@ -2270,3 +2273,29 @@ into six causes — three real product bugs (clamped result titles, a dangling
 (unescaped colons in React ids, full-containment focus test for a 1,987 px
 scroll region) and rate-limit noise. All were fixed at the cause; the auditor
 is now a gate rather than a one-off.
+
+## T25 Hydration for state-carrying visits (2026-12-28)
+
+T22 gated hydration on the shell matching the first client render, so a shared
+`/search#q=...` link, a light-palette OS, a saved compact layout or a desktop
+filter rail repainted the page fresh. The tree differed only because browser
+state was read during the render. Those reads now go through
+`useSyncExternalStore` with a server snapshot that reproduces the prerender
+environment (`lib/theme.ts`, `lib/resultView.ts`, `lib/mediaQuery.ts`,
+`lib/fragmentState.ts`, `lib/router.ts`): the hydration render is the shell and
+the browser's real value applies in the re-render right after. `shouldHydrate`
+now rejects only an unknown path and an empty root; a restored fragment takes
+the same `runSearch` / `setForm` path as back/forward.
+
+Review caught two defects before landing. The URL-write guard could stick
+forever when a restored fragment normalised differently (`rerank=1` turned off
+after a 400; comma-split conditions): it now holds the pre-restore key and
+clears on the first render whose params differ. And an in-page anchor
+(`#main`, `#term`) no longer wipes page state on `hashchange`. `useTheme`
+follows OS palette changes until a choice is stored.
+
+Verification: eslint clean; 60 files / 543 tests, with development-build
+hydration tests for light, fragment, compact, desktop-rail and legacy-hash
+visits that fail on any `console.error`; build + prerender; local-stack audits
+`browser QA: OK`, `ui audit: OK` (48 API-dependent cells skipped by design),
+`seo perf: PASS`, a11y report written; claims 82/82; md links OK.

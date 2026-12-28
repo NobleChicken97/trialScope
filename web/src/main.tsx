@@ -1,13 +1,14 @@
 /**
- * Client entry: adopt the prerendered shell when it matches, otherwise render.
+ * Client entry: adopt the prerendered shell, or render fresh when it cannot.
  *
  * The build writes real markup into `#root` for every route
  * (`scripts/prerender.mjs`), so the first paint does not wait for this module.
- * When that markup is what the first client render would produce, React takes
- * it over with `hydrateRoot`; when it is not - a dev server's empty shell, a
- * shared search link, a light palette, the not-found view - the container is
- * rendered fresh with `createRoot` instead. `lib/hydration.ts` holds the rule
- * and the reason for each case.
+ * The shells are rendered in a fixed no-state environment; the pages reproduce
+ * that environment for their hydration render and switch to the browser's
+ * real palette, fragment state and layout after hydration, so only a dev
+ * server's empty shell or the generic not-found shell (which cannot name the
+ * typed path) render fresh with `createRoot`. `lib/hydration.ts` holds the
+ * rule.
  *
  * The route's split page chunk is resolved *before* hydrating, so a
  * prerendered page is never replaced by the Suspense fallback: React only
@@ -26,9 +27,6 @@ import type { AppPages } from './App.tsx'
 import { shouldHydrate } from './lib/hydration'
 import { parseRoute } from './lib/router'
 import type { Route } from './lib/router'
-
-/** Result layout saved by the search page (`SearchPage`'s storage key). */
-const RESULT_VIEW_KEY = 'trialscope-result-view'
 
 /**
  * One resolved page per split route, so hydration starts with the page the
@@ -57,20 +55,12 @@ const ROUTE_PAGE_IMPORTS: Record<
     })),
 }
 
-/** The saved result layout, if the browser allows reading it. */
-function storedResultView(): string | null {
-  try {
-    return window.localStorage.getItem(RESULT_VIEW_KEY)
-  } catch {
-    return null
-  }
-}
-
 /**
  * Boots the app with a fresh root instead of hydrating.
  *
- * The container is cleared first: a shell the client cannot adopt (a light
- * palette, a shared link) must not be left standing behind the new render.
+ * The container is cleared first: a shell the client cannot adopt (the 404
+ * shell, which names no typed path) must not be left standing behind the new
+ * render.
  */
 function renderFresh(container: HTMLElement): void {
   container.replaceChildren()
@@ -90,9 +80,6 @@ async function start(): Promise<void> {
   const adopt = shouldHydrate({
     hasMarkup: container.childElementCount > 0,
     pathname,
-    hash,
-    theme: document.documentElement.dataset.theme,
-    storedResultView: storedResultView(),
   })
 
   if (!adopt) {

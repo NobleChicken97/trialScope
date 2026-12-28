@@ -11,11 +11,10 @@ import type {
 import { sliceByteSpan } from '../lib/spans'
 import {
   URL_WRITE_DELAY_MS,
-  hashParams,
-  matchStateFromParams,
   matchStateToParams,
   writeHashParams,
 } from '../lib/urlstate'
+import { useMatchFragmentState } from '../lib/fragmentState'
 import { CopyLinkButton } from './CopyLinkButton'
 import { EligibilityFlow } from './EligibilityFlow'
 import { MatchResultCard } from './MatchResultCard'
@@ -592,13 +591,13 @@ interface MatchPageProps {
 }
 
 export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
-  const [initial] = useState(() =>
-    matchStateFromParams(hashParams(window.location.hash)),
-  )
+  const fragment = useMatchFragmentState()
+  const urlState = fragment.state
+  const urlKey = matchStateToParams(urlState).toString()
   const [form, setForm] = useState<FormValues>(() =>
-    formFromProfile(initial.profile),
+    formFromProfile(urlState.profile),
   )
-  const [includeNotes, setIncludeNotes] = useState(initial.includeNotes)
+  const [includeNotes, setIncludeNotes] = useState(urlState.includeNotes)
   const [response, setResponse] = useState<MatchResponse | null>(null)
   const [errors, setErrors] = useState<string[]>([])
   const [loading, setLoading] = useState(false)
@@ -608,8 +607,11 @@ export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
   const [extractError, setExtractError] = useState<string | null>(null)
   const inFlight = useRef<AbortController | null>(null)
   const extractInFlight = useRef<AbortController | null>(null)
-  const nextLabKey = useRef((initial.profile.labs?.length ?? 0) + 1)
+  const nextLabKey = useRef((urlState.profile.labs?.length ?? 0) + 1)
   const nextExtractedKey = useRef(1)
+  /** Latest form fields, read by the URL-sync effect without rerunning it. */
+  const latestForm = useRef({ form, includeNotes })
+  latestForm.current = { form, includeNotes }
   const validationAlertRef = useRef<HTMLDivElement>(null)
   const matchErrorRef = useRef<HTMLDivElement>(null)
   const formId = useId()
@@ -637,38 +639,54 @@ export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
     [],
   )
 
-  // Back/forward and hand-edited hashes restore the profile they describe.
-  // Events that parse to the form already shown are ignored.
+  // Restore the profile the URL describes: when the post-hydration client
+  // snapshot replaces the fixed prerender snapshot, and on back/forward or a
+  // hand-edited hash. Events that parse to the form already shown are ignored.
+  // Key of the form shown before a restore (the shell's empty key during
+  // hydration). The URL writer waits while the fields still match it.
+  const pendingUrl = useRef<string | null>(null)
   useEffect(() => {
-    function handleHashChange() {
-      const next = matchStateFromParams(hashParams(window.location.hash))
-      const current = matchStateToParams({
-        profile: urlProfile(form),
-        includeNotes,
-      })
-      if (matchStateToParams(next).toString() === current.toString()) return
-      setForm(formFromProfile(next.profile))
-      setIncludeNotes(next.includeNotes)
-      setExtracted([])
-      setExtractError(null)
-      nextLabKey.current = (next.profile.labs?.length ?? 0) + 1
+    if (!fragment.client) return
+    const currentKey = matchStateToParams({
+      profile: urlProfile(latestForm.current.form),
+      includeNotes: latestForm.current.includeNotes,
+    }).toString()
+    if (currentKey === urlKey) {
+      pendingUrl.current = null
+      return
     }
-    window.addEventListener('hashchange', handleHashChange)
-    return () => window.removeEventListener('hashchange', handleHashChange)
-  }, [form, includeNotes])
+    pendingUrl.current = currentKey
+    setForm(formFromProfile(urlState.profile))
+    setIncludeNotes(urlState.includeNotes)
+    setExtracted([])
+    setExtractError(null)
+    nextLabKey.current = (urlState.profile.labs?.length ?? 0) + 1
+  }, [fragment, urlKey, urlState])
 
-  // Keep the URL in step with the form, without flooding the history.
+  // Keep the URL in step with the form, without flooding the history. After
+  // hydration the shell's empty form is not written back over a profile that
+  // has not been applied yet; once applied, the URL state is written unchanged.
   useEffect(() => {
+    if (!fragment.client) return
     const params = matchStateToParams({
       profile: urlProfile(form),
       includeNotes,
-    })
-    const timer = window.setTimeout(
-      () => writeHashParams('match', params),
-      URL_WRITE_DELAY_MS,
-    )
+    }).toString()
+    if (pendingUrl.current !== null) {
+      if (params === pendingUrl.current) return
+      pendingUrl.current = null
+    }
+    const targetHash = params === '' ? '' : `#${params}`
+    const scheduledHash = window.location.hash
+    const timer = window.setTimeout(() => {
+      // A navigation that changed the URL since this write was scheduled
+      // supersedes it; never overwrite the address the reader moved to.
+      const current = window.location.hash
+      if (current !== scheduledHash && current !== targetHash) return
+      writeHashParams('match', new URLSearchParams(params))
+    }, URL_WRITE_DELAY_MS)
     return () => window.clearTimeout(timer)
-  }, [form, includeNotes])
+  }, [fragment, form, includeNotes])
 
   const runMatch = useCallback(async (body: MatchRequest) => {
     inFlight.current?.abort()

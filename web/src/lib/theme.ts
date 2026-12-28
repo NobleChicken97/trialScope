@@ -1,7 +1,12 @@
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+
 /** The two themes the design system ships. Dark is the TrialScope default. */
 export type Theme = 'dark' | 'light'
 
 export const THEME_STORAGE_KEY = 'trialscope-theme'
+
+/** Media query of the operating system's light palette preference. */
+const LIGHT_QUERY = '(prefers-color-scheme: light)'
 
 /** Browser-chrome colour of each theme, matching tokens.css surfaces. */
 export const THEME_COLORS: Record<Theme, string> = {
@@ -25,7 +30,7 @@ export function getInitialTheme(): Theme {
   }
   if (
     typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-color-scheme: light)').matches
+    window.matchMedia(LIGHT_QUERY).matches
   ) {
     return 'light'
   }
@@ -64,4 +69,68 @@ export function applyTheme(theme: Theme): void {
   document.documentElement.dataset.theme = theme
   document.documentElement.style.colorScheme = theme
   applyThemeColor(theme)
+}
+
+/** The fixed palette every prerendered shell is rendered with. */
+const SERVER_THEME: Theme = 'dark'
+
+/**
+ * Follow the OS palette while no explicit choice is stored.
+ *
+ * `getInitialTheme` reads the saved choice first, so an OS change only moves
+ * the snapshot when the visitor has not overridden the palette.
+ */
+function subscribeToTheme(onStoreChange: () => void): () => void {
+  if (typeof window.matchMedia !== 'function') return () => {}
+  const media = window.matchMedia(LIGHT_QUERY)
+  if (typeof media.addEventListener !== 'function') return () => {}
+  media.addEventListener('change', onStoreChange)
+  return () => {
+    if (typeof media.removeEventListener === 'function') {
+      media.removeEventListener('change', onStoreChange)
+    }
+  }
+}
+
+function getServerTheme(): Theme {
+  return SERVER_THEME
+}
+
+/**
+ * Resolved palette, safe to hydrate.
+ *
+ * The prerendered shells are always dark (`entry-server.tsx`), so the
+ * hydration render uses that fixed server snapshot and matches the shell.
+ * Once hydrated, `useSyncExternalStore` reads the browser's resolved palette
+ * (saved choice, then OS preference) and re-renders if it is light, so a
+ * light-palette visit adopts the shell instead of forcing a fresh render.
+ *
+ * The returned setter records the visitor's choice and persists it as a
+ * convenience; the choice still wins when storage refuses the write. The
+ * effect applies the browser's live palette rather than the hydration
+ * render's dark snapshot, so a light document never looks dark for a frame.
+ */
+export function useTheme(): readonly [Theme, (next: Theme) => void] {
+  const resolved = useSyncExternalStore(
+    subscribeToTheme,
+    getInitialTheme,
+    getServerTheme,
+  )
+  const [chosen, setChosen] = useState<Theme | null>(null)
+  const theme = chosen ?? resolved
+
+  useEffect(() => {
+    applyTheme(chosen ?? getInitialTheme())
+  }, [chosen, resolved])
+
+  const chooseTheme = useCallback((next: Theme) => {
+    setChosen(next)
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, next)
+    } catch {
+      /* Persistence is a convenience; the toggle still works without it. */
+    }
+  }, [])
+
+  return [theme, chooseTheme] as const
 }

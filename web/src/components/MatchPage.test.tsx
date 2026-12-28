@@ -498,6 +498,33 @@ describe('MatchPage', () => {
     expect(screen.getByLabelText('Include notes in link')).toBeChecked()
   })
 
+  it('keeps updating the URL after restoring conditions that split on comma', async () => {
+    const user = userEvent.setup()
+    window.history.replaceState(
+      null,
+      '',
+      '/match#p=' + encodeURIComponent(JSON.stringify({ c: ['diabetes, type 2'] })),
+    )
+    render(<MatchPage />)
+
+    expect(screen.getByLabelText('Conditions')).toHaveValue('diabetes, type 2')
+
+    await user.type(screen.getByLabelText('Age (years)'), '45')
+
+    await waitFor(
+      () => {
+        const raw = new URLSearchParams(window.location.hash.slice(1)).get('p')
+        expect(raw).not.toBeNull()
+        const profile: unknown = JSON.parse(raw ?? '{}')
+        expect(profile).toMatchObject({
+          a: 45,
+          c: ['diabetes', 'type 2'],
+        })
+      },
+      { timeout: 3000 },
+    )
+  })
+
   it('restores the profile on back and forward navigation', async () => {
     window.history.replaceState(
       null,

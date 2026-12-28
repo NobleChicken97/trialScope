@@ -8,10 +8,13 @@
  *
  * That is why the render runs in a fixed, no-state environment below: no
  * network (every data-driven part shows its loading state), no saved
- * preferences, an empty fragment and a phone-width viewport. A visit where the
- * browser would resolve any of that differently skips hydration and renders
- * fresh (`lib/hydration.ts`), so a shell is never patched into a different
- * tree.
+ * preferences, an empty fragment and a phone-width viewport. The client
+ * reproduces that same environment for its hydration render through the fixed
+ * server snapshots in `lib/theme.ts`, `lib/resultView.ts`,
+ * `lib/mediaQuery.ts`, `lib/fragmentState.ts` and `lib/router.ts`, then
+ * switches to the browser's real state after hydration. Only an unknown path
+ * renders fresh (`lib/hydration.ts`), because the generic 404 shell cannot
+ * name the path that was typed.
  *
  * The pages are imported statically: `renderToString` cannot wait for a
  * `React.lazy` chunk, so the split the client entry relies on is bypassed here
@@ -53,8 +56,8 @@ const STATIC_PAGES: AppPages = {
  * pathname (`useRoute`), the fragment (search and match state), storage (the
  * saved theme and result layout) and `matchMedia` (the filter rail's width and
  * the palette). This stand-in answers all four the way a dark, phone-width,
- * first-time visit would, which is exactly the environment the client can
- * reproduce after a reload with no state - the only one that hydrates.
+ * first-time visit would - the fixed server snapshot the client hooks return
+ * during hydration, so the shell stays adoptable in any real visit.
  *
  * Nothing here is a browser: no document, no events, no effects. `renderToString`
  * runs no effect, and the components guard every browser read behind one, so a
