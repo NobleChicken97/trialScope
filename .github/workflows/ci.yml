@@ -219,7 +219,12 @@ jobs:
         if: steps.detect.outputs.exists == 'yes'
         run: |
           if [ -f python/requirements.txt ]; then
-            pip-audit -r python/requirements.txt
+            # CVE-2026-92786 (lightgbm <= 4.7.0, out-of-bounds write when
+            # parsing a crafted text model): no fixed release on PyPI as of
+            # 2026-12-28 (4.7.0 is latest; OSV marks every version affected).
+            # Time-boxed exception; remove once a fixed lightgbm ships and
+            # python/ranker/requirements.txt is bumped. See docs/CI.md.
+            pip-audit -r python/requirements.txt --ignore-vuln CVE-2026-92786
           else
             echo "No python/requirements.txt - skipping pip-audit."
           fi

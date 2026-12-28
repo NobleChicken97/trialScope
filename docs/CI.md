@@ -113,3 +113,9 @@ PYTHON=python3 bash scripts/make_fixture.sh && git diff --exit-code -- fixtures/
   a warning while the remaining advisories are dev-only build/test tooling.
 - **nightly** needs a runner with `data/` (it is gitignored). On GitHub-hosted
   runners both steps skip; reproduce it locally with the command above.
+- **pip-audit exception (time-boxed, 2026-12-28)**: `lightgbm 4.7.0` is
+  flagged by CVE-2026-92786 (out-of-bounds write when parsing a crafted text
+  model during SHAP prediction). No fixed release exists yet: 4.7.0 is the
+  latest on PyPI and OSV lists every version through 4.7.0 as affected. The
+  workflow passes `--ignore-vuln CVE-2026-92786` to keep the job green; remove
+  it and bump `python/ranker/requirements.txt` once a fixed lightgbm ships.
