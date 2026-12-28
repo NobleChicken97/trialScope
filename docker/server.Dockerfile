@@ -57,9 +57,11 @@ COPY --from=builder --chown=browspriv:browspriv /build/browspriv-server /usr/loc
 
 USER browspriv
 
-# Defaults match the server's built-in defaults (crates/server/src/state.rs);
-# compose or the deployment environment overrides them.
-ENV BROWS_PRIV_INDEX_DIR=/data/indexes/v1 \
+# Index and store defaults match the server's built-in defaults
+# (crates/server/src/state.rs). The rules directory points at the v2 rules
+# store the demo data ships (the built-in default is data/eligibility/v1);
+# compose or the deployment environment can override any of them.
+ENV BROWS_PRIV_INDEX_DIR=/data/indexes/v2 \
     BROWS_PRIV_STORE_DIR=/data/parsed/v1 \
     BROWS_PRIV_RULES_DIR=/data/eligibility/v2 \
     BROWS_PRIV_ADDR=0.0.0.0:8080
