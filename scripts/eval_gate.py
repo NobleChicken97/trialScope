@@ -6,9 +6,11 @@ thresholds in ``fixtures/judged/thresholds.json`` and the committed relevance
 baseline in ``fixtures/judged/baseline.json``, then checks four gates:
 
 * relevance   - nDCG@10 no more than ``max_relative_drop`` below the baseline
-                (each collection is checked separately),
+                (each baseline collection is checked separately; a collection
+                missing from the metrics or lacking the metric is a failure),
 * eligibility - criterion-type macro-F1 and slot F1 at or above their floors;
-                skipped with a SKIP line while no eligibility run exists,
+                skipped with a SKIP line only while no eligibility run is
+                supplied, and a supplied file lacking either metric fails,
 * latency     - wall time of the fixture run no more than ``max_ratio`` times
                 the recorded baseline (a gross-regression check, not a
                 benchmark: shared runners are noisy),
@@ -100,21 +102,34 @@ def load_metrics(path: str) -> dict[str, dict[str, float]]:
 def check_relevance(
     metrics: dict[str, dict[str, float]], baseline: dict, thresholds: dict
 ) -> list[str]:
-    """Return failure lines for the relevance gate."""
+    """Return failure lines for the relevance gate.
+
+    Every collection in the baseline must appear in ``metrics`` with the
+    configured metric: an empty metrics directory or a renamed collection is a
+    failure, not a silent SKIP, so a broken eval run cannot pass the gate.
+    """
     config = thresholds.get("relevance", {})
     metric = config.get("metric", "ndcg@10")
     max_drop = float(config.get("max_relative_drop", 0.02))
     failures: list[str] = []
-    checked = 0
-    for collection in sorted(metrics):
-        actual = metrics[collection].get(metric)
+    if not baseline:
+        print("SKIP relevance: baseline lists no collections")
+        return failures
+    for collection in sorted(baseline):
         reference = (baseline.get(collection) or {}).get(metric)
-        if actual is None:
-            continue
         if reference is None or reference <= 0:
             print(f"SKIP relevance {collection}: no baseline for {metric}")
             continue
-        checked += 1
+        if collection not in metrics:
+            failures.append(
+                f"FAIL relevance {collection}: collection missing from the metrics "
+                f"(expected {metric})"
+            )
+            continue
+        actual = metrics[collection].get(metric)
+        if actual is None:
+            failures.append(f"FAIL relevance {collection}: metrics missing {metric}")
+            continue
         drop = (reference - actual) / reference
         if drop > max_drop:
             failures.append(
@@ -126,8 +141,8 @@ def check_relevance(
                 f"PASS relevance {collection}: {metric} {actual:.4f} vs baseline "
                 f"{reference:.4f} (relative drop {drop:.2%} <= {max_drop:.2%})"
             )
-    if checked == 0:
-        print(f"SKIP relevance: no collection produced {metric}")
+    for collection in sorted(set(metrics) - set(baseline)):
+        print(f"SKIP relevance {collection}: no baseline entry")
     return failures
 
 
@@ -154,9 +169,15 @@ def check_eligibility(path: str | None, thresholds: dict) -> list[str]:
     ):
         value = measured.get(key)
         if value is None:
-            print(f"SKIP eligibility {key}: not in {path}")
+            failures.append(f"FAIL eligibility: {key} missing from {path}")
             continue
-        value = float(value)
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            failures.append(
+                f"FAIL eligibility: {key} in {path} is not a number: {value!r}"
+            )
+            continue
         if value < floor:
             failures.append(
                 f"FAIL eligibility: {label} {value:.3f} < floor {floor:.2f}"

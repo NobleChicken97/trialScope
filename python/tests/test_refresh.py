@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import sys
 import urllib.error
 from pathlib import Path
@@ -221,4 +222,95 @@ def test_api_failure_keeps_store_intact(tmp_path, monkeypatch):
     with pytest.raises(urllib.error.URLError):
         refresh.main(["--store", str(raw), "--since", "2026-12-06", "--snapshot", "2026-12-08"])
     assert raw.read_bytes() == before_raw
+    assert manifest.read_bytes() == before_manifest
+
+
+def test_failed_rebuild_keeps_markers_and_next_run_retries(tmp_path, monkeypatch):
+    raw, manifest = write_raw(tmp_path, [study("NCT00000001")])
+    manifest.write_text(
+        json.dumps({"studies": 1, "snapshot_date": "2026-12-06"}),
+        encoding="utf-8",
+    )
+    before_manifest = manifest.read_bytes()
+
+    def failing_rebuild(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, ["build_index"])
+
+    monkeypatch.setattr(refresh, "run_rebuild", failing_rebuild)
+    monkeypatch.setattr(refresh, "fetch_updates", lambda *args, **kwargs: [study("NCT00000002")])
+    with pytest.raises(subprocess.CalledProcessError):
+        refresh.main(["--store", str(raw), "--snapshot", "2026-12-08"])
+
+    # The raw store was written before the rebuild, but the markers did not move.
+    assert manifest.read_bytes() == before_manifest
+    assert [refresh.study_nct(s) for s in refresh.read_jsonl(raw)] == [
+        "NCT00000001",
+        "NCT00000002",
+    ]
+
+    # The next default run fetches from the old marker and rebuilds again.
+    seen_since: list[str] = []
+
+    def fetch_again(since, **kwargs):
+        seen_since.append(since)
+        return [study("NCT00000002")]
+
+    pointer = tmp_path / "CURRENT"
+
+    def ok_rebuild(raw_path, snapshot, **kwargs):
+        refresh.write_pointer(kwargs["pointer"], "v2")
+        return {"parsed": "v1", "eligibility": "v1", "index": "v2"}
+
+    monkeypatch.setattr(refresh, "fetch_updates", fetch_again)
+    monkeypatch.setattr(refresh, "run_rebuild", ok_rebuild)
+    assert (
+        refresh.main(["--store", str(raw), "--snapshot", "2026-12-08", "--pointer", str(pointer)])
+        == 0
+    )
+    assert seen_since == ["2026-12-06"]
+    updated = json.loads(manifest.read_text(encoding="utf-8"))
+    assert updated["snapshot_date"] == "2026-12-08"
+    assert updated["last_update_post_date"] == "2026-12-07"
+    assert updated["studies"] == 2
+    assert updated["last_fetched"] == 1
+    assert pointer.read_text(encoding="utf-8").strip() == "v2"
+
+
+def test_successful_rebuild_updates_markers(tmp_path, monkeypatch):
+    raw, manifest = write_raw(tmp_path, [study("NCT00000001")])
+    manifest.write_text(
+        json.dumps({"studies": 1, "snapshot_date": "2026-12-06"}),
+        encoding="utf-8",
+    )
+    pointer = tmp_path / "CURRENT"
+    monkeypatch.setattr(refresh, "fetch_updates", lambda *args, **kwargs: [study("NCT00000002")])
+
+    def ok_rebuild(raw_path, snapshot, **kwargs):
+        refresh.write_pointer(kwargs["pointer"], "v2")
+        return {"parsed": "v1", "eligibility": "v1", "index": "v2"}
+
+    monkeypatch.setattr(refresh, "run_rebuild", ok_rebuild)
+    assert (
+        refresh.main(["--store", str(raw), "--snapshot", "2026-12-08", "--pointer", str(pointer)])
+        == 0
+    )
+    updated = json.loads(manifest.read_text(encoding="utf-8"))
+    assert updated["snapshot_date"] == "2026-12-08"
+    assert updated["last_update_post_date"] == "2026-12-07"
+    assert updated["studies"] == 2
+    assert updated["last_fetched"] == 1
+
+
+def test_no_updated_studies_does_not_advance_markers(tmp_path, monkeypatch):
+    raw, manifest = write_raw(tmp_path, [study("NCT00000001")])
+    manifest.write_text(
+        json.dumps({"studies": 1, "snapshot_date": "2026-12-06"}),
+        encoding="utf-8",
+    )
+    before_manifest = manifest.read_bytes()
+    monkeypatch.setattr(refresh, "fetch_updates", lambda *args, **kwargs: [])
+    monkeypatch.setattr(
+        refresh, "run_rebuild", lambda *args, **kwargs: pytest.fail("must not rebuild")
+    )
+    assert refresh.main(["--store", str(raw), "--snapshot", "2026-12-08"]) == 0
     assert manifest.read_bytes() == before_manifest

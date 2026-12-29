@@ -20,7 +20,9 @@ it could not reach. The script still retries with exponential backoff, and on a
 repeated failure degrades the page size (same token, smaller page) so a single
 oversized or flaky response does not end the run. If every attempt fails, the
 checkpoint names the exact token and the run exits 3 - no data is dropped
-silently.
+silently. A blocked run does not finalize the store: it keeps the incremental
+docs file and the checkpoint so a rerun with the same arguments resumes from
+the failed token and finalizes once the whole range is fetched.
 
 The finished store is rewritten as a single zstd frame by
 :func:`ingest.store.finalize_store`, which also rebuilds the NCT lookup and the
@@ -528,6 +530,19 @@ def main(argv: list[str] | None = None) -> int:
         for page in failed_pages:
             print(f"    {page}", flush=True)
 
+    if blocked is not None:
+        # Never finalize a store known to be missing pages: a manifest and
+        # single-frame docs file would look like a complete snapshot. Leave the
+        # incremental docs file and the checkpoint (finalized: False, page_token
+        # at the failed token) so the next run resumes where this one stopped.
+        print(f"INCOMPLETE: {blocked}", file=sys.stderr)
+        print(
+            f"not finalizing: {out} keeps the incremental store and checkpoint"
+            f" {progress_path}; rerun with the same arguments to resume",
+            file=sys.stderr,
+        )
+        return 3
+
     expected = writer.doc_id
     finalized_at = time.perf_counter()
     try:
@@ -608,9 +623,6 @@ def main(argv: list[str] | None = None) -> int:
             " (the registry count can drift while paging)",
             file=sys.stderr,
         )
-    if blocked is not None:
-        print(f"INCOMPLETE: {blocked}", file=sys.stderr)
-        return 3
     return 0
 
 

@@ -23,7 +23,8 @@ Usage (from the repository root)::
 Exit codes: 0 on success, 2 on bad arguments or a missing store, 1 when the
 fetch or the rebuild fails. A failed fetch happens before anything is written,
 so the store stays intact; a failed rebuild leaves the raw store updated but
-the pointer untouched, and rerunning is idempotent.
+the pointer untouched and the snapshot markers unchanged, so the next run
+fetches the same updates again and retries the rebuild instead of skipping it.
 """
 
 from __future__ import annotations
@@ -116,7 +117,9 @@ class MergeReport:
         )
 
 
-def merge_studies(existing: list[dict], fetched: list[dict]) -> tuple[list[dict], MergeReport]:
+def merge_studies(
+    existing: list[dict], fetched: list[dict]
+) -> tuple[list[dict], MergeReport]:
     """Merge ``fetched`` into ``existing`` by NCT id, preserving store order.
 
     Updated studies replace the existing record in place; new studies append
@@ -234,7 +237,9 @@ def read_jsonl(path: Path) -> list[dict]:
             try:
                 studies.append(json.loads(line))
             except json.JSONDecodeError as exc:
-                raise SystemExit(f"error: {path}:{line_number}: invalid JSON ({exc})") from exc
+                raise SystemExit(
+                    f"error: {path}:{line_number}: invalid JSON ({exc})"
+                ) from exc
     return studies
 
 
@@ -242,7 +247,9 @@ def write_jsonl(path: Path, studies: list[dict]) -> None:
     """Write the whole store atomically (tmp file plus rename)."""
     tmp = path.with_name(path.name + ".tmp")
     with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
-        handle.writelines(json.dumps(study, ensure_ascii=False) + "\n" for study in studies)
+        handle.writelines(
+            json.dumps(study, ensure_ascii=False) + "\n" for study in studies
+        )
     os.replace(tmp, path)
 
 
@@ -396,12 +403,40 @@ def run_rebuild(
     env["PYTHONPATH"] = python_path
 
     commands = [
-        [sys.executable, "-m", "ingest.cli", "--input", str(raw_path),
-         "--out", str(parsed_dir), "--snapshot", snapshot],
-        [sys.executable, "-m", "eligibility_parser.cli", "--input", str(parsed_dir),
-         "--out", str(eligibility_dir)],
-        ["cargo", "run", "--release", "-p", "browspriv-indexer", "--bin", "build_index",
-         "--", "--store", str(parsed_dir), "--out", str(index_dir)],
+        [
+            sys.executable,
+            "-m",
+            "ingest.cli",
+            "--input",
+            str(raw_path),
+            "--out",
+            str(parsed_dir),
+            "--snapshot",
+            snapshot,
+        ],
+        [
+            sys.executable,
+            "-m",
+            "eligibility_parser.cli",
+            "--input",
+            str(parsed_dir),
+            "--out",
+            str(eligibility_dir),
+        ],
+        [
+            "cargo",
+            "run",
+            "--release",
+            "-p",
+            "browspriv-indexer",
+            "--bin",
+            "build_index",
+            "--",
+            "--store",
+            str(parsed_dir),
+            "--out",
+            str(index_dir),
+        ],
     ]
     for command in commands:
         print("+ " + " ".join(command), flush=True)
@@ -432,7 +467,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=DEFAULT_STORE,
         help=f"parsed store dir or raw JSONL file/dir (default: {DEFAULT_STORE})",
     )
-    parser.add_argument("--raw", help="raw JSONL store to merge into (default: from the manifest)")
+    parser.add_argument(
+        "--raw", help="raw JSONL store to merge into (default: from the manifest)"
+    )
     parser.add_argument(
         "--since",
         help="fetch studies updated on/after this date (default: the last snapshot marker)",
@@ -443,7 +480,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="snapshot date recorded for the rebuilt store (default: today)",
     )
     parser.add_argument(
-        "--dry-run", action="store_true", help="fetch and report the merge plan; write nothing"
+        "--dry-run",
+        action="store_true",
+        help="fetch and report the merge plan; write nothing",
     )
     parser.add_argument(
         "--pointer",
@@ -452,7 +491,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--base-url", default=BASE_URL, help="v2 studies endpoint")
     parser.add_argument(
-        "--page-size", type=int, default=PAGE_SIZE, help=f"API page size (default: {PAGE_SIZE})"
+        "--page-size",
+        type=int,
+        default=PAGE_SIZE,
+        help=f"API page size (default: {PAGE_SIZE})",
     )
     parser.add_argument(
         "--retries",
@@ -488,6 +530,17 @@ def main(argv: list[str] | None = None) -> int:
     last_update = max(
         (date for study in fetched if (date := study_last_update(study))), default=None
     )
+    print(f"wrote {len(merged)} studies -> {layout.raw_path}")
+
+    if not fetched:
+        print("no updated studies fetched; skipping the rebuild")
+        return 0
+
+    versions = run_rebuild(layout.raw_path, args.snapshot, pointer=Path(args.pointer))
+    # Advance the snapshot markers only once the rebuild succeeded and the
+    # pointer moved. A failed rebuild leaves the old markers in place, so the
+    # next default run fetches the same updates again and retries the rebuild
+    # instead of treating the snapshot as already done.
     update_manifest(
         layout.raw_manifest,
         snapshot=args.snapshot,
@@ -495,13 +548,7 @@ def main(argv: list[str] | None = None) -> int:
         fetched=report.fetched,
         last_update_post_date=last_update,
     )
-    print(f"wrote {len(merged)} studies -> {layout.raw_path} (manifest {layout.raw_manifest})")
-
-    if not fetched:
-        print("no updated studies fetched; skipping the rebuild")
-        return 0
-
-    versions = run_rebuild(layout.raw_path, args.snapshot, pointer=Path(args.pointer))
+    print(f"manifest {layout.raw_manifest} -> snapshot {args.snapshot}")
     print(
         f"rebuilt parsed={versions['parsed']} eligibility={versions['eligibility']} "
         f"index={versions['index']}"
