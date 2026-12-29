@@ -261,6 +261,7 @@ Tracked images that exist in the repository today:
   [trial sheet](assets/showcase/trial-sheet.png) ·
   [match empty state with sample-profile button](assets/showcase/match-empty.png) ·
   [match results](assets/showcase/match-results.png) ·
+  [match print summary (print media)](assets/showcase/match-print.png) ·
   [/info stats](assets/showcase/info-stats.png) ·
   [about](assets/showcase/about.png).
 

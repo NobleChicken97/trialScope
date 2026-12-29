@@ -1058,6 +1058,18 @@ components:
           items:
             type: string
           description: Current and past medications, free text.
+        biomarkers:
+          type: array
+          default: []
+          items:
+            type: string
+          description: |
+            Known biomarker test results, exactly as reported (for example
+            `EGFR T790M`, `HER2-positive`). Blank or absent means not tested
+            and leaves biomarker criteria unknown; a mismatch is also
+            unknown, never violated. Biomarkers alone do not count as search
+            text: a request still needs conditions, medications, notes or
+            nct_ids to find candidate trials.
         labs:
           type: array
           default: []

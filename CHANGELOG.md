@@ -8,6 +8,20 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+### Added
+
+- Match page accepts biomarker test results (free-text entries exactly as
+  reported, e.g. `EGFR T790M`, `HER2-positive`): they reach the API as
+  `biomarkers[]`, ride in the URL fragment (compact `b` key), and satisfy
+  biomarker criteria by presence matching — blank means not tested, and a
+  mismatch stays Unknown, never Violated. The matcher now treats wild-type
+  and negative as one polarity class on both sides, so `HER2 negative`
+  satisfies a HER2-negative criterion but no longer satisfies a
+  HER2-positive one.
+- Printable eligibility summary: a print-only rendering of the match
+  response (full criterion text, verbatim safety wording, registry
+  attribution) with Print buttons on the match results and trial sheet.
+
 ## [1.10.0] - 2026-12-30
 
 ### Changed
