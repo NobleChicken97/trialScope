@@ -467,7 +467,10 @@ jobs:
       - name: Run the fixture and evaluate (timed)
         if: steps.detect.outputs.exists == 'yes'
         run: |
-          set -eu
+          # pipefail: `python -m eval.cli ... | tee` must fail the step when
+          # the evaluation itself fails (a tee-only exit 0 once hid a crashed
+          # scoring run and the relevance gate skipped silently).
+          set -euo pipefail
           mkdir -p target/gates/runs target/gates/metrics
           total=0
           for name in nfcorpus scifact; do

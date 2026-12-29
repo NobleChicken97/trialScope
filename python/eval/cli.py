@@ -12,7 +12,9 @@ line. With ``-v`` it also prints every judged query's scores. With
 ``--significance --baseline B`` it adds a paired bootstrap confidence
 interval, a bootstrap p-value and a sign-flip permutation p-value per metric;
 with ``--significance`` alone it adds a query-bootstrap interval around each
-mean.
+mean. The default path (no ``--significance``) is stdlib-only; the
+significance path imports numpy lazily, so a CI job without numpy can still
+score runs (``--metrics ndcg@10``).
 """
 
 from __future__ import annotations
@@ -22,16 +24,6 @@ import sys
 
 from eval.io import load_beir_qrels, load_qrels, load_trec_qrels, load_trec_run
 from eval.metrics import evaluate
-from eval.significance import (
-    bootstrap_ci,
-    effect_size,
-    format_ci_table,
-    format_comparison_table,
-    paired_bootstrap,
-    per_query_deltas,
-    per_query_scores,
-    permutation_test,
-)
 
 
 def _comparison_rows(
@@ -43,6 +35,10 @@ def _comparison_rows(
     seed: int,
 ) -> list[dict[str, float | int | str]]:
     """One paired-bootstrap row per metric, with permutation p and effect size."""
+    # Imported lazily: the significance path is the only one that needs numpy,
+    # so the default evaluation path stays stdlib-only (CI installs no numpy).
+    from eval.significance import effect_size, paired_bootstrap, per_query_deltas, permutation_test
+
     rows: list[dict[str, float | int | str]] = []
     for spec in metrics:
         result = paired_bootstrap(run, baseline, qrels, spec, n_resamples=resamples, seed=seed)
@@ -65,6 +61,8 @@ def _single_system_rows(
     seed: int,
 ) -> list[dict[str, float | int | str]]:
     """One query-bootstrap interval row per metric for a single run."""
+    from eval.significance import bootstrap_ci, per_query_scores
+
     rows: list[dict[str, float | int | str]] = []
     for spec in metrics:
         scores = per_query_scores(run, qrels, spec)
@@ -141,6 +139,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     if args.significance:
         try:
+            from eval.significance import format_ci_table, format_comparison_table
+
             if args.baseline:
                 baseline_run = load_trec_run(args.baseline)
                 rows = _comparison_rows(

@@ -119,3 +119,8 @@ PYTHON=python3 bash scripts/make_fixture.sh && git diff --exit-code -- fixtures/
   latest on PyPI and OSV lists every version through 4.7.0 as affected. The
   workflow passes `--ignore-vuln CVE-2026-92786` to keep the job green; remove
   it and bump `python/ranker/requirements.txt` once a fixed lightgbm ships.
+- **relevance scoring needs no numpy (2026-12-29)**: the gates job installs
+  only zstandard; `python -m eval.cli --metrics ndcg@10` is stdlib-only (the
+  `--significance` path imports numpy lazily). The eval step runs with
+  `pipefail`, and `eval_gate.py` fails closed if a baseline collection lacks
+  `ndcg@10` instead of skipping the relevance gate.
