@@ -1132,6 +1132,11 @@ button.ranking-explanation__toggle[aria-expanded='true'] {
   font-size: 0.875rem;
 }
 
+/* The sheet's Print button sits beside the close button. */
+.trial-sheet__title-row .trial-sheet__print {
+  margin-left: auto;
+}
+
 .icon-button:hover:not(:disabled) {
   background: var(--color-surface-2);
   color: var(--color-text);
@@ -3556,6 +3561,12 @@ details.outcome-description > summary {
   margin: 16mm 14mm;
 }
 
+/* The print-only eligibility summary is absent on screen; the print rules
+   below reveal it and hide the interactive match output instead. */
+.print-summary {
+  display: none;
+}
+
 @media print {
   html,
   body {
@@ -3605,6 +3616,7 @@ details.outcome-description > summary {
   }
 
   .trial-sheet__close,
+  .trial-sheet__print,
   .modal-status {
     display: none !important;
   }
@@ -3702,6 +3714,36 @@ details.outcome-description > summary {
     font-family: var(--font-mono);
     font-size: 0.75em;
     word-break: break-all;
+  }
+
+  /* Eligibility summary: print the summary instead of the interactive
+     match output. The form, every other match-output child and all
+     buttons are hidden; the summary itself is black on white. */
+  .match-form,
+  .match-output > *:not(.print-summary),
+  .criteria-toggle,
+  .secondary-button,
+  .link-button,
+  .export-button,
+  .copy-link,
+  .match-state__sample,
+  .match-print-button {
+    display: none !important;
+  }
+
+  .print-summary {
+    display: block;
+    background: #fff;
+    color: #000;
+  }
+
+  .print-summary,
+  .print-summary * {
+    color: #000;
+  }
+
+  .print-summary__criterion {
+    break-inside: avoid;
   }
 }
 

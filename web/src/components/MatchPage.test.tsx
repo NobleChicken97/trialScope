@@ -164,7 +164,10 @@ describe('MatchPage', () => {
     await user.click(screen.getByRole('button', { name: 'Match trials' }))
 
     expect(await screen.findByText(/Showing 0 matched trials/)).toBeInTheDocument()
-    expect(screen.getAllByText('No trials in this group.')).toHaveLength(3)
+    // Scoped to the screen results: the (hidden) print summary repeats the
+    // empty-group line for the paper copy.
+    const results = screen.getByRole('region', { name: 'Match results' })
+    expect(within(results).getAllByText('No trials in this group.')).toHaveLength(3)
     await expectNoA11yViolations(container)
   })
 
@@ -242,8 +245,39 @@ describe('MatchPage', () => {
       screen.getByRole('heading', { name: /likely ineligible \(1\)/i }),
     ).toBeInTheDocument()
 
-    // The server wording is repeated in every group.
-    expect(screen.getAllByText(MATCH_WORDING)).toHaveLength(3)
+    // The server wording is repeated in every group, plus once in the
+    // print-only summary header (screen-hidden but present in the DOM).
+    expect(screen.getAllByText(MATCH_WORDING)).toHaveLength(4)
+  })
+
+  it('shows the print summary and print button only after a match', async () => {
+    mockApi()
+    const print = vi.fn()
+    vi.stubGlobal('print', print)
+    const user = userEvent.setup()
+    render(<MatchPage />)
+
+    expect(
+      screen.queryByRole('heading', { name: 'TrialScope eligibility summary' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Print eligibility summary' }),
+    ).not.toBeInTheDocument()
+
+    await fillMinimalProfile(user)
+    await user.click(screen.getByRole('button', { name: 'Match trials' }))
+
+    expect(
+      await screen.findByRole('heading', {
+        name: 'TrialScope eligibility summary',
+      }),
+    ).toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole('button', { name: 'Print eligibility summary' }),
+    )
+    expect(print).toHaveBeenCalledTimes(1)
+    vi.unstubAllGlobals()
   })
 
   it('expands a result into criterion lines with unknown criteria in their own group', async () => {

@@ -539,6 +539,15 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
             <h2 id={titleId} className="trial-sheet__title">
               {title}
             </h2>
+            {trial && (
+              <button
+                type="button"
+                className="secondary-button trial-sheet__print"
+                onClick={() => window.print()}
+              >
+                Print
+              </button>
+            )}
             <button
               ref={closeRef}
               type="button"

@@ -143,18 +143,22 @@ describe('TrialDetail', () => {
     await screen.findByText(/Inclusion Criteria/)
 
     const close = screen.getByRole('button', { name: 'Close trial details' })
+    const print = screen.getByRole('button', { name: 'Print' })
     const registry = screen.getByRole('link', {
       name: 'View on ClinicalTrials.gov',
     })
     expect(close).toHaveFocus()
 
-    // Shift+Tab from the first focusable wraps to the last one.
+    // Print precedes Close in the title row, so Shift+Tab from Close steps
+    // back to Print, and again wraps from the first focusable to the last.
+    await user.tab({ shift: true })
+    expect(print).toHaveFocus()
     await user.tab({ shift: true })
     expect(registry).toHaveFocus()
 
-    // Tab from the last focusable wraps back to the first one.
+    // Tab from the last focusable wraps back to the first one (Print).
     await user.tab()
-    expect(close).toHaveFocus()
+    expect(print).toHaveFocus()
   })
 
   it('shows an API error with a retry action', async () => {

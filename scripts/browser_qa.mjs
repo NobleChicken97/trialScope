@@ -593,6 +593,34 @@ try {
     JSON.stringify({ ...matchDiagnostics, api: apiCalls.slice(-4), console: consoleErrors.slice(0, 2) }),
   )
 
+  // Print check: under print media the eligibility summary replaces the
+  // interactive match output (form hidden, summary visible). Skipped when
+  // the match itself never rendered; a missing summary after a match fails.
+  if (matchPositive > 0) {
+    await send('Emulation.setEmulatedMedia', { media: 'print', features: [] })
+    const printState = JSON.parse(
+      await evaluate(`JSON.stringify({
+        summary: (() => { const el = document.querySelector('.print-summary'); return el ? getComputedStyle(el).display : null; })(),
+        form: (() => { const el = document.querySelector('.match-form'); return el ? getComputedStyle(el).display : null; })(),
+      })`),
+    )
+    check(
+      'match: print media shows summary and hides form',
+      printState.summary !== null && printState.summary !== 'none' && printState.form === 'none',
+      JSON.stringify(printState),
+    )
+    await screenshot('match-print-summary')
+    await send('Emulation.setEmulatedMedia', {
+      media: 'screen',
+      features: [
+        { name: 'prefers-color-scheme', value: 'dark' },
+        { name: 'prefers-reduced-motion', value: 'no-preference' },
+      ],
+    })
+  } else {
+    console.log('SKIP match: print media (no successful match)')
+  }
+
   // 6. Search results explain their ranking.
   await navigate('/search#q=diabetes', { width: 1280, height: 1000, theme: 'dark', motion: 'no-preference' })
   await sleep(1800)

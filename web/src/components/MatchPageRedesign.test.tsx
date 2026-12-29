@@ -189,8 +189,10 @@ describe('MatchPage legend and safety wording', () => {
     render(<MatchPage />)
     await runMatch(user)
 
-    expect(screen.getAllByText(MATCH_WORDING)).toHaveLength(3)
-    expect(screen.getAllByText(SAFETY)).toHaveLength(3)
+    // Three screen groups plus the print-only summary (wording in its
+    // header, safety in its footer).
+    expect(screen.getAllByText(MATCH_WORDING)).toHaveLength(4)
+    expect(screen.getAllByText(SAFETY)).toHaveLength(4)
     expect(screen.getByText(/Not medical advice/)).toBeInTheDocument()
     expect(document.body.textContent?.toLowerCase()).not.toContain(
       'you are eligible',

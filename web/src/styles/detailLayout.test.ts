@@ -90,6 +90,23 @@ describe('trial detail layout contracts', () => {
     expect(printCss).toMatch(/\.parsed-item\s*\{[^}]*break-inside:\s*avoid/s)
   })
 
+  it('prints the eligibility summary instead of the match chrome', () => {
+    // Screen: the summary is absent.
+    expect(appCss).toMatch(/\.print-summary\s*\{\s*display:\s*none/s)
+    // Print: the summary replaces the form and the interactive output.
+    expect(printCss).toMatch(/\.print-summary\s*\{\s*display:\s*block/s)
+    expect(printCss).toMatch(
+      /\.match-form,[^}]*\.match-output > \*:not\(\.print-summary\)[^}]*display:\s*none/s,
+    )
+    expect(printCss).toMatch(
+      /\.criteria-toggle,[^}]*\.secondary-button,[^}]*\.link-button,[^}]*\.export-button[^}]*display:\s*none/s,
+    )
+    expect(printCss).toMatch(
+      /\.print-summary__criterion\s*\{\s*break-inside:\s*avoid/s,
+    )
+    expect(printCss).toMatch(/\.trial-sheet__print,\s*\.modal-status/)
+  })
+
   it('expands external links when printed', () => {
     expect(printCss).toMatch(
       /a\[href\^='http'\]::after\s*\{[^}]*content:\s*' \(' attr\(href\) '\)'/s,

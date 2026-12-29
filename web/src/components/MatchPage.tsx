@@ -18,6 +18,7 @@ import { useMatchFragmentState } from '../lib/fragmentState'
 import { CopyLinkButton } from './CopyLinkButton'
 import { EligibilityFlow } from './EligibilityFlow'
 import { MatchResultCard } from './MatchResultCard'
+import { PrintableMatchSummary } from './PrintableMatchSummary'
 import { SuggestInput } from './SuggestInput'
 
 /** Results requested per group. The server defaults to 50 and caps at 200. */
@@ -1246,17 +1247,26 @@ export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
           <EligibilityFlow />
           <section className="match-results" aria-label="Match results">
             {response && (
-              <p
-                ref={matchResultsRef}
-                tabIndex={-1}
-                className="result-count"
-                role="status"
-                aria-live="polite"
-              >
-                {loading
-                  ? 'Matching…'
-                  : `Showing ${total} matched trial${total === 1 ? '' : 's'} in ${response.took_ms} ms, at most ${MATCH_K} per group: ${response.likely_eligible.length} likely eligible, ${response.possibly_eligible.length} possibly eligible, ${response.likely_ineligible.length} likely ineligible.`}
-              </p>
+              <>
+                <p
+                  ref={matchResultsRef}
+                  tabIndex={-1}
+                  className="result-count"
+                  role="status"
+                  aria-live="polite"
+                >
+                  {loading
+                    ? 'Matching…'
+                    : `Showing ${total} matched trial${total === 1 ? '' : 's'} in ${response.took_ms} ms, at most ${MATCH_K} per group: ${response.likely_eligible.length} likely eligible, ${response.possibly_eligible.length} possibly eligible, ${response.likely_ineligible.length} likely ineligible.`}
+                </p>
+                <button
+                  type="button"
+                  className="secondary-button match-print-button"
+                  onClick={() => window.print()}
+                >
+                  Print eligibility summary
+                </button>
+              </>
             )}
 
             <VerdictLegend />
@@ -1360,6 +1370,8 @@ export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
               </>
             )}
           </section>
+
+          {response && <PrintableMatchSummary response={response} />}
         </div>
       </div>
     </section>
