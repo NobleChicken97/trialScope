@@ -8,6 +8,8 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-30
+
 ### Changed
 
 - Rate limiting can key buckets on the CloudFront-set
