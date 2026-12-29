@@ -303,8 +303,10 @@ export interface LabInput {
  * Body of POST /api/v1/match.
  *
  * Every field is optional: missing information makes criteria unknown, and
- * unknown criteria never exclude a trial. The profile exists in memory for
- * the duration of the request only and is never stored.
+ * unknown criteria never exclude a trial. A request must carry either
+ * `nct_ids` or at least one non-blank free-text field (`conditions`,
+ * `medications`, `notes`); a structured-only profile answers 400. The profile
+ * exists in memory for the duration of the request only and is never stored.
  */
 export interface MatchRequest {
   /** Age in whole years. */
@@ -323,6 +325,11 @@ export interface MatchRequest {
   pregnant?: boolean
   /** Free-text notes: search text and the source of the extracted fields. */
   notes?: string
+  /**
+   * Trials to evaluate instead of searching. Required when the request has no
+   * free text; when present it is the candidate set.
+   */
+  nct_ids?: string[]
   /** Results per group. The server defaults to 50 and caps at 200. */
   k?: number
 }
