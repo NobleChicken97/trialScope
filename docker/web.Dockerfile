@@ -82,7 +82,10 @@ http {
         }
 
         location / {
-            try_files $uri $uri/ /index.html;
+            # $uri/index.html (not $uri/) serves prerendered route shells
+            # directly: a directory match would 301-redirect to the container
+            # port, which is wrong behind the published host port.
+            try_files $uri $uri/index.html /index.html;
         }
     }
 }
