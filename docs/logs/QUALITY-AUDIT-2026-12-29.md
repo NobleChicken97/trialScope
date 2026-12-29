@@ -28,12 +28,12 @@ Fixed in the 2026-12-29 development cycle (see `docs/logs/SESSION-2026-12-29.md`
 `INGEST-PARTIAL-FINAL`, #7 `DOCKER-NOIGNORE`, #9 `COUNTRY-SUBSTR`, #10
 `OPENAPI-STALE`, #11 `FORMAT-KCAP`, #12 `ROUTE-LISTS` (web + local stack; the
 CloudFront copy is cross-referenced), #13 `CI-SMOKE-UNGUARDED`, #14
-`LOCAL-PROXY-BODY`, #15 `STALE-RULES-DEFAULT`, #18 `DOCKER-FLOATING`.
+`LOCAL-PROXY-BODY`, #15 `STALE-RULES-DEFAULT`, #18 `DOCKER-FLOATING`, #8
+`RATELIMIT-CDN` (opt-in `BROWS_PRIV_TRUSTED_PROXY` viewer-IP keying), #16
+`PARSER-V3-UNSERVED` (served default switched to `data/eligibility/v3`), #17
+`CLAIMS-WEAK` (per-row attribution against `docs/benchmarks/summary.md`).
 
-Still open from this audit: #8 `RATELIMIT-CDN` (rate limit keyed by peer IP is
-per CDN edge when hosted behind CloudFront; hosting is paused), #16
-`PARSER-V3-UNSERVED` (parser 2.1.0 output built but not served), #17
-`CLAIMS-WEAK` (`claims_check.py` checks token presence, not attribution).
+No findings from this audit remain open.
 
 ---
 

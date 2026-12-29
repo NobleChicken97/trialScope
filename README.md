@@ -42,7 +42,7 @@ proxy and the same routing the CDN provided.
 
 Prerequisites: WSL2 Ubuntu (or Linux), the Rust toolchain, Node 20+ (the WSL
 Node 18 already installed also works), Python 3.10+, and the data directories
-`data/indexes/v2`, `data/parsed/v1`, `data/eligibility/v2` (they are
+`data/indexes/v2`, `data/parsed/v1`, `data/eligibility/v3` (they are
 gitignored; see [docs/runbooks/local-testing.md](docs/runbooks/local-testing.md)
 and [docs/runbooks/rebuild-index.md](docs/runbooks/rebuild-index.md)).
 
