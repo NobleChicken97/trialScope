@@ -254,12 +254,22 @@ Tracked images that exist in the repository today:
 - [web/public/og-image.png](../web/public/og-image.png) — the social card already shown at the top of the README.
 - [docs/assets/result-card-study.png](assets/result-card-study.png) — tracked result-card capture.
 - [docs/assets/result-card-study-mobile.png](assets/result-card-study-mobile.png) — tracked mobile result-card capture.
+- Showcase captures (2026-12-29, from the local audits on the current build):
+  [home](assets/showcase/home.png) (hero + Try chips) ·
+  [search results](assets/showcase/search-results.png) ·
+  [ranking explanation](assets/showcase/ranking-explanation.png) ·
+  [trial sheet](assets/showcase/trial-sheet.png) ·
+  [match empty state with sample-profile button](assets/showcase/match-empty.png) ·
+  [match results](assets/showcase/match-results.png) ·
+  [/info stats](assets/showcase/info-stats.png) ·
+  [about](assets/showcase/about.png).
 
-Audit screenshots are **not** tracked: they are gitignored, regenerated
-locally by the audit scripts below, and must never be linked as if committed.
-Capture the states below locally and keep them with the recorded clip backup.
+Audit screenshots in `qa-shots/` are **not** tracked: they are gitignored,
+regenerated locally by the audit scripts below, and must never be linked as if
+committed. The copies under `docs/assets/showcase/` above are the tracked
+exports of those audit captures — refresh them by re-copying after a re-run.
 
-Screenshots to capture before the meeting, on the exact build to be shown:
+Still worth capturing fresh on the exact presenting machine/browser:
 
 - [ ] Search results in dark theme: <http://127.0.0.1:3000> searched for `diabetes`, result list visible.
 - [ ] Ranking explanation open on a result from that same search.

@@ -8,6 +8,18 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+### Changed
+
+- Rate limiting can key buckets on the CloudFront-set
+  `CloudFront-Viewer-Address` header with `BROWS_PRIV_TRUSTED_PROXY` (viewer
+  IP, peer fallback; `X-Forwarded-For` never trusted). Default peer keying is
+  unchanged.
+- Match page gains a "Use a sample profile" button (de-identified sample,
+  fills and runs the match), an upfront hint that one of condition,
+  medication or note is required, and narrow-viewport results scroll/focus
+  after a successful match. The search hero gains clickable `Try:` example
+  chips and a `Measured numbers` link to `/info`.
+
 ### Fixed
 
 - Served eligibility rules default to `data/eligibility/v3` (parser 2.1.0,
