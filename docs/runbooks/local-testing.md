@@ -78,7 +78,7 @@ Environment variables and flags (`crates/server/src/main.rs`):
 | --- | --- | --- | --- |
 | `BROWS_PRIV_INDEX_DIR` | `--index` | `data/indexes/v2` | Serving index (code default is also `data/indexes/v2`) |
 | `BROWS_PRIV_STORE_DIR` | `--store` | `data/parsed/v1` | Document store (code default is also `data/parsed/v1`) |
-| `BROWS_PRIV_RULES_DIR` | `--rules` | `data/eligibility/v2` | **Always set this**: the code default is `data/eligibility/v1`; `docker/compose.yaml` and the verified local stack use `v2` |
+| `BROWS_PRIV_RULES_DIR` | `--rules` | `data/eligibility/v2` | The code default is also `data/eligibility/v2`; `docker/compose.yaml` and the verified local stack pin `v2` |
 | `BROWS_PRIV_ADDR` | `--addr` | `127.0.0.1:8080` | Code default is `0.0.0.0:8080`; keep it loopback-only |
 | `BROWS_PRIV_RECORD_MODE` | - | unset (`indexed`) | `indexed` decompresses `docs.jsonl.zst` (~64 MB for the demo) once into a sidecar under the OS temp dir (`BROWS_PRIV_RECORD_DIR` overrides) and removes it on exit; `stream` avoids the sidecar but re-decodes per request |
 | `BROWS_PRIV_RATE_LIMIT_RPS` / `_BURST` | - | defaults 20/s, burst 40 | Useful if a script loops over many requests |

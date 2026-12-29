@@ -55,7 +55,7 @@ pub const RERANK_TOP_N_ENV: &str = "BROWS_PRIV_RERANK_TOP_N";
 pub const DEFAULT_STORE_DIR: &str = "data/parsed/v1";
 
 /// Default parsed-rules directory, relative to the working directory.
-pub const DEFAULT_RULES_DIR: &str = "data/eligibility/v1";
+pub const DEFAULT_RULES_DIR: &str = "data/eligibility/v2";
 
 /// Index manifest file name written by the checkpoint-5 builder.
 pub const INDEX_MANIFEST_FILE: &str = "index.manifest.txt";
