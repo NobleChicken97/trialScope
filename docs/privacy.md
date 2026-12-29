@@ -31,7 +31,11 @@ the code does and how it is tested; docs/safety.md is the policy.
 ## Rate limiting
 
 - Requests are limited by a token bucket keyed on the **direct peer address**
-  taken from the connection (`ConnectInfo`), never a forwarded header.
+  taken from the connection (`ConnectInfo`), never a forwarded header. A
+  deployment reachable only through CloudFront may set
+  `BROWS_PRIV_TRUSTED_PROXY` so the bucket keys on the CloudFront-set
+  `CloudFront-Viewer-Address` header instead (peer address as fallback);
+  `X-Forwarded-For` is never trusted in either mode.
 - The address is used in memory only: it is never logged and never stored on
   disk. Buckets are capped at 4096 entries; idle buckets are dropped after 60 s,
   and the map is reset in the worst case. Nothing survives a restart.

@@ -436,8 +436,9 @@ impl Default for ServerConfig {
 
 impl ServerConfig {
     /// Reads the rate-limit overrides from the environment
-    /// (`BROWS_PRIV_RATE_LIMIT_RPS`, `BROWS_PRIV_RATE_LIMIT_BURST`) and logs to
-    /// standard output.
+    /// (`BROWS_PRIV_RATE_LIMIT_RPS`, `BROWS_PRIV_RATE_LIMIT_BURST`) plus the
+    /// opt-in trusted-proxy flag (`BROWS_PRIV_TRUSTED_PROXY`, off by default)
+    /// and logs to standard output.
     #[must_use]
     pub fn from_env() -> Self {
         Self {
@@ -889,6 +890,10 @@ const MAX_REQUEST_ID_CHARS: usize = 64;
 /// The log line carries the matched route pattern (never the raw path or the
 /// peer address), the status, the duration and the request ID - never query
 /// text, profile text or any other user input.
+///
+/// The rate-limit bucket key comes from [`RateLimiter::client_key`]: the peer
+/// address by default, or the `CloudFront-Viewer-Address` viewer IP when
+/// trusted-proxy mode is enabled. `X-Forwarded-For` is never trusted.
 async fn observe(
     State(observability): State<Arc<Observability>>,
     mut request: Request,
@@ -906,8 +911,11 @@ async fn observe(
     });
 
     if !is_exempt(&route)
-        && let RateDecision::Limited { retry_after } =
-            observability.limiter.check(peer_ip(&request))
+        && let RateDecision::Limited { retry_after } = observability.limiter.check(
+            observability
+                .limiter
+                .client_key(peer_ip(&request), request.headers()),
+        )
     {
         let elapsed = started.elapsed();
         observability.metrics.rate_limited();
@@ -959,6 +967,12 @@ fn is_exempt(route: &str) -> bool {
 /// Direct peer address, or the unspecified address when connect info is
 /// absent (in-process tests). Never a forwarded header, which a client
 /// controls; the address is used as a bucket key and never logged.
+///
+/// This is only the peer half of the key: the limiter turns it into the final
+/// key via [`RateLimiter::client_key`], which in trusted-proxy mode
+/// (`BROWS_PRIV_TRUSTED_PROXY`) prefers the CloudFront-set
+/// `CloudFront-Viewer-Address` viewer IP and falls back to this peer address.
+/// `X-Forwarded-For` is never consulted.
 fn peer_ip(request: &Request) -> IpAddr {
     request
         .extensions()
@@ -2418,6 +2432,88 @@ mod tests {
         // limiter: a token-authenticated scrape must never answer 429.
         assert_eq!(get_response(&app, "/healthz", None).await.0, StatusCode::OK);
         assert_eq!(scrape(&app).await.0, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn rate_limiter_trusted_proxy_keys_by_viewer_address() {
+        let viewer_a = ("cloudfront-viewer-address", "1.2.3.4:5678");
+        let viewer_b = ("cloudfront-viewer-address", "5.6.7.8:1234");
+
+        // Trusted-proxy on: each viewer gets its own bucket even though the
+        // in-process peer is the same (unspecified) address for every request.
+        let (_dir, state) = test_state();
+        let app = router_with_config(
+            server(state),
+            ServerConfig {
+                limiter: Arc::new(RateLimiter::new(0.001, 1).with_trusted_proxy(true)),
+                ..ServerConfig::default()
+            },
+        );
+        assert_eq!(
+            get_response(&app, "/api/v1/stats", Some(viewer_a)).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            get_response(&app, "/api/v1/stats", Some(viewer_a)).await.0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        // A different viewer behind the same peer is not collapsed.
+        assert_eq!(
+            get_response(&app, "/api/v1/stats", Some(viewer_b)).await.0,
+            StatusCode::OK
+        );
+        // No header: peer fallback (here the same unspecified peer) is limited
+        // on its second request, and X-Forwarded-For does not buy a bucket.
+        assert_eq!(
+            get_response(&app, "/api/v1/stats", None).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            get_response(&app, "/api/v1/stats", Some(("x-forwarded-for", "9.9.9.9")))
+                .await
+                .0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+
+    #[tokio::test]
+    async fn rate_limiter_default_mode_ignores_viewer_and_forwarded_headers() {
+        let (_dir, state) = test_state();
+        let app = router_with_config(
+            server(state),
+            ServerConfig {
+                limiter: Arc::new(RateLimiter::new(0.001, 1)),
+                ..ServerConfig::default()
+            },
+        );
+        // Default mode: the viewer header and X-Forwarded-For are ignored, so
+        // all requests share the peer bucket and the second one is limited.
+        assert_eq!(
+            get_response(
+                &app,
+                "/api/v1/stats",
+                Some(("cloudfront-viewer-address", "1.2.3.4:5678"))
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            get_response(
+                &app,
+                "/api/v1/stats",
+                Some(("cloudfront-viewer-address", "5.6.7.8:1234"))
+            )
+            .await
+            .0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(
+            get_response(&app, "/api/v1/stats", Some(("x-forwarded-for", "9.9.9.9")))
+                .await
+                .0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
     }
 
     #[tokio::test]

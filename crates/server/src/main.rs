@@ -10,7 +10,10 @@
 //! `--expand on|off` (`BROWS_PRIV_EXPAND`, default off: concept expansion on
 //! the search endpoint). Rate limits come from
 //! `BROWS_PRIV_RATE_LIMIT_RPS` / `BROWS_PRIV_RATE_LIMIT_BURST` (see
-//! [`browspriv_server::rate_limit`]). BM25F field weights come from
+//! [`browspriv_server::rate_limit`]); `BROWS_PRIV_TRUSTED_PROXY` (default
+//! off) keys the limiter buckets by the `CloudFront-Viewer-Address` viewer IP
+//! instead of the direct peer address, for deployments reachable only through
+//! `CloudFront`. BM25F field weights come from
 //! `ranking.json` in the index directory and `BROWS_PRIV_FIELD_WEIGHTS`
 //! (see [`browspriv_server::ranking`]). `BROWS_PRIV_ADMIN_TOKEN` enables the
 //! `POST /admin/reload` hot-swap endpoint. `BROWS_PRIV_RECORD_MODE`
@@ -100,9 +103,14 @@ async fn run() -> Result<(), String> {
 
     let router_config = routes::ServerConfig::from_env();
     println!(
-        "rate limit: {:.1} req/s, burst {}",
+        "rate limit: {:.1} req/s, burst {} (key: {})",
         router_config.limiter.rps(),
-        router_config.limiter.burst()
+        router_config.limiter.burst(),
+        if router_config.limiter.trusted_proxy() {
+            "CloudFront-Viewer-Address (trusted proxy)"
+        } else {
+            "direct peer address"
+        }
     );
     let admin_token = env::var(swap::ADMIN_TOKEN_ENV)
         .ok()

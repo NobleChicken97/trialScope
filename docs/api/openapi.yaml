@@ -28,9 +28,14 @@ info:
 
     - **Rate limiting.** A token bucket per client IP allows 20 requests/s
       with a burst of 40 by default (`BROWS_PRIV_RATE_LIMIT_RPS` /
-      `BROWS_PRIV_RATE_LIMIT_BURST`). A limited request answers `429` with a
-      `Retry-After` header. `GET /healthz` and `GET /metrics` are exempt from
-      limiting; `/healthz` is open and `/metrics` requires the admin token.
+      `BROWS_PRIV_RATE_LIMIT_BURST`). The bucket key is the direct peer IP;
+      setting `BROWS_PRIV_TRUSTED_PROXY` (default off, only for a deployment
+      reachable solely through CloudFront) keys it on the viewer IP from the
+      CloudFront-set `CloudFront-Viewer-Address` header instead, falling back
+      to the peer IP when that header is absent or malformed. `X-Forwarded-For`
+      is never used. A limited request answers `429` with a `Retry-After`
+      header. `GET /healthz` and `GET /metrics` are exempt from limiting;
+      `/healthz` is open and `/metrics` requires the admin token.
     - **Timeout.** Every request runs under a 5 s timeout and answers `504`
       when it expires; `POST /admin/reload` gets 120 s because it reopens the
       whole index.
@@ -150,8 +155,10 @@ paths:
         `enrollment`). `format` selects JSON (default), CSV rows or TREC run
         lines.
 
-        Rate limited: 20 req/s per client IP with a burst of 40; a limited
-        request answers `429` with `Retry-After`. Global 5 s request timeout
+        Rate limited: 20 req/s per client IP (the peer address, or the
+        CloudFront-Viewer-Address viewer IP when BROWS_PRIV_TRUSTED_PROXY is
+        on) with a burst of 40; a limited request answers `429` with
+        `Retry-After`. Global 5 s request timeout
         (`504` on expiry).
       parameters:
         - $ref: '#/components/parameters/RequestIdHeader'
@@ -265,8 +272,10 @@ paths:
         request, so very broad prefixes are truncated rather than scanning the
         whole dictionary.
 
-        Rate limited: 20 req/s per client IP with a burst of 40; a limited
-        request answers `429` with `Retry-After`. Global 5 s request timeout
+        Rate limited: 20 req/s per client IP (the peer address, or the
+        CloudFront-Viewer-Address viewer IP when BROWS_PRIV_TRUSTED_PROXY is
+        on) with a burst of 40; a limited request answers `429` with
+        `Retry-After`. Global 5 s request timeout
         (`504` on expiry).
       parameters:
         - $ref: '#/components/parameters/RequestIdHeader'
@@ -298,8 +307,10 @@ paths:
         conflict. The profile lives in memory for the request only and is
         never logged or stored.
 
-        Rate limited: 20 req/s per client IP with a burst of 40; a limited
-        request answers `429` with `Retry-After`. Global 5 s request timeout
+        Rate limited: 20 req/s per client IP (the peer address, or the
+        CloudFront-Viewer-Address viewer IP when BROWS_PRIV_TRUSTED_PROXY is
+        on) with a burst of 40; a limited request answers `429` with
+        `Retry-After`. Global 5 s request timeout
         (`504` on expiry).
       parameters:
         - $ref: '#/components/parameters/RequestIdHeader'
@@ -380,8 +391,10 @@ paths:
         extractor confidence, ordered by source span. The notes are parsed and
         dropped within the request: never logged, cached or stored.
 
-        Rate limited: 20 req/s per client IP with a burst of 40; a limited
-        request answers `429` with `Retry-After`. Global 5 s request timeout
+        Rate limited: 20 req/s per client IP (the peer address, or the
+        CloudFront-Viewer-Address viewer IP when BROWS_PRIV_TRUSTED_PROXY is
+        on) with a burst of 40; a limited request answers `429` with
+        `Retry-After`. Global 5 s request timeout
         (`504` on expiry).
       parameters:
         - $ref: '#/components/parameters/RequestIdHeader'
@@ -440,8 +453,10 @@ paths:
         added. Only plain identifiers resolve: traversal-like path segments
         answer `404`.
 
-        Rate limited: 20 req/s per client IP with a burst of 40; a limited
-        request answers `429` with `Retry-After`. Global 5 s request timeout
+        Rate limited: 20 req/s per client IP (the peer address, or the
+        CloudFront-Viewer-Address viewer IP when BROWS_PRIV_TRUSTED_PROXY is
+        on) with a burst of 40; a limited request answers `429` with
+        `Retry-After`. Global 5 s request timeout
         (`504` on expiry).
       parameters:
         - $ref: '#/components/parameters/RequestIdHeader'
@@ -485,8 +500,10 @@ paths:
         version, snapshot date, dictionary size and segment count. Not exempt
         from rate limiting (only the probe and the metrics scrape are).
 
-        Rate limited: 20 req/s per client IP with a burst of 40; a limited
-        request answers `429` with `Retry-After`. Global 5 s request timeout
+        Rate limited: 20 req/s per client IP (the peer address, or the
+        CloudFront-Viewer-Address viewer IP when BROWS_PRIV_TRUSTED_PROXY is
+        on) with a burst of 40; a limited request answers `429` with
+        `Retry-After`. Global 5 s request timeout
         (`504` on expiry).
       parameters:
         - $ref: '#/components/parameters/RequestIdHeader'
@@ -516,7 +533,9 @@ paths:
         body is ignored - only the headers are read.
 
         Rate limited like every non-operational route: 20 req/s per client IP
-        with a burst of 40; a limited request answers `429` with `Retry-After`.
+        (the peer address, or the CloudFront-Viewer-Address viewer IP when
+        BROWS_PRIV_TRUSTED_PROXY is on) with a burst of 40; a limited request
+        answers `429` with `Retry-After`.
         Runs under a 120 s timeout because it reopens the whole index (`504` on
         expiry).
       security:
@@ -676,7 +695,7 @@ components:
 
   responses:
     TooManyRequests:
-      description: Rate limit exceeded (token bucket per client IP).
+      description: "Rate limit exceeded (token bucket per client IP: peer address, or the CloudFront-Viewer-Address viewer IP when BROWS_PRIV_TRUSTED_PROXY is on)."
       headers:
         Retry-After:
           description: Seconds to wait before retrying, at least 1.

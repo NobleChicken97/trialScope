@@ -82,6 +82,7 @@ Environment variables and flags (`crates/server/src/main.rs`):
 | `BROWS_PRIV_ADDR` | `--addr` | `127.0.0.1:8080` | Code default is `0.0.0.0:8080`; keep it loopback-only |
 | `BROWS_PRIV_RECORD_MODE` | - | unset (`indexed`) | `indexed` decompresses `docs.jsonl.zst` (~64 MB for the demo) once into a sidecar under the OS temp dir (`BROWS_PRIV_RECORD_DIR` overrides) and removes it on exit; `stream` avoids the sidecar but re-decodes per request |
 | `BROWS_PRIV_RATE_LIMIT_RPS` / `_BURST` | - | defaults 20/s, burst 40 | Useful if a script loops over many requests |
+| `BROWS_PRIV_TRUSTED_PROXY` | - | unset (off) | Only for a deployment reachable solely through CloudFront: keys the rate limiter on `CloudFront-Viewer-Address` instead of the peer (edge) address; never enable on a directly reachable server |
 | `BROWS_PRIV_EXPAND` | `--expand on\|off` | unset (off) | Concept expansion on `/api/v1/search` |
 | `BROWS_PRIV_ADMIN_TOKEN` | - | leave unset | Enables `POST /admin/reload`; not needed locally |
 | `BROWS_PRIV_INDEX_POINTER` | `--pointer` | unset | Hot-swap pointer file; not needed locally |
