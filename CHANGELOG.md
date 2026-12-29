@@ -8,6 +8,8 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-30
+
 ### Added
 
 - Match page accepts biomarker test results (free-text entries exactly as
