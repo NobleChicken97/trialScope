@@ -8,6 +8,8 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-29
+
 ### Changed
 
 - Hydration now also adopts the prerendered shell for visits that carry search
@@ -42,6 +44,10 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
   the rebuild and pointer move; full-registry ingest no longer finalizes a
   partial store after a blocked page (it keeps the incremental store for
   resume).
+- Release-gate relevance scoring (`python -m eval.cli --metrics ndcg@10`)
+  runs without numpy: the significance helpers are imported lazily, and the CI
+  eval step runs with `pipefail` so a crashed scoring run cannot be hidden by
+  the `tee` pipe.
 - CI's server smoke step is guarded by the fixture detect flag like the other
   fixture steps. The web image has a `.dockerignore` for host build
   directories, copies only its build inputs so `npm ci`'s `node_modules` is
