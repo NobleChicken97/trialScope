@@ -63,6 +63,13 @@ The full workflow, server environment variables, smoke-test options,
 troubleshooting and UI audit commands are in
 [docs/runbooks/local-testing.md](docs/runbooks/local-testing.md).
 
+## Showcase
+
+To present TrialScope live (for example to a manager): start the local stack
+with `make local`, open <http://127.0.0.1:3000>, search a condition, open a
+trial sheet, and run a match — then follow the timed run-of-show, talking
+points, limitations and Q&A in [docs/SHOWCASE.md](docs/SHOWCASE.md).
+
 ## Architecture
 
 ```mermaid

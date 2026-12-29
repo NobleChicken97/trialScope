@@ -2,7 +2,7 @@
 
 Status: Active. This document expands PRD v1.1 section 14 and is the policy the product, the API and the test suite are checked against. Where it says "must", a CI test or a review checklist item enforces it.
 
-browsPriv is a working project name (formerly TrialScope); nothing in this document depends on the final name.
+`TrialScope` is the product name; the Rust crates, Python packages and AWS resources retain the `browsPriv` name.
 
 ## 1. Medical disclaimer
 
