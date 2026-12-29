@@ -186,10 +186,12 @@ Percentiles are nearest-rank over the query class; three rounds.
 | Search p95, short queries (5) | 14.6-24.0 ms (median 18.5) |
 | Search p50, long natural-language queries (3) | 51.7-53.9 ms |
 | Search p95, long natural-language queries (3) | 95.1-120.2 ms (median 100.1) |
+| Search p50, all eight search requests (warm, median of three rounds) | 13.7 ms |
 | Stage 3 long p95, same protocol | 324.4 ms (median of three rounds) |
 | docs_scored, long queries, p95 round | 234,489-235,704 documents |
 | Server RSS, idle / after 10 queries / peak | 2.02 GiB / 2.17 GiB / 2.22 GiB |
-| 40 ms target | met for short queries; not met for long natural-language queries |
+| 40 ms search-latency target | met for short queries; not met for long natural-language queries |
+| 150 ms search-latency interim target (long queries) | met (95.1-120.2 ms p95) |
 
 The 40 ms gate is not claimed for the long class: the honest number is the
 95.1-120.2 ms p95 above. Segment-parallel top-k with a shared threshold seed is
@@ -246,3 +248,9 @@ matched k1/b, but it is the **duplicate-term policy**, not a better BM25
 formula: at Lucene's own query weighting our engine is still 0.0164 (0.9/0.4)
 and 0.0302 (1.2/0.75) behind on nDCG@10. Any headline that quotes 0.4349
 without that sentence overclaims the engine.
+
+## Hosting
+
+Hosting was paused on 2026-12-28 when cloud credits expired; monthly cost of
+the next deployment target is not priced (TBD). See
+docs/logs/SESSION-2026-12-28.md.
