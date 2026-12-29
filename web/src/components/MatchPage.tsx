@@ -63,6 +63,7 @@ interface FormValues {
   sex: '' | MatchSex
   conditions: string
   medications: string
+  biomarkers: string
   labs: LabRow[]
   performanceStatus: string
   pregnant: '' | 'yes' | 'no'
@@ -79,6 +80,7 @@ const SAMPLE_PROFILE: FormValues = {
   sex: 'female',
   conditions: 'breast cancer',
   medications: '',
+  biomarkers: '',
   labs: [],
   performanceStatus: '',
   pregnant: '',
@@ -104,6 +106,9 @@ function buildRequest(form: FormValues): MatchRequest {
 
   const medications = splitList(form.medications)
   if (medications.length > 0) body.medications = medications
+
+  const biomarkers = splitList(form.biomarkers)
+  if (biomarkers.length > 0) body.biomarkers = biomarkers
 
   const labs = form.labs
     .filter(
@@ -139,6 +144,7 @@ function formFromProfile(profile: MatchRequest): FormValues {
     sex: profile.sex ?? '',
     conditions: profile.conditions?.join(', ') ?? '',
     medications: profile.medications?.join(', ') ?? '',
+    biomarkers: profile.biomarkers?.join(', ') ?? '',
     labs: (profile.labs ?? []).map((lab, index) => ({
       key: index + 1,
       name: lab.name,
@@ -800,7 +806,10 @@ export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
     setExtracted((current) => current.filter((row) => row.key !== key))
   }
 
-  function removeEntry(key: 'conditions' | 'medications', index: number) {
+  function removeEntry(
+    key: 'conditions' | 'medications' | 'biomarkers',
+    index: number,
+  ) {
     setForm((current) => {
       const entries = splitList(current[key])
       entries.splice(index, 1)
@@ -1025,6 +1034,32 @@ export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
                 />
                 <p className="hint">
                   Current and past medications, comma separated.
+                </p>
+              </div>
+
+              <div className="match-field">
+                <label htmlFor={`${formId}-biomarkers`}>Biomarkers</label>
+                <SuggestInput
+                  id={`${formId}-biomarkers`}
+                  value={form.biomarkers}
+                  onChange={(next) => update('biomarkers', next)}
+                  inputProps={{
+                    type: 'text',
+                    maxLength: 500,
+                    placeholder: 'e.g. EGFR T790M, HER2-positive',
+                  }}
+                />
+                <EntryChips
+                  label="Biomarker"
+                  value={form.biomarkers}
+                  onRemove={(index) => removeEntry('biomarkers', index)}
+                />
+                <p className="hint">
+                  Known biomarker test results, exactly as reported (e.g. EGFR
+                  T790M, HER2-positive). Optional — leave blank if not tested
+                  or unknown; blank is treated as not checked, not as negative.
+                  This does not confirm eligibility for any trial. Separate
+                  entries with commas.
                 </p>
               </div>
             </fieldset>

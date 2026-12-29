@@ -165,6 +165,7 @@ describe('match URL state', () => {
     sex: 'female' as const,
     conditions: ['breast cancer'],
     medications: ['metformin'],
+    biomarkers: ['EGFR T790M'],
     labs: [{ name: 'creatinine', value: 1.2, unit: 'mg/dL' }],
     performance_status: 1,
     pregnant: false,
@@ -182,6 +183,34 @@ describe('match URL state', () => {
     expect(matchStateFromParams(params)).toEqual({
       profile,
       includeNotes: true,
+    })
+  })
+
+  it('round-trips biomarkers under the compact b key', () => {
+    const params = matchStateToParams({
+      profile: { biomarkers: ['EGFR T790M'] },
+      includeNotes: false,
+    })
+    expect(params.get('p')).toContain('"b":["EGFR T790M"]')
+    expect(matchStateFromParams(params).profile).toEqual({
+      biomarkers: ['EGFR T790M'],
+    })
+  })
+
+  it('drops invalid biomarkers and keeps the valid string entries', () => {
+    const params = new URLSearchParams({
+      p: JSON.stringify({ b: [1, 'EGFR T790M', ''] }),
+    })
+    expect(matchStateFromParams(params).profile).toEqual({
+      biomarkers: ['EGFR T790M'],
+    })
+
+    const notAList = new URLSearchParams({
+      p: JSON.stringify({ b: 'EGFR T790M' }),
+    })
+    expect(matchStateFromParams(notAList)).toEqual({
+      profile: {},
+      includeNotes: false,
     })
   })
 

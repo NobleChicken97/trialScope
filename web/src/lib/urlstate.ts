@@ -68,6 +68,8 @@ interface CompactMatchProfile {
   c?: string[]
   /** medications */
   m?: string[]
+  /** biomarkers */
+  b?: string[]
   /** labs: name, value, unit */
   l?: Array<{ n: string; v: number; u: string }>
   /** performance_status */
@@ -244,6 +246,9 @@ function compactMatchProfile(
   if (profile.medications !== undefined && profile.medications.length > 0) {
     compact.m = profile.medications
   }
+  if (profile.biomarkers !== undefined && profile.biomarkers.length > 0) {
+    compact.b = profile.biomarkers
+  }
   if (profile.labs !== undefined && profile.labs.length > 0) {
     compact.l = profile.labs.map((lab) => ({
       n: lab.name,
@@ -299,6 +304,8 @@ export function matchStateFromParams(params: URLSearchParams): MatchUrlState {
   if (conditions !== undefined) profile.conditions = conditions
   const medications = stringList(parsed.m)
   if (medications !== undefined) profile.medications = medications
+  const biomarkers = stringList(parsed.b)
+  if (biomarkers !== undefined) profile.biomarkers = biomarkers
   const labs = labList(parsed.l)
   if (labs !== undefined) profile.labs = labs
   const performance = typeof parsed.ps === 'number' ? parsed.ps : Number.NaN

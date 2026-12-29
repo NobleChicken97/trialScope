@@ -317,6 +317,12 @@ export interface MatchRequest {
   conditions?: string[]
   /** Current and past medications, free text. */
   medications?: string[]
+  /**
+   * Known biomarker test results, free text exactly as reported (e.g.
+   * `EGFR T790M`, `HER2-positive`). Blank or absent means not tested /
+   * unknown, never negative.
+   */
+  biomarkers?: string[]
   /** A few laboratory values. */
   labs?: LabInput[]
   /** ECOG performance status (0-4). */

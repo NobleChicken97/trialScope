@@ -356,6 +356,58 @@ describe('MatchPage', () => {
     expect(screen.getByLabelText('Lab name 1')).toBeInTheDocument()
   })
 
+  it('sends entered biomarkers in the match POST body', async () => {
+    const fetchMock = mockApi()
+    const user = userEvent.setup()
+    render(<MatchPage />)
+
+    expect(
+      screen.getByText(/Known biomarker test results, exactly as reported/),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/This does not confirm eligibility for any trial/),
+    ).toBeInTheDocument()
+
+    await fillMinimalProfile(user)
+    await user.type(
+      screen.getByLabelText('Biomarkers', { selector: 'input' }),
+      'EGFR T790M, HER2-positive',
+    )
+    await user.click(screen.getByRole('button', { name: 'Match trials' }))
+
+    expect(
+      await screen.findByRole('heading', { name: /likely eligible \(1\)/i }),
+    ).toBeInTheDocument()
+
+    const call = fetchMock.mock.calls.find(([input]) =>
+      String(input).includes('/api/v1/match'),
+    )
+    expect(call).toBeTruthy()
+    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({
+      biomarkers: ['EGFR T790M', 'HER2-positive'],
+    })
+  })
+
+  it('removes a biomarker entry with its chip', async () => {
+    const user = userEvent.setup()
+    render(<MatchPage />)
+
+    await user.type(
+      screen.getByLabelText('Biomarkers', { selector: 'input' }),
+      'EGFR T790M, HER2-positive',
+    )
+    await user.click(
+      screen.getByRole('button', { name: 'Remove biomarker EGFR T790M' }),
+    )
+
+    expect(
+      screen.getByLabelText('Biomarkers', { selector: 'input' }),
+    ).toHaveValue('HER2-positive')
+    expect(
+      screen.queryByRole('button', { name: 'Remove biomarker EGFR T790M' }),
+    ).not.toBeInTheDocument()
+  })
+
   it('blocks submission on client-side validation errors', async () => {
     const fetchMock = mockApi()
     const user = userEvent.setup()
@@ -609,6 +661,20 @@ describe('MatchPage', () => {
     await screen.findByLabelText('Extracted Age')
 
     await expectNoA11yViolations(container)
+  })
+
+  it('restores biomarkers from the URL fragment', () => {
+    window.location.hash =
+      '#/match?p=' +
+      encodeURIComponent(JSON.stringify({ b: ['EGFR T790M', 'HER2-positive'] }))
+    render(<MatchPage />)
+
+    expect(
+      screen.getByLabelText('Biomarkers', { selector: 'input' }),
+    ).toHaveValue('EGFR T790M, HER2-positive')
+    expect(
+      screen.getByRole('button', { name: 'Remove biomarker EGFR T790M' }),
+    ).toBeInTheDocument()
   })
 
   it('restores the profile from the URL', async () => {
