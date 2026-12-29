@@ -253,7 +253,15 @@ pub fn evaluate_criterion(criterion: &Criterion, profile: &PatientProfile) -> Cr
     // text ("under 18", "18 or older"). A criterion-wide negation usually
     // belongs to another concept in the same segment ("non-pregnant women
     // >= 18 years"), so flipping the age result would invert a correct bound.
-    let negated = criterion.slots.negated && criterion.kind != CriterionKind::Age;
+    // Pregnancy text is also parsed directly, including its own negation
+    // ("must not be pregnant", "negative pregnancy test"); applying the
+    // generic slot negation on top would double-negate and turn those into
+    // "must be pregnant".
+    let negated = criterion.slots.negated
+        && !matches!(
+            criterion.kind,
+            CriterionKind::Age | CriterionKind::Pregnancy
+        );
     apply_negation(base, negated)
 }
 
@@ -1185,35 +1193,422 @@ fn evaluate_age(criterion: &Criterion, profile: &PatientProfile) -> CriterionRes
     )
 }
 
+/// How a pregnancy-kind criterion's text constrains the pregnancy field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PregnancyExpectation {
+    /// The text positively requires the participant to be pregnant.
+    Pregnant,
+    /// The text requires the participant not to be pregnant.
+    NotPregnant,
+    /// The text asks for an action or commitment the profile cannot verify
+    /// (contraception, pregnancy testing, counselling, pregnancy prevention).
+    Unverifiable,
+    /// The text mentions pregnancy without stating a clear requirement.
+    Ambiguous,
+}
+
+/// Words that describe a plan or intention to become pregnant. They are not
+/// evidence of current pregnancy and not something the profile records.
+const PREGNANCY_PLAN_WORDS: &[&str] = &[
+    "attempt",
+    "attempting",
+    "desire",
+    "desires",
+    "intend",
+    "intends",
+    "intent",
+    "intention",
+    "intentions",
+    "plan",
+    "planned",
+    "planning",
+    "plans",
+    "trying",
+    "wish",
+    "wishes",
+];
+
+const PREGNANCY_STATUS_NEGATIONS: &[&str] = &["not", "no", "never", "without", "cannot", "non"];
+const PREGNANCY_NEGATION_FILLERS: &[&str] = &[
+    "a",
+    "already",
+    "an",
+    "be",
+    "been",
+    "being",
+    "currently",
+    "longer",
+    "now",
+    "to",
+    "too",
+    "yet",
+];
+const PREGNANCY_NOUN_NEGATIONS: &[&str] = &["no", "without", "absence", "absent", "negative"];
+const PREGNANCY_NOUN_FILLERS: &[&str] = &[
+    "a",
+    "any",
+    "clinical",
+    "current",
+    "documented",
+    "evidence",
+    "for",
+    "of",
+    "sign",
+    "signs",
+];
+const PREGNANCY_NOUN_DESCRIPTORS: &[&str] = &[
+    "confirmed",
+    "current",
+    "documented",
+    "ectopic",
+    "healthy",
+    "intrauterine",
+    "live",
+    "multiple",
+    "ongoing",
+    "required",
+    "single",
+    "singleton",
+    "term",
+    "triplet",
+    "twin",
+    "uterine",
+    "viable",
+];
+const PREGNANCY_NON_REQUIREMENT_PRECEDERS: &[&str] = &[
+    "become",
+    "becomes",
+    "becoming",
+    "if",
+    "once",
+    "suspect",
+    "suspects",
+    "suspecting",
+    "unless",
+    "when",
+    "while",
+];
+
+/// True for `pregnant`, `pregnancy`, `non-pregnant`, and `nonpregnant`.
+fn is_pregnancy_word(token: &str) -> bool {
+    let core = token
+        .strip_prefix("non")
+        .map_or(token, |rest| rest.strip_prefix('-').unwrap_or(rest));
+    core.starts_with("pregnan")
+}
+
+fn is_test_word(token: &str) -> bool {
+    token.starts_with("test") || token.starts_with("screen")
+}
+
+/// Whether the pregnancy word at `index` is part of a pregnancy-test phrase
+/// ("pregnancy test", "pregnancy testing", "test for pregnancy").
+fn pregnancy_test_near(tokens: &[String], index: usize) -> bool {
+    if tokens
+        .get(index + 1)
+        .is_some_and(|token| is_test_word(token))
+        || tokens
+            .get(index + 2)
+            .is_some_and(|token| is_test_word(token))
+        || tokens
+            .get(index + 3)
+            .is_some_and(|token| is_test_word(token))
+    {
+        return true;
+    }
+    if index > 0 && is_test_word(&tokens[index - 1]) {
+        return true;
+    }
+    index > 1 && tokens[index - 1] == "for" && is_test_word(&tokens[index - 2])
+}
+
+fn has_pregnancy_test_mention(tokens: &[String]) -> bool {
+    tokens
+        .iter()
+        .enumerate()
+        .any(|(index, token)| is_pregnancy_word(token) && pregnancy_test_near(tokens, index))
+}
+
+/// Returns `(negated_positive, positive)` for a "positive pregnancy test".
+fn positive_test_status(tokens: &[String]) -> (bool, bool) {
+    let mut negated = false;
+    let mut positive = false;
+    for (index, token) in tokens.iter().enumerate() {
+        if !is_pregnancy_word(token) || !pregnancy_test_near(tokens, index) {
+            continue;
+        }
+        let start = index.saturating_sub(4);
+        let end = (index + 5).min(tokens.len());
+        for (marker, word) in tokens.iter().enumerate().take(end).skip(start) {
+            if word != "positive" {
+                continue;
+            }
+            let negation_start = marker.saturating_sub(5);
+            let is_negated = tokens[negation_start..marker]
+                .iter()
+                .any(|candidate| PREGNANCY_STATUS_NEGATIONS.contains(&candidate.as_str()));
+            if is_negated {
+                negated = true;
+            } else {
+                positive = true;
+            }
+        }
+    }
+    (negated, positive)
+}
+
+/// True for "negative pregnancy test", "pregnancy test is negative", and
+/// "must not have a positive pregnancy test".
+fn has_negative_pregnancy_test(tokens: &[String], negated_positive: bool) -> bool {
+    if negated_positive {
+        return true;
+    }
+    for (index, token) in tokens.iter().enumerate() {
+        if token == "negative" {
+            let end = (index + 7).min(tokens.len());
+            for (offset, candidate) in tokens[index + 1..end].iter().enumerate() {
+                if is_pregnancy_word(candidate) && pregnancy_test_near(tokens, index + 1 + offset) {
+                    return true;
+                }
+            }
+            if tokens.get(index + 1).is_some_and(|word| word == "for")
+                && tokens
+                    .get(index + 2)
+                    .is_some_and(|word| is_pregnancy_word(word))
+            {
+                return true;
+            }
+        }
+        if is_pregnancy_word(token) && pregnancy_test_near(tokens, index) {
+            let end = (index + 5).min(tokens.len());
+            if tokens[index + 1..end].iter().any(|word| word == "negative") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether a negation marker in `markers` precedes `index` with only
+/// `fillers` in between.
+fn preceded_by_negation(
+    tokens: &[String],
+    index: usize,
+    markers: &[&str],
+    fillers: &[&str],
+) -> bool {
+    let start = index.saturating_sub(4);
+    tokens[start..index]
+        .iter()
+        .enumerate()
+        .rev()
+        .any(|(offset, word)| {
+            let marker_index = start + offset;
+            markers.contains(&word.as_str())
+                && tokens[marker_index + 1..index]
+                    .iter()
+                    .all(|between| fillers.contains(&between.as_str()))
+        })
+}
+
+fn has_negative_pregnancy_status(tokens: &[String]) -> bool {
+    let prefixed = tokens
+        .iter()
+        .any(|token| token.starts_with("non") && is_pregnancy_word(token))
+        || tokens
+            .windows(2)
+            .any(|pair| pair[0] == "non" && is_pregnancy_word(&pair[1]));
+    if prefixed {
+        return true;
+    }
+    for (index, token) in tokens.iter().enumerate() {
+        if !is_pregnancy_word(token) {
+            continue;
+        }
+        if matches!(token.as_str(), "pregnant" | "pregnancy")
+            && preceded_by_negation(
+                tokens,
+                index,
+                PREGNANCY_STATUS_NEGATIONS,
+                PREGNANCY_NEGATION_FILLERS,
+            )
+        {
+            return true;
+        }
+        if token == "pregnancy"
+            && preceded_by_negation(
+                tokens,
+                index,
+                PREGNANCY_NOUN_NEGATIONS,
+                PREGNANCY_NOUN_FILLERS,
+            )
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_pregnancy_plan(tokens: &[String]) -> bool {
+    for (index, token) in tokens.iter().enumerate() {
+        if !PREGNANCY_PLAN_WORDS.contains(&token.as_str()) {
+            continue;
+        }
+        let start = index.saturating_sub(4);
+        let end = (index + 5).min(tokens.len());
+        if tokens[start..end]
+            .iter()
+            .any(|word| is_pregnancy_word(word))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_pregnancy_guidance(tokens: &[String]) -> bool {
+    let counsel = tokens
+        .iter()
+        .any(|token| token.starts_with("counsel") || token.starts_with("precaution"));
+    let report = tokens
+        .iter()
+        .any(|token| matches!(token.as_str(), "inform" | "notify" | "report"));
+    let clinician = tokens.iter().any(|token| {
+        matches!(
+            token.as_str(),
+            "physician" | "doctor" | "staff" | "investigator" | "monitor"
+        )
+    });
+    counsel || (report && clinician)
+}
+
+fn has_unverifiable_pregnancy_action(tokens: &[String], generic_test: bool) -> bool {
+    let contraception = tokens.iter().any(|token| token.starts_with("contracept"))
+        || contains_pair(tokens, "birth", "control");
+    tokens.iter().any(|token| {
+        token.starts_with("prevent")
+            || token.starts_with("avoid")
+            || token.starts_with("counsel")
+            || token.starts_with("precaution")
+    }) || contraception
+        || has_pregnancy_plan(tokens)
+        || has_pregnancy_guidance(tokens)
+        || generic_test
+}
+
+fn has_positive_pregnancy_status(tokens: &[String]) -> bool {
+    for (index, token) in tokens.iter().enumerate() {
+        if token == "pregnancy" {
+            if index > 0 && PREGNANCY_NOUN_DESCRIPTORS.contains(&tokens[index - 1].as_str()) {
+                return true;
+            }
+            if tokens.get(index + 1).is_some_and(|word| {
+                matches!(
+                    word.as_str(),
+                    "confirmed" | "required" | "require" | "requires"
+                )
+            }) {
+                return true;
+            }
+            if tokens.get(index + 1).is_some_and(|word| word == "is")
+                && tokens
+                    .get(index + 2)
+                    .is_some_and(|word| matches!(word.as_str(), "required" | "confirmed"))
+            {
+                return true;
+            }
+            if index >= 2
+                && tokens[index - 1] == "of"
+                && matches!(
+                    tokens[index - 2].as_str(),
+                    "week" | "weeks" | "month" | "months" | "trimester"
+                )
+            {
+                return true;
+            }
+            if tokens
+                .get(index + 1)
+                .is_some_and(|word| matches!(word.as_str(), "at" | "between"))
+                && tokens[index + 1..(index + 4).min(tokens.len())]
+                    .iter()
+                    .any(|word| word.chars().all(|character| character.is_ascii_digit()))
+            {
+                return true;
+            }
+        }
+        if token == "pregnant"
+            && !(index > 0
+                && PREGNANCY_NON_REQUIREMENT_PRECEDERS.contains(&tokens[index - 1].as_str()))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Classifies what a pregnancy-kind criterion asks of the pregnancy field.
+///
+/// "Must be pregnant" is inferred only from positive pregnant-only wording.
+/// Contraception, pregnancy testing, counselling and prevention programmes are
+/// actions the profile cannot verify, so they stay unknown rather than
+/// becoming a false pregnancy requirement.
+fn pregnancy_expectation(tokens: &[String]) -> PregnancyExpectation {
+    let (negated_positive_test, positive_test) = positive_test_status(tokens);
+    let negative_test = has_negative_pregnancy_test(tokens, negated_positive_test);
+    let generic_test = has_pregnancy_test_mention(tokens) && !negative_test && !positive_test;
+    if has_unverifiable_pregnancy_action(tokens, generic_test) {
+        return PregnancyExpectation::Unverifiable;
+    }
+    if negative_test || has_negative_pregnancy_status(tokens) {
+        return PregnancyExpectation::NotPregnant;
+    }
+    if positive_test || has_positive_pregnancy_status(tokens) {
+        return PregnancyExpectation::Pregnant;
+    }
+    PregnancyExpectation::Ambiguous
+}
+
 fn evaluate_pregnancy(criterion: &Criterion, profile: &PatientProfile) -> CriterionResult {
     let tokens = word_tokens(&criterion.text);
-    if !tokens.iter().any(|token| token.starts_with("pregnan")) {
+    if !tokens.iter().any(|token| is_pregnancy_word(token)) {
         return CriterionResult::unknown(
             "pregnancy status could not be extracted from the criterion",
             Some("pregnant"),
         );
     }
-    let expects_pregnant = !tokens.iter().any(|token| {
-        matches!(
-            token.as_str(),
-            "not" | "non" | "no" | "negative" | "without"
-        )
-    });
-    match profile.pregnant {
-        None => CriterionResult::unknown(
-            "the profile does not provide pregnancy status",
+    match pregnancy_expectation(&tokens) {
+        PregnancyExpectation::Unverifiable => CriterionResult::unknown(
+            "the criterion asks for a pregnancy-related action or commitment the profile cannot verify",
             Some("pregnant"),
         ),
-        Some(pregnant) if pregnant == expects_pregnant => CriterionResult::satisfied(
-            format!("the profile pregnancy status ({pregnant}) matches the criterion"),
+        PregnancyExpectation::Ambiguous => CriterionResult::unknown(
+            "the criterion does not state an unambiguous pregnancy requirement",
             Some("pregnant"),
         ),
-        Some(pregnant) => CriterionResult::violated(
-            format!(
-                "the criterion expects pregnant = {expects_pregnant} and the profile is {pregnant}"
-            ),
-            Some("pregnant"),
-        ),
+        expectation => {
+            let expects_pregnant = expectation == PregnancyExpectation::Pregnant;
+            let requirement = if expects_pregnant {
+                "pregnancy"
+            } else {
+                "not being pregnant"
+            };
+            match profile.pregnant {
+                None => CriterionResult::unknown(
+                    "the profile does not provide pregnancy status",
+                    Some("pregnant"),
+                ),
+                Some(pregnant) if pregnant == expects_pregnant => CriterionResult::satisfied(
+                    format!("the profile meets the criterion requirement of {requirement}"),
+                    Some("pregnant"),
+                ),
+                Some(pregnant) => CriterionResult::violated(
+                    format!(
+                        "the criterion requires {requirement} and the profile pregnancy status is {pregnant}"
+                    ),
+                    Some("pregnant"),
+                ),
+            }
+        }
     }
 }
 
@@ -1597,6 +1992,199 @@ mod tests {
             evaluate_criterion(&rule, &unknown).result,
             Evaluation::Unknown
         );
+    }
+
+    fn assert_pregnancy_outcomes(
+        text: &str,
+        expected_not_pregnant: Evaluation,
+        expected_pregnant: Evaluation,
+    ) {
+        let rule = criterion(CriterionKind::Pregnancy, text);
+        let not_pregnant = PatientProfile {
+            pregnant: Some(false),
+            ..profile()
+        };
+        let pregnant = PatientProfile {
+            pregnant: Some(true),
+            ..profile()
+        };
+        let unknown = PatientProfile {
+            pregnant: None,
+            ..profile()
+        };
+        assert_eq!(
+            evaluate_criterion(&rule, &not_pregnant).result,
+            expected_not_pregnant,
+            "not pregnant: {text}"
+        );
+        assert_eq!(
+            evaluate_criterion(&rule, &pregnant).result,
+            expected_pregnant,
+            "pregnant: {text}"
+        );
+        assert_eq!(
+            evaluate_criterion(&rule, &unknown).result,
+            Evaluation::Unknown,
+            "pregnancy status unknown: {text}"
+        );
+    }
+
+    #[test]
+    fn pregnancy_contraception_and_testing_requests_are_unknown() {
+        for text in [
+            "Use an adequate method of contraception to prevent pregnancy (such as a double-barrier method or hormonal); 2.",
+            "FCBP must also agree to ongoing pregnancy testing",
+            "Must agree to use contraception to prevent pregnancy",
+            "Must agree to avoid pregnancy",
+            "Must agree to use birth control",
+            "Requesting a pregnancy test",
+            "Be willing to have a pregnancy test",
+            "Willing to comply with the Celgene pregnancy prevention programme",
+            "Should a woman become pregnant or suspect she is pregnant while participating in this study, she must inform her treating physician immediately.",
+        ] {
+            assert_pregnancy_outcomes(text, Evaluation::Unknown, Evaluation::Unknown);
+        }
+    }
+
+    #[test]
+    fn pregnancy_negative_status_requires_not_being_pregnant() {
+        for text in [
+            "Must not be pregnant",
+            "Not currently pregnant",
+            "Non-pregnant",
+            "Must have a negative pregnancy test",
+            "Negative urine or blood pregnancy test",
+            "Pregnancy test negative",
+            "Must not have a positive pregnancy test",
+            "Females cannot be pregnant or breast-feeding",
+        ] {
+            assert_pregnancy_outcomes(text, Evaluation::Satisfied, Evaluation::Violated);
+        }
+    }
+
+    #[test]
+    fn pregnancy_positive_wording_requires_pregnancy() {
+        for text in [
+            "Must be pregnant",
+            "Pregnant women only",
+            "Pregnancy required",
+            "Pregnancy is required",
+            "Currently pregnant",
+            "Women who are pregnant",
+            "Positive pregnancy test",
+            "Must have a positive pregnancy test",
+            "Singleton pregnancy",
+        ] {
+            assert_pregnancy_outcomes(text, Evaluation::Violated, Evaluation::Satisfied);
+        }
+    }
+
+    #[test]
+    fn pregnancy_ambiguous_or_unverifiable_wording_is_unknown() {
+        for text in [
+            "Pregnancy",
+            "Documentation that the registry drug was taken during pregnancy",
+            "Pregnancy precautions",
+            "Pre-pregnancy BMI equal or greater than 40",
+            "No plans to become pregnant",
+            "Must not become pregnant",
+        ] {
+            assert_pregnancy_outcomes(text, Evaluation::Unknown, Evaluation::Unknown);
+        }
+    }
+
+    #[test]
+    fn pregnancy_slot_negation_does_not_double_negate() {
+        for text in [
+            "Must not be pregnant",
+            "Not currently pregnant",
+            "Non-pregnant",
+            "Negative pregnancy test",
+            "Pregnancy/Nursing Status: Non-pregnant and non-breast-feeding.",
+        ] {
+            let mut rule = criterion(CriterionKind::Pregnancy, text);
+            rule.slots.negated = true;
+            let not_pregnant = PatientProfile {
+                pregnant: Some(false),
+                ..profile()
+            };
+            let pregnant = PatientProfile {
+                pregnant: Some(true),
+                ..profile()
+            };
+            assert_eq!(
+                evaluate_criterion(&rule, &not_pregnant).result,
+                Evaluation::Satisfied,
+                "not pregnant: {text}"
+            );
+            assert_eq!(
+                evaluate_criterion(&rule, &pregnant).result,
+                Evaluation::Violated,
+                "pregnant: {text}"
+            );
+        }
+        for text in ["No plans to become pregnant", "Must not become pregnant"] {
+            let mut rule = criterion(CriterionKind::Pregnancy, text);
+            rule.slots.negated = true;
+            assert_pregnancy_outcomes(text, Evaluation::Unknown, Evaluation::Unknown);
+            assert_eq!(
+                evaluate_criterion(&rule, &profile()).result,
+                Evaluation::Unknown,
+                "not pregnant with slot negation: {text}"
+            );
+            let pregnant = PatientProfile {
+                pregnant: Some(true),
+                ..profile()
+            };
+            assert_eq!(
+                evaluate_criterion(&rule, &pregnant).result,
+                Evaluation::Unknown,
+                "pregnant with slot negation: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn served_contraception_and_testing_inclusions_do_not_violate_non_pregnant_profile() {
+        let non_pregnant = PatientProfile {
+            age_days: Some(30 * 365),
+            sex: Some(Sex::Female),
+            pregnant: Some(false),
+            ..profile()
+        };
+        let served = [
+            (
+                "NCT01952340",
+                "Use an adequate method of contraception to prevent pregnancy (such as a double-barrier method or hormonal); 2.",
+                0.11_f32,
+            ),
+            (
+                "NCT01254617",
+                "FCBP must also agree to ongoing pregnancy testing",
+                0.43_f32,
+            ),
+            (
+                "NCT01254617",
+                "all patients must be counseled by a trained counselor every 28 days about pregnancy precautions and risks of fetal exposure",
+                0.11_f32,
+            ),
+        ];
+        for (nct, text, confidence) in served {
+            let mut criterion =
+                Criterion::new(1, Polarity::Inclusion, CriterionKind::Pregnancy, text);
+            criterion.confidence = confidence;
+            let mut rules = RuleSet::new(nct);
+            rules.criteria.push(criterion);
+            let outcome = evaluate_ruleset(&rules, &non_pregnant, &MatchConfig::default());
+            assert_eq!(
+                outcome.reasons[0].result,
+                Evaluation::Unknown,
+                "{nct}: {text}"
+            );
+            assert_eq!(outcome.violated_count, 0, "{nct}: {text}");
+            assert_eq!(outcome.unknown_count, 1, "{nct}: {text}");
+            assert_eq!(outcome.verdict, Verdict::LikelyEligible, "{nct}: {text}");
+        }
     }
 
     #[test]
