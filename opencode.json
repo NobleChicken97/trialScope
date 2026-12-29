@@ -5,16 +5,16 @@
       "model": { "providerID": "subq", "model": "subq-savant-1.4", "variant": "max" }
     },
     "orch-worker": {
-      "model": { "providerID": "subq", "model": "subq-savant-1.4", "variant": "max" }
+      "model": { "providerID": "opencode-go", "model": "muse-ember-1.1" }
     },
     "orch-reviewer": {
-      "model": { "providerID": "subq", "model": "subq-savant-1.4", "variant": "max" }
+      "model": { "providerID": "opencode-go", "model": "muse-ember-1.1" }
     },
     "general": {
-      "model": { "providerID": "subq", "model": "subq-savant-1.4", "variant": "max" }
+      "model": { "providerID": "opencode-go", "model": "muse-ember-1.1" }
     },
     "explore": {
-      "model": { "providerID": "subq", "model": "subq-savant-1.4", "variant": "max" }
+      "model": { "providerID": "opencode-go", "model": "muse-ember-1.1" }
     }
   }
 }
