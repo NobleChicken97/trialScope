@@ -303,13 +303,18 @@ async function waitForServer(timeoutMs = 30000) {
 // Mirrors the `browspriv-spa-rewrite` viewer-request function in
 // infra/modules/cdn/main.tf: known routes get their prerendered shell, any
 // other extensionless path gets the 404 shell, assets are served as files.
+// The route list comes from web/src/lib/staticRoutes.json so a new page cannot
+// be missing here; the CloudFront function keeps its own copy of the map and
+// must be kept in step when a route is added.
+const STATIC_ROUTES = JSON.parse(
+  readFileSync(join(root, 'web', 'src', 'lib', 'staticRoutes.json'), 'utf8'),
+)
 const SHELLS = {
   '/': '/index.html',
   '/search': '/index.html',
-  '/match': '/match/index.html',
-  '/about': '/about/index.html',
-  '/info': '/info/index.html',
-  '/glossary': '/glossary/index.html',
+  ...Object.fromEntries(
+    Object.values(STATIC_ROUTES).map((route) => [route.path, `${route.path}/index.html`]),
+  ),
 }
 
 const TYPES = {
@@ -329,9 +334,25 @@ const TYPES = {
   '.txt': 'text/plain; charset=utf-8',
 }
 
+// The local proxy forwards the API's own body caps (match and extract are 8 KiB)
+// but buffers the request body first; cap that buffer so a stray large POST
+// cannot accumulate in memory on the dev machine.
+const MAX_PROXY_BODY_BYTES = 64 * 1024
+
 async function proxyApi(request, response) {
   const chunks = []
-  for await (const chunk of request) chunks.push(chunk)
+  let size = 0
+  for await (const chunk of request) {
+    size += chunk.length
+    if (size > MAX_PROXY_BODY_BYTES) {
+      response.writeHead(413, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+      response.end(
+        JSON.stringify({ error: `request body exceeds the local proxy limit of ${MAX_PROXY_BODY_BYTES} bytes` }),
+      )
+      return
+    }
+    chunks.push(chunk)
+  }
   const body = Buffer.concat(chunks)
   const headers = {}
   if (request.headers.accept) headers.accept = request.headers.accept

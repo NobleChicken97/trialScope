@@ -18,16 +18,15 @@ export const SITE_ORIGIN = 'https://trialscope.noblechicken.me'
 
 /**
  * Paths the app serves a page for. `/search` is an alias of `/` kept for
- * legacy links; everything else is a 404.
+ * legacy links; every page in `staticRoutes.json` is a known path by
+ * construction, so adding a route there cannot leave it out of the hydration
+ * decision. Everything else is a 404.
  */
-export const KNOWN_PATHS = [
+export const KNOWN_PATHS: readonly string[] = [
   '/',
   '/search',
-  '/match',
-  '/about',
-  '/info',
-  '/glossary',
-] as const
+  ...Object.values(staticRoutes).map((route) => route.path),
+]
 
 /** Path without trailing slashes, so `/about/` and `/about` compare equal. */
 export function normalisePath(pathname: string): string {
@@ -37,7 +36,7 @@ export function normalisePath(pathname: string): string {
 
 /** True when the path names a page the app renders. */
 export function isKnownPath(pathname: string): boolean {
-  return (KNOWN_PATHS as readonly string[]).includes(normalisePath(pathname))
+  return KNOWN_PATHS.includes(normalisePath(pathname))
 }
 
 /** Static metadata of one route. */

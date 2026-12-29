@@ -86,6 +86,8 @@ locals {
 # so its status codes reach the client unchanged. The three indexable pages have
 # prerendered shells (`about/index.html`, `glossary/index.html`,
 # `info/index.html`); other routes fall back to the SPA shell.
+# Keep the `shells` map below in step with web/src/lib/staticRoutes.json: the
+# web app and scripts/local_stack.mjs derive their route list from that file.
 resource "aws_cloudfront_function" "spa_rewrite" {
   name    = "browspriv-spa-rewrite"
   runtime = "cloudfront-js-2.0"

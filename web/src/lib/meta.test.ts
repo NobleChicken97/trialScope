@@ -9,6 +9,7 @@ import {
   normalisePath,
   pageMeta,
 } from './meta'
+import staticRoutes from './staticRoutes.json'
 import type { Route } from './router'
 
 beforeEach(() => {
@@ -131,6 +132,13 @@ describe('route metadata', () => {
     // `/search` is the legacy alias of `/`; it is the only extra known path.
     expect([...KNOWN_PATHS].sort()).toEqual(
       ['/', '/search', '/about', '/glossary', '/info', '/match'].sort(),
+    )
+  })
+
+  it('derives the known paths from the static route table', () => {
+    // A page added to staticRoutes.json is a known path without a second edit.
+    expect([...KNOWN_PATHS].sort()).toEqual(
+      ['/', '/search', ...Object.values(staticRoutes).map((route) => route.path)].sort(),
     )
   })
 
