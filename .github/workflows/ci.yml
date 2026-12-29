@@ -528,7 +528,9 @@ jobs:
 
       # A short property-style slice: the randomized differential test runs
       # WAND/MaxScore/BlockMaxWAND against the exhaustive scorer on 200 random
-      # corpora. The 100k-query tier-0 differential is the nightly job.
+      # corpora. The 100k-query tier-0 differential is the nightly job. It
+      # builds its own corpora and needs no fixture or data, so it is not
+      # behind the detect guard; the Cargo.toml check is its own guard.
       - name: Property-test slice (release)
         run: |
           if [ -f Cargo.toml ]; then
@@ -537,10 +539,13 @@ jobs:
             echo "No Cargo.toml - skipping the property slice."
           fi
 
-      # Starts the release server on the committed fixture index and probes
+      # Starts the release server on the fixture index built above and probes
       # liveness and stats. /api/v1/stats must be valid JSON; the trap
-      # guarantees the server is killed even when an assertion fails.
+      # guarantees the server is killed even when an assertion fails. It reads
+      # target/gates/index, which only exists after the guarded build step, so
+      # it carries the same detect guard as the other fixture steps.
       - name: Server smoke test (/healthz, /api/v1/stats)
+        if: steps.detect.outputs.exists == 'yes'
         run: |
           set -eu
           cargo build --release -p browspriv-server
