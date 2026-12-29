@@ -12,7 +12,9 @@
 # ---------------------------------------------------------------------------
 # Build stage
 # ---------------------------------------------------------------------------
-FROM node:18-alpine AS build
+# Pin the Node minor line. A floating `node:18-alpine` tag can change on any
+# rebuild; the exact patch line moves only when this file is edited.
+FROM node:18.20-alpine AS build
 
 WORKDIR /app
 
@@ -20,13 +22,21 @@ WORKDIR /app
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 
-COPY web ./
+# Copy only the build inputs, never the host `node_modules` (or a stale dist),
+# so `npm ci` above stays the lockfile-exact install and the build cannot pick
+# up modules the lockfile does not name.
+COPY web/index.html web/vite.config.ts web/eslint.config.js \
+     web/tsconfig.json web/tsconfig.app.json web/tsconfig.node.json ./
+COPY web/src ./src
+COPY web/public ./public
+COPY web/scripts ./scripts
 RUN npm run build
 
 # ---------------------------------------------------------------------------
 # Runtime stage
 # ---------------------------------------------------------------------------
-FROM nginx:alpine AS runtime
+# Pinned nginx minor line; this image only serves static files and proxies.
+FROM nginx:1.27.4-alpine AS runtime
 
 # Minimal unprivileged nginx config: port 8080 (no privileged bind), pid and
 # temp paths under /tmp, proxy to the server service, SPA fallback.

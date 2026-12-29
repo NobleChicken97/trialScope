@@ -1,0 +1,69 @@
+# Keep the Docker build context small and reproducible.
+#
+# Both docker/server.Dockerfile and docker/web.Dockerfile build with the repo
+# root as context (docker/compose.yaml: context: ..). These patterns exclude
+# local-only, generated and heavy paths. Docker's matcher is NOT gitignore:
+# a bare name like `data` matches only the context root, so nested caches are
+# listed with `**/` as well.
+#
+# Do not add a pattern that matches anything either Dockerfile COPYs:
+#   server: Cargo.toml, Cargo.lock, rust-toolchain.toml, crates/
+#   web:    web/package.json, web/package-lock.json, web/index.html,
+#           web/vite.config.ts, web/tsconfig*.json, web/eslint.config.js,
+#           web/src, web/public, web/scripts
+
+# VCS and local tool state
+.git
+.gitignore
+.serena
+.opencode
+.idea
+.vscode
+.DS_Store
+**/.DS_Store
+
+# Heavy local data and build output (gitignored, not committed)
+data
+models
+indexes
+target
+.venv
+dist
+build
+**/__pycache__
+**/*.pyc
+*.log
+**/*.log
+
+# Node modules and web build output (npm ci / npm run build recreate these)
+node_modules
+**/node_modules
+web/dist
+web/dist-ssr
+
+# Local QA artefacts and compressed fixtures
+qa-shots
+*.zst
+**/*.zst
+
+# Tool caches
+.mypy_cache
+**/.mypy_cache
+.ruff_cache
+**/.ruff_cache
+.pytest_cache
+**/.pytest_cache
+
+# Local environment, secrets and infrastructure state
+.env*
+**/.env*
+*.pem
+**/*.pem
+.terraform
+**/.terraform
+*.tfstate
+*.tfstate.*
+**/*.tfstate
+**/*.tfstate.*
+*.vhdx
+**/*.vhdx
