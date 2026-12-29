@@ -602,14 +602,19 @@ fn evaluate_biomarker(criterion: &Criterion, profile: &PatientProfile) -> Criter
                 }
                 continue;
             }
-            let criterion_wild = all_tokens
+            // Symmetry invariant: both sides must be wild/negative or
+            // neither, otherwise the polarity differs and the entry is
+            // skipped (Unknown).
+            let criterion_wild_or_negative = all_tokens
                 .iter()
                 .any(|token| token == "wild" || token == "negative");
-            let profile_wild = haystack.iter().any(|token| token == "wild");
-            if profile_wild && !criterion_wild {
+            let profile_wild_or_negative = haystack
+                .iter()
+                .any(|token| token == "wild" || token == "negative");
+            if profile_wild_or_negative && !criterion_wild_or_negative {
                 continue;
             }
-            if criterion_wild && !profile_wild {
+            if criterion_wild_or_negative && !profile_wild_or_negative {
                 continue;
             }
             return CriterionResult::satisfied(
@@ -2532,6 +2537,106 @@ mod tests {
         assert_eq!(
             evaluate_criterion(&rule, &carrier).result,
             Evaluation::Satisfied
+        );
+    }
+
+    fn biomarker_rule(slot: &str) -> Criterion {
+        let mut rule = criterion(CriterionKind::Biomarker, slot);
+        rule.slots.biomarkers = vec![slot.to_string()];
+        rule
+    }
+
+    fn profile_with_biomarkers(entries: &[&str]) -> PatientProfile {
+        PatientProfile {
+            biomarkers: entries
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect(),
+            ..profile()
+        }
+    }
+
+    #[test]
+    fn biomarker_negative_slot_matches_negative_profile() {
+        let rule = biomarker_rule("HER2 negative");
+        let profile = profile_with_biomarkers(&["HER2 negative"]);
+        assert_eq!(
+            evaluate_criterion(&rule, &profile).result,
+            Evaluation::Satisfied
+        );
+    }
+
+    #[test]
+    fn biomarker_negative_slot_matches_wild_type_profile() {
+        let rule = biomarker_rule("HER2 negative");
+        let profile = profile_with_biomarkers(&["HER2 wild-type"]);
+        assert_eq!(
+            evaluate_criterion(&rule, &profile).result,
+            Evaluation::Satisfied
+        );
+    }
+
+    #[test]
+    fn biomarker_positive_slot_does_not_match_negative_profile() {
+        let rule = biomarker_rule("HER2 positive");
+        let profile = profile_with_biomarkers(&["HER2 negative"]);
+        assert_eq!(
+            evaluate_criterion(&rule, &profile).result,
+            Evaluation::Unknown
+        );
+    }
+
+    #[test]
+    fn biomarker_positive_slot_matches_positive_profile() {
+        let rule = biomarker_rule("HER2 positive");
+        let profile = profile_with_biomarkers(&["HER2 positive"]);
+        assert_eq!(
+            evaluate_criterion(&rule, &profile).result,
+            Evaluation::Satisfied
+        );
+    }
+
+    #[test]
+    fn biomarker_negative_slot_does_not_match_positive_profile() {
+        let rule = biomarker_rule("HER2 negative");
+        let profile = profile_with_biomarkers(&["HER2 positive"]);
+        assert_eq!(
+            evaluate_criterion(&rule, &profile).result,
+            Evaluation::Unknown
+        );
+    }
+
+    #[test]
+    fn biomarker_wild_type_slot_requires_wild_type_profile() {
+        let rule = biomarker_rule("KRAS wild-type");
+        let mutated = profile_with_biomarkers(&["KRAS mutation"]);
+        assert_eq!(
+            evaluate_criterion(&rule, &mutated).result,
+            Evaluation::Unknown
+        );
+        let wild_type = profile_with_biomarkers(&["KRAS wild-type"]);
+        assert_eq!(
+            evaluate_criterion(&rule, &wild_type).result,
+            Evaluation::Satisfied
+        );
+    }
+
+    #[test]
+    fn biomarker_no_match_is_unknown_not_violated() {
+        let rule = biomarker_rule("EGFR T790M");
+        let profile = profile_with_biomarkers(&["BRAF V600E"]);
+        let result = evaluate_criterion(&rule, &profile).result;
+        assert_eq!(result, Evaluation::Unknown);
+        assert_ne!(result, Evaluation::Violated);
+    }
+
+    #[test]
+    fn biomarker_partial_token_match_is_unknown() {
+        let rule = biomarker_rule("EGFR T790M");
+        let profile = profile_with_biomarkers(&["EGFR"]);
+        assert_eq!(
+            evaluate_criterion(&rule, &profile).result,
+            Evaluation::Unknown
         );
     }
 }

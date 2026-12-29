@@ -881,6 +881,7 @@ mod tests {
         let request = request(serde_json::json!({
             "age_years": 45,
             "sex": "female",
+            "biomarkers": ["EGFR T790M"],
             "labs": [{"name": "creatinine", "value": 1.0, "unit": "mg/dL"}],
             "performance_status": 1,
             "pregnant": false,
@@ -1084,6 +1085,81 @@ mod tests {
         assert_eq!(
             outcome.response.likely_eligible[0].relevance.score,
             outcome.response.likely_eligible[1].relevance.score
+        );
+    }
+
+    #[test]
+    fn biomarker_profile_field_satisfies_biomarker_criterion() {
+        let docs = vec![serde_json::json!({
+            "nct_id": "NCT00000904",
+            "brief_title": "Lung cancer trial with EGFR T790M",
+            "summary": "A study in lung cancer with EGFR T790M.",
+            "conditions": ["Lung Cancer"],
+            "status": "RECRUITING",
+            "snapshot_date": "2026-12-06",
+        })];
+        let rules = vec![serde_json::json!({
+            "trial_nct": "NCT00000904",
+            "criteria": [{
+                "id": 0,
+                "polarity": "inclusion",
+                "kind": "biomarker",
+                "slots": {
+                    "conditions": [],
+                    "drugs": [],
+                    "biomarkers": ["EGFR T790M"],
+                    "lab": null,
+                    "time_window": null,
+                    "negated": false,
+                },
+                "confidence": 1.0,
+                "span": [0, 28],
+                "text": "EGFR T790M mutation positive",
+            }],
+        })];
+        let (_dir, state) = crate::fixtures::state_from_docs_and_rules(&docs, &rules);
+
+        let with_biomarker = request(serde_json::json!({
+            "conditions": ["lung cancer"],
+            "biomarkers": ["EGFR (T790M)"],
+        }));
+        let outcome = run_match(&state, &with_biomarker).expect("match");
+        let entry = outcome
+            .response
+            .likely_eligible
+            .iter()
+            .chain(&outcome.response.possibly_eligible)
+            .chain(&outcome.response.likely_ineligible)
+            .find(|entry| entry.nct_id == "NCT00000904")
+            .expect("NCT00000904 evaluated");
+        assert!(
+            entry
+                .explanation
+                .iter()
+                .any(|explained| explained.line.contains("[Biomarker] Satisfied")),
+            "{:?}",
+            entry.explanation
+        );
+
+        let without_biomarker = request(serde_json::json!({
+            "conditions": ["lung cancer"],
+        }));
+        let outcome = run_match(&state, &without_biomarker).expect("match");
+        let entry = outcome
+            .response
+            .likely_eligible
+            .iter()
+            .chain(&outcome.response.possibly_eligible)
+            .chain(&outcome.response.likely_ineligible)
+            .find(|entry| entry.nct_id == "NCT00000904")
+            .expect("NCT00000904 evaluated");
+        assert!(
+            entry
+                .explanation
+                .iter()
+                .any(|explained| explained.line.contains("[Biomarker] Unknown")),
+            "{:?}",
+            entry.explanation
         );
     }
 }
