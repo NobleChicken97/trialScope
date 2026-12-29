@@ -241,7 +241,14 @@ pub enum SearchError {
     /// The reranker model could not score a candidate (a model/serving
     /// contract violation; the model is validated when it is loaded).
     Rerank(rerank::RerankError),
+    /// The query has no positive free-text term or phrase: filters and
+    /// negations alone cannot retrieve candidates. The HTTP handler maps this
+    /// to 400.
+    InvalidQuery(String),
 }
+
+/// Message returned when a query has no positive free-text term or phrase.
+pub const MISSING_TEXT_MESSAGE: &str = "q must include a free-text term or phrase; status:, phase: and country: filters and -negations only narrow results";
 
 impl fmt::Display for SearchError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -249,6 +256,7 @@ impl fmt::Display for SearchError {
             Self::Segment(error) => write!(formatter, "segment error: {error}"),
             Self::Source(message) => write!(formatter, "index source error: {message}"),
             Self::Rerank(error) => write!(formatter, "reranker error: {error}"),
+            Self::InvalidQuery(message) => write!(formatter, "{message}"),
         }
     }
 }
@@ -257,7 +265,7 @@ impl std::error::Error for SearchError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Segment(error) => Some(error),
-            Self::Source(_) => None,
+            Self::Source(_) | Self::InvalidQuery(_) => None,
             Self::Rerank(error) => Some(error),
         }
     }
@@ -988,6 +996,9 @@ fn rank_candidates(
     ranking: &RankingConfig,
     expansion: Option<&ConceptDictionary>,
 ) -> Result<Ranked, SearchError> {
+    if !has_positive_text(parsed) {
+        return Err(SearchError::InvalidQuery(MISSING_TEXT_MESSAGE.to_owned()));
+    }
     if k == 0 {
         return Ok(Ranked {
             candidates: Vec::new(),
@@ -1220,6 +1231,28 @@ fn segment_seed_enabled() -> bool {
                 "0" | "off" | "false" | "no"
             )
         })
+    })
+}
+
+/// Whether `parsed` has at least one clause that retrieves on its own.
+///
+/// A positive term, a positive phrase, or a positive text-field filter
+/// (`condition:`, `intervention:`, `title:`) produces candidates. `status:`,
+/// `phase:` and `country:` filters only narrow retrieved candidates and
+/// negated clauses only exclude documents, so a query built solely from those
+/// has an empty retrieval plan and would otherwise return an empty result set
+/// that reads as "no matching trials".
+fn has_positive_text(parsed: &browspriv_engine::Query) -> bool {
+    parsed.clauses.iter().any(|clause| match clause {
+        Clause::Term { negated, .. } => !negated,
+        Clause::Phrase { terms, negated, .. } => !negated && !normalize_phrase(terms).is_empty(),
+        Clause::Filter { field, negated, .. } => {
+            !negated
+                && matches!(
+                    field,
+                    QueryField::Condition | QueryField::Intervention | QueryField::Title
+                )
+        }
     })
 }
 
@@ -1604,11 +1637,10 @@ fn country_matches(state: &AppState, doc_id: u32, wanted: &str) -> bool {
         .get("countries")
         .and_then(Value::as_array)
         .is_some_and(|countries| {
-            countries.iter().filter_map(Value::as_str).any(|country| {
-                country
-                    .to_ascii_lowercase()
-                    .contains(&wanted.to_ascii_lowercase())
-            })
+            countries
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|country| country.eq_ignore_ascii_case(wanted))
         })
 }
 
@@ -1662,10 +1694,10 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        AttributeFilter, FilterMode, POST_FILTER_POOL, SearchOptions, SexFilter, SortOrder,
-        TOP_FEATURES, document_length, expand_dictionary_with, expand_enabled_with, query_terms,
-        rank, rank_with_ranking, search, search_with_filter, search_with_options, sort_results,
-        term_contributions,
+        AttributeFilter, FilterMode, MISSING_TEXT_MESSAGE, POST_FILTER_POOL, SearchError,
+        SearchOptions, SexFilter, SortOrder, TOP_FEATURES, document_length, expand_dictionary_with,
+        expand_enabled_with, query_terms, rank, rank_with_ranking, search, search_with_filter,
+        search_with_options, sort_results, term_contributions,
     };
     use crate::fixtures::{TEST_MODEL, state_from_docs, state_from_docs_reranked, test_state};
     use crate::ranking::RankingConfig;
@@ -1806,6 +1838,69 @@ mod tests {
         let canada = search(&state, "diabetes country:canada", 10).expect("search");
         assert_eq!(canada.len(), 1);
         assert_eq!(canada[0].nct_id, "NCT00000002");
+    }
+
+    #[test]
+    fn filter_only_and_negation_only_queries_are_rejected() {
+        let (_dir, state) = test_state();
+        for query in [
+            "status:RECRUITING",
+            "country:India",
+            "phase:PHASE3",
+            "-placebo",
+            "-status:recruiting",
+            "-\"breast cancer\"",
+            "",
+        ] {
+            let error = search(&state, query, 10).expect_err(query);
+            assert!(
+                matches!(&error, SearchError::InvalidQuery(message) if message == MISSING_TEXT_MESSAGE),
+                "{query:?}: {error:?}"
+            );
+            assert_eq!(error.to_string(), MISSING_TEXT_MESSAGE, "{query:?}");
+            // The measurement entry point shares the validation.
+            assert!(matches!(
+                rank(&state, query, 10, None),
+                Err(SearchError::InvalidQuery(_))
+            ));
+        }
+        // A filter-only query is rejected even when k is 0.
+        assert!(matches!(
+            search(&state, "status:RECRUITING", 0),
+            Err(SearchError::InvalidQuery(_))
+        ));
+    }
+
+    #[test]
+    fn positive_text_phrases_and_text_fields_are_not_rejected() {
+        let (_dir, state) = test_state();
+        // Text, phrase, text+filter and the text-field filters still retrieve.
+        assert_eq!(search(&state, "breast", 10).expect("text").len(), 2);
+        assert_eq!(
+            search(&state, "\"breast cancer\"", 10)
+                .expect("phrase")
+                .len(),
+            2
+        );
+        assert_eq!(
+            search(&state, "breast status:recruiting", 10)
+                .expect("text+filter")
+                .len(),
+            2
+        );
+        assert_eq!(
+            search(&state, "condition:breast", 10)
+                .expect("condition")
+                .len(),
+            2
+        );
+        assert_eq!(
+            search(&state, "intervention:metformin", 10)
+                .expect("intervention")
+                .len(),
+            1
+        );
+        assert!(search(&state, "breast", 0).expect("zero k").is_empty());
     }
 
     #[test]

@@ -550,10 +550,11 @@ async fn search_handler(
     }
     let expand = params.expand.map(Toggle::enabled);
     let format = params.format.unwrap_or(FormatParam::Json);
-    let max_k = if params.format.is_some() {
-        MAX_EXPORT_K
-    } else {
-        MAX_K
+    // Only the export formats lift the k cap; `format=json` keeps the normal
+    // 100-result cap so a JSON response cannot return 1000 full result objects.
+    let max_k = match format {
+        FormatParam::Csv | FormatParam::Trec => MAX_EXPORT_K,
+        FormatParam::Json => MAX_K,
     };
     let k = params.k.unwrap_or(DEFAULT_K).min(max_k);
     let key = CacheKey::new(&state.index_version, &query, k)
@@ -573,6 +574,9 @@ async fn search_handler(
                 let results = Arc::new(results);
                 state.cache_put(key, Arc::clone(&results));
                 results
+            }
+            Err(search::SearchError::InvalidQuery(message)) => {
+                return bad_request(&message);
             }
             Err(error) => return server_error(&error.to_string()),
         }
@@ -673,7 +677,17 @@ async fn match_handler(
             state.metrics.match_success();
             Json(outcome.response).into_response()
         }
-        Err(error) => server_error(&error.to_string()),
+        Err(matching::MatchError::MissingSearchText) => {
+            bad_request(matching::MISSING_SEARCH_TEXT_ERROR)
+        }
+        // Free text in the request (conditions, medications, notes) that
+        // parses to no positive term or phrase (for example only `-placebo`
+        // or `status:X`) cannot find candidate trials: reject as a bad
+        // request, not a server error.
+        Err(matching::MatchError::Search(search::SearchError::InvalidQuery(_))) => bad_request(
+            "conditions, medications or notes must include at least one positive search term; filter-only or negated text cannot find candidate trials",
+        ),
+        Err(matching::MatchError::Search(error)) => server_error(&error.to_string()),
     }
 }
 
@@ -1929,11 +1943,13 @@ mod tests {
         let (status, response) = post_json(&app, "/api/v1/match", &body).await;
         assert_eq!(status, StatusCode::OK, "{response}");
 
-        // Invalid JSON, an invalid enum value and an oversized body all answer
-        // 400 before matching, so none of them is demand.
+        // Invalid JSON, an invalid enum value, a structured-only profile and
+        // an oversized body all answer 400 before matching, so none of them
+        // is demand.
         for rejected in [
             "{not json".to_owned(),
             r#"{"sex": "unknown-value"}"#.to_owned(),
+            serde_json::json!({ "age_years": 30 }).to_string(),
             serde_json::json!({ "notes": "a".repeat(matching::MAX_MATCH_BODY_BYTES) }).to_string(),
         ] {
             let (status, _) = post_json(&app, "/api/v1/match", &rejected).await;
@@ -1972,7 +1988,8 @@ mod tests {
 
         let (status, _) = get(&app, "/api/v1/trial/NCT00000001").await;
         assert_eq!(status, StatusCode::OK);
-        let profile = serde_json::json!({ "age_years": 30 }).to_string();
+        let profile =
+            serde_json::json!({ "age_years": 30, "conditions": ["breast cancer"] }).to_string();
         let (status, _) = post_json(&app, "/api/v1/match", &profile).await;
         assert_eq!(status, StatusCode::OK);
 
@@ -1992,7 +2009,8 @@ mod tests {
 
         let (status, _) = get(&app, "/api/v1/trial/NCT00000001").await;
         assert_eq!(status, StatusCode::OK);
-        let profile = serde_json::json!({ "age_years": 30 }).to_string();
+        let profile =
+            serde_json::json!({ "age_years": 30, "conditions": ["breast cancer"] }).to_string();
         let (status, _) = post_json(&app, "/api/v1/match", &profile).await;
         assert_eq!(status, StatusCode::OK);
 
@@ -2113,9 +2131,9 @@ mod tests {
         let app = router(server(state));
 
         for body in [
-            serde_json::json!({ "sex": "male", "pregnant": false }),
-            serde_json::json!({ "sex": "female", "pregnant": true }),
-            serde_json::json!({ "pregnant": true }),
+            serde_json::json!({ "sex": "male", "pregnant": false, "conditions": ["breast cancer"] }),
+            serde_json::json!({ "sex": "female", "pregnant": true, "conditions": ["breast cancer"] }),
+            serde_json::json!({ "pregnant": true, "conditions": ["breast cancer"] }),
         ] {
             let (status, response) = post_json(&app, "/api/v1/match", &body.to_string()).await;
             assert_eq!(status, StatusCode::OK, "{body} -> {response}");
@@ -2623,9 +2641,17 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
 
         // Invalid UTF-8 percent-encoded in the query string: axum decodes the
-        // query lossily, so the search still answers - it must never panic.
-        let (status, _) = get(&app, "/api/v1/search?q=%FF%FE").await;
-        assert_eq!(status, StatusCode::OK);
+        // query lossily to replacement characters, which tokenize to no
+        // terms. A query with no positive free-text term is rejected with
+        // 400 (filter-only/negation-only rule) and must never panic.
+        let (status, body) = get(&app, "/api/v1/search?q=%FF%FE").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let value: serde_json::Value = serde_json::from_str(&body).expect("JSON error body");
+        assert_eq!(
+            value["error"],
+            super::search::MISSING_TEXT_MESSAGE,
+            "{body}"
+        );
 
         // Invalid UTF-8 in a path segment.
         let (status, _) = get(&app, "/api/v1/trial/%FF").await;

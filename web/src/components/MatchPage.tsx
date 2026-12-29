@@ -174,10 +174,16 @@ function validate(form: FormValues, body: MatchRequest): string[] {
     }
   })
 
-  const filled = Object.keys(body).filter((key) => key !== 'k')
-  if (filled.length === 0) {
+  // A match needs free text to find candidate trials: at least one of
+  // conditions, medications or notes. The server enforces the same rule
+  // with a 400 for a structured-only profile.
+  const hasSearchText =
+    (body.conditions ?? []).some((entry) => entry.trim() !== '') ||
+    (body.medications ?? []).some((entry) => entry.trim() !== '') ||
+    (body.notes ?? '').trim() !== ''
+  if (!hasSearchText) {
     errors.push(
-      'Enter at least one detail: age, sex, conditions, medications, a lab value, performance status, pregnancy or notes.',
+      'Enter at least one condition, medication, or note: a match needs text to find candidate trials.',
     )
   }
 
@@ -1213,9 +1219,9 @@ export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
                 </p>
                 <p className="match-state__title">No results yet.</p>
                 <p className="hint">
-                  Enter at least one detail on the left and run the match.
-                  Every field is optional; unknowns stay visible instead of
-                  excluding a trial.
+                  Enter at least one condition, medication, or note on the
+                  left and run the match. Other fields are optional; unknowns
+                  stay visible instead of excluding a trial.
                 </p>
               </div>
             )}

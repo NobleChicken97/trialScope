@@ -32,6 +32,10 @@ pub const MAX_MATCH_K: usize = 200;
 /// Maximum accepted request body size: 8 KiB.
 pub const MAX_MATCH_BODY_BYTES: usize = 8 * 1024;
 
+/// Error message for a request with neither explicit `nct_ids` nor any free
+/// text field (`conditions`, `medications`, `notes`).
+pub const MISSING_SEARCH_TEXT_ERROR: &str = "provide conditions, medications, or notes, or an explicit nct_ids list; a match needs text to find candidate trials";
+
 /// Sex as accepted by the API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -131,8 +135,9 @@ pub struct MatchRequest {
     /// the extracted profile fields, never logged.
     #[serde(default)]
     pub notes: String,
-    /// Trials to evaluate instead of searching. Defaults to every trial with
-    /// rules.
+    /// Trials to evaluate instead of searching. Required when the request has
+    /// no free text (`conditions`, `medications`, `notes`); when present, it
+    /// is the candidate set.
     pub nct_ids: Option<Vec<String>>,
     /// Results per group, default [`DEFAULT_MATCH_K`], capped at
     /// [`MAX_MATCH_K`].
@@ -200,6 +205,63 @@ impl MatchRequest {
             .chain(std::iter::once(self.notes.as_str()))
             .filter(|part| !part.trim().is_empty());
         parts.collect::<Vec<_>>().join(" ")
+    }
+
+    /// True when the request carries at least one non-blank condition,
+    /// medication or note.
+    fn has_search_text(&self) -> bool {
+        !self.query_text().is_empty()
+    }
+
+    /// Checks the candidate-source contract: explicit `nct_ids`, or at least
+    /// one non-blank free-text field. A request with neither has no candidate
+    /// set and must not fall back to evaluating every ruleset in the index.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MatchError::MissingSearchText`] when the request has neither
+    /// explicit `nct_ids` nor free text.
+    fn validate(&self) -> Result<(), MatchError> {
+        if self.nct_ids.is_none() && !self.has_search_text() {
+            Err(MatchError::MissingSearchText)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Why a match request could not be answered.
+#[derive(Debug)]
+pub enum MatchError {
+    /// The request named neither explicit `nct_ids` nor any free text
+    /// (`conditions`, `medications`, `notes`), so there is no candidate set
+    /// to search.
+    MissingSearchText,
+    /// The candidate search failed while scoring the request text.
+    Search(SearchError),
+}
+
+impl fmt::Display for MatchError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingSearchText => formatter.write_str(MISSING_SEARCH_TEXT_ERROR),
+            Self::Search(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for MatchError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Search(error) => Some(error),
+            Self::MissingSearchText => None,
+        }
+    }
+}
+
+impl From<SearchError> for MatchError {
+    fn from(error: SearchError) -> Self {
+        Self::Search(error)
     }
 }
 
@@ -305,16 +367,14 @@ fn trial_fields(record: &str) -> Option<TrialFields> {
     serde_json::from_str(record).ok()
 }
 
-/// Scores a trial for `profile` from its store record.
+/// Scores a trial for `profile` from its stored record text.
 fn relevance_of(
-    state: &AppState,
     profile: &PatientProfile,
-    nct_id: &str,
+    record: Option<&str>,
     fallback_title: &str,
     config: &RelevanceConfig,
 ) -> Relevance {
-    let record = state.record(nct_id).ok().flatten();
-    let fields = record.as_deref().and_then(trial_fields).unwrap_or_default();
+    let fields = record.and_then(trial_fields).unwrap_or_default();
     let title = fields
         .brief_title
         .as_deref()
@@ -462,8 +522,8 @@ fn search_scores(
 ///
 /// With explicit `nct_ids` the listed trials that have rules are evaluated
 /// and their scores come from the search (zero when absent from the top
-/// results). Without them the search result set is the candidate set, or -
-/// when there is no search text at all - every trial with rules.
+/// results). Without them the search result set is the candidate set; the
+/// request contract guarantees `query` is non-empty in that case.
 fn candidates(
     state: &AppState,
     request: &MatchRequest,
@@ -483,9 +543,6 @@ fn candidates(
             .cloned()
             .collect();
         return Ok((ids, scores));
-    }
-    if query.is_empty() {
-        return Ok((state.rules.keys().cloned().collect(), HashMap::new()));
     }
     let hits = search::search(state, query, k)?;
     let scores = hits
@@ -534,13 +591,13 @@ fn ranked(
             })
             .collect();
         let title = meta.brief_title.clone().unwrap_or_default();
-        let brief = state
-            .record(&nct_id)
-            .ok()
-            .flatten()
-            .and_then(|raw| ResultBrief::from_record_text(&raw))
+        // One record read per candidate serves both the brief and relevance.
+        let record = state.record(&nct_id).ok().flatten();
+        let brief = record
+            .as_deref()
+            .and_then(ResultBrief::from_record_text)
             .map(|brief| brief.with_rules(Some(rules)));
-        let relevance = relevance_of(state, profile, &nct_id, &title, relevance_config);
+        let relevance = relevance_of(profile, record.as_deref(), &title, relevance_config);
         ranked.push((
             trial.verdict,
             scores.get(&nct_id).copied().unwrap_or(0.0),
@@ -604,9 +661,10 @@ fn group(
 ///
 /// # Errors
 ///
-/// Returns [`SearchError`] when a segment posting list is malformed while
-/// scoring the candidate search.
-pub fn run_match(state: &AppState, request: &MatchRequest) -> Result<MatchOutcome, SearchError> {
+/// Returns [`MatchError::MissingSearchText`] when the request names neither
+/// explicit `nct_ids` nor any free text, and [`MatchError::Search`] when a
+/// segment posting list is malformed while scoring the candidate search.
+pub fn run_match(state: &AppState, request: &MatchRequest) -> Result<MatchOutcome, MatchError> {
     run_match_with_config(state, request, &RelevanceConfig::default())
 }
 
@@ -618,13 +676,15 @@ pub fn run_match(state: &AppState, request: &MatchRequest) -> Result<MatchOutcom
 ///
 /// # Errors
 ///
-/// Returns [`SearchError`] when a segment posting list is malformed while
-/// scoring the candidate search.
+/// Returns [`MatchError::MissingSearchText`] when the request names neither
+/// explicit `nct_ids` nor any free text, and [`MatchError::Search`] when a
+/// segment posting list is malformed while scoring the candidate search.
 pub fn run_match_with_config(
     state: &AppState,
     request: &MatchRequest,
     relevance_config: &RelevanceConfig,
-) -> Result<MatchOutcome, SearchError> {
+) -> Result<MatchOutcome, MatchError> {
+    request.validate()?;
     let started = Instant::now();
     let k = request.k.unwrap_or(DEFAULT_MATCH_K).min(MAX_MATCH_K);
     let extracted = profile::extract(&request.notes);
@@ -655,7 +715,10 @@ pub fn run_match_with_config(
 
 #[cfg(test)]
 mod tests {
-    use super::{MatchRequest, audit_line, run_match, run_match_with_config};
+    use super::{
+        MISSING_SEARCH_TEXT_ERROR, MatchError, MatchRequest, audit_line, run_match,
+        run_match_with_config,
+    };
     use crate::fixtures::test_state;
     use browspriv_eligibility::RelevanceConfig;
 
@@ -792,9 +855,10 @@ mod tests {
     #[test]
     fn ties_break_by_nct_id() {
         let (_dir, state) = test_state();
-        // No search text: every candidate scores 0, so each group is ordered
-        // by NCT id alone.
+        // Explicit candidates with no search text: every candidate scores 0,
+        // so each group is ordered by NCT id alone.
         let request = request(serde_json::json!({
+            "nct_ids": ["NCT00000001", "NCT00000002", "NCT00000003"],
             "sex": "female",
             "labs": [{"name": "creatinine", "value": 1.0, "unit": "mg/dL"}],
         }));
@@ -809,6 +873,47 @@ mod tests {
             sorted.sort_unstable();
             assert_eq!(ids, sorted);
         }
+    }
+
+    #[test]
+    fn structured_only_request_without_nct_ids_is_rejected() {
+        let (_dir, state) = test_state();
+        let request = request(serde_json::json!({
+            "age_years": 45,
+            "sex": "female",
+            "labs": [{"name": "creatinine", "value": 1.0, "unit": "mg/dL"}],
+            "performance_status": 1,
+            "pregnant": false,
+        }));
+        let Err(error) = run_match(&state, &request) else {
+            panic!("a structured-only request must be rejected before matching");
+        };
+        assert!(matches!(error, MatchError::MissingSearchText), "{error:?}");
+        assert_eq!(error.to_string(), MISSING_SEARCH_TEXT_ERROR);
+    }
+
+    #[test]
+    fn blank_free_text_does_not_satisfy_the_text_requirement() {
+        let (_dir, state) = test_state();
+        for value in [
+            serde_json::json!({ "conditions": ["  ", ""], "medications": ["\t"] }),
+            serde_json::json!({ "notes": "   \n" }),
+            serde_json::json!({ "conditions": [], "notes": "" }),
+        ] {
+            let request = request(value);
+            let Err(error) = run_match(&state, &request) else {
+                panic!("blank free text must not reach the candidate set");
+            };
+            assert!(matches!(error, MatchError::MissingSearchText), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn explicit_nct_ids_alone_are_enough() {
+        let (_dir, state) = test_state();
+        let request = request(serde_json::json!({ "nct_ids": ["NCT00000001"] }));
+        let outcome = run_match(&state, &request).expect("match");
+        assert_eq!(outcome.evaluated, 1);
     }
 
     /// Docs for the relevance-ordering tests: two breast-cancer trials, one of

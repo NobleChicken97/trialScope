@@ -273,6 +273,7 @@ describe('MatchPage', () => {
 
     await user.selectOptions(screen.getByLabelText('Sex'), 'female')
     await user.selectOptions(screen.getByLabelText('Pregnant'), 'yes')
+    await user.type(screen.getByLabelText('Conditions'), 'breast cancer')
     await user.click(screen.getByRole('button', { name: 'Match trials' }))
 
     await screen.findByRole('heading', { name: /likely eligible \(1\)/i })
@@ -291,6 +292,7 @@ describe('MatchPage', () => {
     render(<MatchPage />)
 
     await user.selectOptions(screen.getByLabelText('Pregnant'), 'yes')
+    await user.type(screen.getByLabelText('Conditions'), 'breast cancer')
     await user.click(screen.getByRole('button', { name: 'Match trials' }))
 
     await screen.findByRole('heading', { name: /likely eligible \(1\)/i })
@@ -302,7 +304,7 @@ describe('MatchPage', () => {
     expect(submitted).not.toHaveProperty('sex')
   })
 
-  it('requires at least one profile detail', async () => {
+  it('requires at least one free-text field', async () => {
     const fetchMock = mockApi()
     const user = userEvent.setup()
     render(<MatchPage />)
@@ -310,7 +312,27 @@ describe('MatchPage', () => {
     await user.click(screen.getByRole('button', { name: 'Match trials' }))
 
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'Enter at least one detail',
+      'Enter at least one condition, medication, or note',
+    )
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects a structured-only profile without posting a match request', async () => {
+    const fetchMock = mockApi()
+    const user = userEvent.setup()
+    render(<MatchPage />)
+
+    await user.type(screen.getByLabelText('Age (years)'), '45')
+    await user.selectOptions(screen.getByLabelText('Sex'), 'female')
+    await user.click(screen.getByRole('button', { name: 'Add lab value' }))
+    await user.type(screen.getByLabelText('Lab name 1'), 'creatinine')
+    await user.type(screen.getByLabelText('Value 1'), '1')
+    await user.type(screen.getByLabelText('Unit 1'), 'mg/dL')
+
+    await user.click(screen.getByRole('button', { name: 'Match trials' }))
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Enter at least one condition, medication, or note: a match needs text to find candidate trials.',
     )
     expect(fetchMock).not.toHaveBeenCalled()
   })
