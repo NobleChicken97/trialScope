@@ -21,6 +21,35 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ### Fixed
 
+- Match (`POST /api/v1/match`) now requires explicit `nct_ids` or at least one
+  free-text field (`conditions`, `medications`, `notes`); a structured-only
+  profile answers `400` with a clear message instead of evaluating every
+  ruleset. Each candidate's stored record is read once instead of twice, and
+  free text that parses to no positive term (`-placebo`) answers `400`, not
+  `500`. The web match form validates the same rule with an inline message.
+- Search (`GET /api/v1/search`) rejects a query with no positive free-text term
+  or phrase (only `status:`/`phase:`/`country:` metadata filters or negations)
+  with `400` instead of returning an empty `200`; `format=json` keeps the
+  100-result cap while `csv`/`trec` lift it to 1000; `country:` matches a whole
+  country name, not a substring.
+- Eligibility: contraception, pregnancy-test, "prevent pregnancy" and "not
+  pregnant" criteria are no longer marked violated for a non-pregnant profile;
+  only positive pregnant-only wording requires pregnancy and ambiguous wording
+  is unknown (662 of 856 non-pregnant inclusion `pregnancy` violations on the
+  served v2 rules cleared).
+- Release gate fails closed when a baseline collection, `ndcg@10`, `type_f1`
+  or `slot_f1` is missing; registry refresh updates snapshot markers only after
+  the rebuild and pointer move; full-registry ingest no longer finalizes a
+  partial store after a blocked page (it keeps the incremental store for
+  resume).
+- CI's server smoke step is guarded by the fixture detect flag like the other
+  fixture steps. The web image has a `.dockerignore` for host build
+  directories, copies only its build inputs so `npm ci`'s `node_modules` is
+  kept, and pins its Node/nginx base tags.
+- Known route paths are derived from `web/src/lib/staticRoutes.json` in the web
+  app and the local stack; the local proxy caps forwarded request bodies
+  (64 KiB, `413`); the remaining eligibility defaults (server default rules
+  directory, loadtest/swap scripts) point at `data/eligibility/v2`.
 - A `#` anchor (`#main`, `#term`) no longer wipes search or match state on
   `hashchange`, and a restored fragment whose state normalises differently
   (for example `rerank=1` turned off after a 400, or comma-split conditions)
