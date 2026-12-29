@@ -552,13 +552,21 @@ try {
   )
   check('match: male+pregnant shows an error', /cannot be both male and pregnant/i.test(matchContradiction.error), matchContradiction.error.slice(0, 120))
   check('match: contradiction makes no results', matchContradiction.panels === 0)
-  // Correcting sex to female should run the match and render panels.
+  // Correcting sex to female and adding a condition runs the match and renders
+  // panels: a structured-only profile is now refused (a match needs free text).
   await evaluate(`(() => {
     const label = [...document.querySelectorAll('label')].find((l) => l.textContent.trim().toLowerCase().startsWith('sex'));
     const el = label && document.getElementById(label.htmlFor);
     if (!el) return false;
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, 'female');
     el.dispatchEvent(new Event('change', { bubbles: true })); return true;
+  })()`)
+  await evaluate(`(() => {
+    const label = [...document.querySelectorAll('label')].find((l) => l.textContent.trim().toLowerCase().startsWith('conditions'));
+    const el = label && document.getElementById(label.htmlFor);
+    if (!el) return false;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, 'breast cancer');
+    el.dispatchEvent(new Event('input', { bubbles: true })); return true;
   })()`)
   await sleep(300)
   await clickText('Match trials')
