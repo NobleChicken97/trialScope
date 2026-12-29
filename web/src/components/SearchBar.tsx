@@ -14,6 +14,9 @@ interface SearchBarProps {
 /** Delay before the typed query is searched automatically. */
 const DEBOUNCE_MS = 400
 
+/** Proven demo queries offered as one-click examples under the field. */
+const TRY_QUERIES = ['diabetes', 'breast cancer', 'NCT02362607'] as const
+
 /** Query input with a debounced live search and Enter-to-submit. */
 export function SearchBar({
   onSearch,
@@ -39,6 +42,13 @@ export function SearchBar({
     event.preventDefault()
     const query = value.trim()
     if (query === '') return
+    lastSearched.current = query
+    onSearch(query)
+  }
+
+  /** Runs one of the example queries through the same path as submit. */
+  function handleTry(query: string) {
+    setValue(query)
     lastSearched.current = query
     onSearch(query)
   }
@@ -72,6 +82,21 @@ export function SearchBar({
           Press <kbd>/</kbd> to focus the field.
         </span>
       </p>
+      <div className="try-chips" role="group" aria-label="Example searches">
+        <span className="try-chips__label">Try:</span>
+        {TRY_QUERIES.map((query) => (
+          <button
+            key={query}
+            type="button"
+            className="try-chip"
+            aria-label={`Search for ${query}`}
+            disabled={busy}
+            onClick={() => handleTry(query)}
+          >
+            {query}
+          </button>
+        ))}
+      </div>
     </form>
   )
 }

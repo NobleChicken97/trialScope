@@ -2275,7 +2275,11 @@ function stateList() {
         const a = await evaluate(`window.__uiAuditHelpers.setFieldByLabel('Age (years)', '50')`)
         const b = await evaluate(`window.__uiAuditHelpers.setFieldByLabel('Sex', 'female')`)
         const c = await evaluate(`window.__uiAuditHelpers.setFieldByLabel('Pregnant', 'no')`)
-        if (!a || !b || !c) return { fail: 'match form fields not found' }
+        // A match needs free text: at least one condition, medication or
+        // note. Without this the structured-only profile is refused (400)
+        // and every match-results run skips as "API unavailable".
+        const d = await evaluate(`window.__uiAuditHelpers.setFieldByLabel('Conditions', 'breast cancer')`)
+        if (!a || !b || !c || !d) return { fail: 'match form fields not found' }
         await sleep(120)
         const clicked = await evaluate(`window.__uiAuditHelpers.clickText('Match trials')`)
         if (!clicked) return { fail: 'Match trials button not found' }

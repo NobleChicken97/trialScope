@@ -1805,6 +1805,11 @@ details.outcome-description > summary {
   color: var(--color-text-muted);
 }
 
+.match-head__hint {
+  max-width: var(--measure);
+  margin: var(--space-2) 0 0;
+}
+
 /* Content warning: a ruled notice using the danger roles, AA in both themes. */
 .content-warning {
   display: grid;
@@ -2714,6 +2719,25 @@ details.outcome-description > summary {
   font-size: 0.75rem;
   line-height: var(--leading-mono);
   color: var(--color-text-subtle);
+}
+
+/* Sample-profile shortcut in the empty state; mirrors .copy-link button. */
+.match-state__sample {
+  margin-top: var(--space-3);
+  padding: 0.35rem 0.7rem;
+  border: var(--border-hairline-strong);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.match-state__sample:hover:not(:disabled) {
+  background: var(--color-surface-2);
+  color: var(--color-accent-text);
 }
 
 .match-skeleton {

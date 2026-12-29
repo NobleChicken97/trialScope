@@ -68,6 +68,22 @@ interface FormValues {
   notes: string
 }
 
+/**
+ * De-identified sample profile offered from the empty state. It matches the
+ * demo data (age 45, female, breast cancer) and goes through the same form
+ * state, validation and runMatch path as a hand-entered profile.
+ */
+const SAMPLE_PROFILE: FormValues = {
+  age: '45',
+  sex: 'female',
+  conditions: 'breast cancer',
+  medications: '',
+  labs: [],
+  performanceStatus: '',
+  pregnant: '',
+  notes: '',
+}
+
 /** Splits comma or newline separated free text into trimmed entries. */
 function splitList(value: string): string[] {
   return value
@@ -620,6 +636,7 @@ export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
   latestForm.current = { form, includeNotes }
   const validationAlertRef = useRef<HTMLDivElement>(null)
   const matchErrorRef = useRef<HTMLDivElement>(null)
+  const matchResultsRef = useRef<HTMLParagraphElement>(null)
   const formId = useId()
   // A failed submit can happen while the reader is at the top of the page or
   // already scrolled past the alert. Move focus to the alert (so screen
@@ -636,6 +653,22 @@ export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
     alert.focus({ preventScroll: true })
     alert.scrollIntoView?.({ block: 'center', behavior: 'auto' })
   }, [errors, error])
+
+  // Below 1024px the results stack under the form, so a successful match
+  // would otherwise leave the reader staring at an unchanged viewport.
+  // Mirror the alert pattern above: move focus to the results status and
+  // scroll it into view. On wider layouts the panels are already beside
+  // the form, so nothing visible happens. `matchMedia` is absent in some
+  // jsdom/hardened environments; there this is a no-op.
+  useEffect(() => {
+    if (!response || loading) return
+    if (typeof window.matchMedia !== 'function') return
+    if (!window.matchMedia('(max-width: 1023px)').matches) return
+    const target = matchResultsRef.current
+    if (!target) return
+    target.focus({ preventScroll: true })
+    target.scrollIntoView?.({ block: 'start', behavior: 'auto' })
+  }, [response, loading])
 
   useEffect(
     () => () => {
@@ -809,6 +842,23 @@ export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
     if (nextErrors.length === 0) void runMatch(body)
   }
 
+  /**
+   * Fills the form from the sample profile and runs the match exactly like
+   * a manual submit. The sample has no notes, so there is no extraction
+   * step; validation and runMatch are the same path handleSubmit uses.
+   */
+  function runSampleProfile() {
+    const sample: FormValues = { ...SAMPLE_PROFILE, labs: [] }
+    setForm(sample)
+    setExtracted([])
+    setExtractError(null)
+    setError(null)
+    const body = buildRequest(sample)
+    const nextErrors = validate(sample, body)
+    setErrors(nextErrors)
+    if (nextErrors.length === 0) void runMatch(body)
+  }
+
   /** Flushes the pending URL write and returns the absolute link. */
   function copyLink(): string {
     writeHashParams(
@@ -833,6 +883,10 @@ export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
           information provided. Every verdict keeps its criteria, including the
           ones the profile does not answer.
         </p>
+        <p className="hint match-head__hint">
+          All profile fields are optional except one of: a condition, a
+          medication, or a note.
+        </p>
       </header>
 
       <ContentWarning />
@@ -847,6 +901,10 @@ export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
                 </span>{' '}
                 About the profile
               </legend>
+              <p className="hint">
+                Optional. Age, sex, performance status and pregnancy can be
+                left blank.
+              </p>
 
               <div className="match-rows">
                 <div className="match-row">
@@ -1188,7 +1246,13 @@ export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
           <EligibilityFlow />
           <section className="match-results" aria-label="Match results">
             {response && (
-              <p className="result-count" role="status" aria-live="polite">
+              <p
+                ref={matchResultsRef}
+                tabIndex={-1}
+                className="result-count"
+                role="status"
+                aria-live="polite"
+              >
                 {loading
                   ? 'Matching…'
                   : `Showing ${total} matched trial${total === 1 ? '' : 's'} in ${response.took_ms} ms, at most ${MATCH_K} per group: ${response.likely_eligible.length} likely eligible, ${response.possibly_eligible.length} possibly eligible, ${response.likely_ineligible.length} likely ineligible.`}
@@ -1223,6 +1287,14 @@ export function MatchPage({ onOpenTrial }: MatchPageProps = {}) {
                   left and run the match. Other fields are optional; unknowns
                   stay visible instead of excluding a trial.
                 </p>
+                <button
+                  type="button"
+                  className="secondary-button match-state__sample"
+                  onClick={runSampleProfile}
+                  disabled={loading}
+                >
+                  Use a sample profile
+                </button>
               </div>
             )}
 

@@ -33,6 +33,45 @@ describe('SearchPage', () => {
     await expectNoA11yViolations(container)
   })
 
+  it('runs a search when a Try chip is clicked', async () => {
+    const fetchMock = mockApi()
+    const user = userEvent.setup()
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
+
+    expect(screen.getByRole('button', { name: 'Search for breast cancer' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Search for NCT02362607' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Measured numbers' })).toHaveAttribute(
+      'href',
+      '/info',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Search for diabetes' }))
+
+    expect(screen.getByLabelText('Search clinical trials')).toHaveValue(
+      'diabetes',
+    )
+    expect(
+      await screen.findByRole('heading', { name: /example therapy/i }),
+    ).toBeInTheDocument()
+
+    const searchCalls = fetchMock.mock.calls
+      .map(([input]) => String(input))
+      .filter((url) => url.includes('/api/v1/search'))
+    expect(
+      searchCalls.some(
+        (url) => new URL(url).searchParams.get('q') === 'diabetes',
+      ),
+    ).toBe(true)
+  })
+
   it('passes axe on the empty-results state', async () => {
     mockApi({ search: { ...searchResponse, results: [] } })
     const user = userEvent.setup()

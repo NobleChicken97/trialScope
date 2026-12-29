@@ -24,6 +24,95 @@ describe('MatchPage', () => {
     )
   })
 
+  it('fills the sample profile and runs a match from the empty state', async () => {
+    const fetchMock = mockApi()
+    const user = userEvent.setup()
+    render(<MatchPage />)
+
+    await user.click(
+      screen.getByRole('button', { name: 'Use a sample profile' }),
+    )
+
+    expect(screen.getByLabelText('Age (years)')).toHaveValue(45)
+    expect(screen.getByLabelText('Sex')).toHaveValue('female')
+    // The chip remove button also carries a condition-derived label, so
+    // narrow this to the text input the label points at.
+    expect(
+      screen.getByLabelText('Conditions', { selector: 'input' }),
+    ).toHaveValue('breast cancer')
+
+    expect(
+      await screen.findByRole('heading', { name: /likely eligible \(1\)/i }),
+    ).toBeInTheDocument()
+    // The shortcut lives in the empty state, so it is gone once results show.
+    expect(
+      screen.queryByRole('button', { name: 'Use a sample profile' }),
+    ).not.toBeInTheDocument()
+
+    const call = fetchMock.mock.calls.find(([input]) =>
+      String(input).includes('/api/v1/match'),
+    )
+    expect(call).toBeTruthy()
+    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({
+      age_years: 45,
+      sex: 'female',
+      conditions: ['breast cancer'],
+    })
+  })
+
+  it('shows upfront that one of condition, medication or note is required', () => {
+    render(<MatchPage />)
+
+    expect(
+      screen.getByText(
+        'All profile fields are optional except one of: a condition, a medication, or a note.',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /Optional\. Age, sex, performance status and pregnancy can be left blank\./,
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('scrolls to and focuses the results status after a match on a narrow viewport', async () => {
+    mockApi()
+    vi.stubGlobal(
+      'matchMedia',
+      (query: string) => ({
+        matches: query === '(max-width: 1023px)',
+        media: query,
+        onchange: null,
+        addListener() {},
+        removeListener() {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent: () => false,
+      }),
+    )
+    // jsdom has no scrollIntoView at all (production code calls it
+    // optionally), so define a stub the test can assert on and remove.
+    const scrollIntoView = vi.fn()
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true,
+      writable: true,
+      value: scrollIntoView,
+    })
+    const user = userEvent.setup()
+    render(<MatchPage />)
+
+    await fillMinimalProfile(user)
+    await user.click(screen.getByRole('button', { name: 'Match trials' }))
+
+    const status = await screen.findByText(/Showing 3 matched trials/)
+    await waitFor(() => expect(status).toHaveFocus())
+    expect(scrollIntoView).toHaveBeenCalledWith(
+      expect.objectContaining({ block: 'start' }),
+    )
+    delete (Element.prototype as unknown as Record<string, unknown>)
+      .scrollIntoView
+  })
+
   it('passes axe on the initial form', async () => {
     const { container } = render(
       <main>

@@ -435,6 +435,46 @@ main h1[tabindex='-1']:focus {
   color: var(--color-text-subtle);
 }
 
+/* Example-search chips under the field; wraps instead of overflowing. */
+.try-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.try-chips__label {
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--color-text-subtle);
+}
+
+.try-chip {
+  max-width: 100%;
+  min-height: 1.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.05rem 0.55rem;
+  border: var(--border-hairline);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.6;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.try-chip:hover:not(:disabled) {
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+}
+
 /* Info header ------------------------------------------------------------ */
 .info-hero__inner {
   display: grid;

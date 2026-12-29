@@ -331,6 +331,10 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
               /
             </span>
             <a href={routeHref('match')}>Check eligibility</a>
+            <span className="search-hero__separator" aria-hidden="true">
+              /
+            </span>
+            <a href={routeHref('info')}>Measured numbers</a>
           </p>
         </div>
       </section>
