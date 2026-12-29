@@ -57,7 +57,7 @@ make local-build   # build target/release/browspriv-server and web/dist (VITE_AP
 - Web: <http://127.0.0.1:3000> (routes `/`, `/match`, `/about`, `/info`, `/glossary`).
 - API: <http://127.0.0.1:8080> (`/healthz`, `/api/v1/stats`, `/api/v1/search?q=diabetes`, `/api/v1/trial/{id}`), also proxied at `/api/*` on port 3000.
 - Everything binds `127.0.0.1` only; `Ctrl-C` stops both processes. No secrets and no network access at runtime.
-- Docker alternative: `docker compose -f docker/compose.yaml up --build` — not verified on this host (Docker daemon unavailable on 2026-12-28); see the runbook before using it.
+- Docker alternative: `docker compose -f docker/compose.yaml up --build` — verified 2026-12-29 from the Windows Docker daemon (WSL integration is off on this host; see the runbook).
 
 The full workflow, server environment variables, smoke-test options,
 troubleshooting and UI audit commands are in

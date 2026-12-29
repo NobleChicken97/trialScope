@@ -255,7 +255,7 @@ These audit commands were not re-run during the 2026-12-28 local-workflow pass
 asset and API behaviour they rely on was verified through `make local-smoke`
 and direct `curl` requests.
 
-## Docker alternative (unverified on this host)
+## Docker alternative (verified 2026-12-29)
 
 `docker/compose.yaml` defines `server` (127.0.0.1:8080), `web`
 (127.0.0.1:3000), `prometheus` (127.0.0.1:9090) and `grafana`
@@ -265,13 +265,20 @@ and direct `curl` requests.
 docker compose -f docker/compose.yaml up --build
 ```
 
-Caveat, verified on 2026-12-28:
+Verified 2026-12-29 from the Windows Docker daemon (Server 29.10.2) against a
+temp copy with the demo data (`data/indexes/v2`, `data/parsed/v1`,
+`data/eligibility/v3`): all four services came up healthy; `/healthz`,
+`/api/v1/stats`, search and a biomarker match via the web proxy returned 200,
+and deep links (`/info`, `/match`, `/about`, `/glossary`) serve their
+prerendered shells directly. Caveats:
 
-- **Docker daemon is not running on this host** (`docker info` fails in WSL2),
-  so this path could not be exercised and is not the primary local workflow.
-  The index directory in `docker/compose.yaml` and `docker/server.Dockerfile`
-  was corrected to `/data/indexes/v2` on the same day; the container stack
-  itself is still unrun.
+- WSL2 Docker integration is **off** on this host (`docker` inside Ubuntu
+  cannot reach the daemon), so run compose from Windows PowerShell, not from
+  WSL2. Enable WSL integration in Docker Desktop settings to use it there.
+- The repo lives on the WSL filesystem; build from a Windows-local copy (or
+  enable WSL integration) rather than a `\\wsl.localhost\...` UNC context.
+- The container data mount is read-only; the server still needs the demo data
+  directories present on the host path the compose file mounts.
 
 Use native `make local` / `make local-smoke` unless you are specifically
 testing the container stack.

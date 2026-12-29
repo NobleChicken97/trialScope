@@ -21,6 +21,9 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 - Printable eligibility summary: a print-only rendering of the match
   response (full criterion text, verbatim safety wording, registry
   attribution) with Print buttons on the match results and trial sheet.
+- Docker web image serves prerendered route shells directly (deep links no
+  longer redirect to the container port); the compose stack was verified
+  end-to-end.
 
 ## [1.10.0] - 2026-12-30
 
