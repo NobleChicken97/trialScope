@@ -44,13 +44,13 @@ listening port is left behind.
 | --- | --- | --- | --- |
 | Serving index (demo) | `data/indexes/v2` | `index.manifest.txt` | `doc_count=9000`, `index_version=v3`, `segment_count=2`; 24 MB |
 | Parsed store | `data/parsed/v1` | `docs.jsonl.zst` (+ `manifest.json`) | 9,000 records from the 2026-12-06 snapshot; 13 MB |
-| Eligibility rules | `data/eligibility/v2` | `rules.jsonl.zst` (+ `manifest.json`) | 9,000 records, 8984 with parsed rules; 5.2 MB |
+| Eligibility rules | `data/eligibility/v3` | `rules.jsonl.zst` (+ `manifest.json`) | 9,000 records, 8984 with parsed rules; 5.2 MB |
 
 Check them in one line:
 
 ```sh
 ls data/indexes/v2/index.manifest.txt data/parsed/v1/docs.jsonl.zst \
-   data/parsed/v1/manifest.json data/eligibility/v2/rules.jsonl.zst
+   data/parsed/v1/manifest.json data/eligibility/v3/rules.jsonl.zst
 ```
 
 If a directory is missing, rebuild it with `docs/runbooks/refresh-snapshot.md`
@@ -64,7 +64,7 @@ full-registry index, not the 9,000-study demo; smoke tests expect the demo
 ```sh
 BROWS_PRIV_INDEX_DIR=data/indexes/v2 \
 BROWS_PRIV_STORE_DIR=data/parsed/v1 \
-BROWS_PRIV_RULES_DIR=data/eligibility/v2 \
+BROWS_PRIV_RULES_DIR=data/eligibility/v3 \
 BROWS_PRIV_ADDR=127.0.0.1:8080 \
 ./target/release/browspriv-server
 ```
@@ -78,7 +78,7 @@ Environment variables and flags (`crates/server/src/main.rs`):
 | --- | --- | --- | --- |
 | `BROWS_PRIV_INDEX_DIR` | `--index` | `data/indexes/v2` | Serving index (code default is also `data/indexes/v2`) |
 | `BROWS_PRIV_STORE_DIR` | `--store` | `data/parsed/v1` | Document store (code default is also `data/parsed/v1`) |
-| `BROWS_PRIV_RULES_DIR` | `--rules` | `data/eligibility/v2` | The code default is also `data/eligibility/v2`; `docker/compose.yaml` and the verified local stack pin `v2` |
+| `BROWS_PRIV_RULES_DIR` | `--rules` | `data/eligibility/v3` | The code default is also `data/eligibility/v3` (parser 2.1.0); `docker/compose.yaml` and the verified local stack pin `v3` |
 | `BROWS_PRIV_ADDR` | `--addr` | `127.0.0.1:8080` | Code default is `0.0.0.0:8080`; keep it loopback-only |
 | `BROWS_PRIV_RECORD_MODE` | - | unset (`indexed`) | `indexed` decompresses `docs.jsonl.zst` (~64 MB for the demo) once into a sidecar under the OS temp dir (`BROWS_PRIV_RECORD_DIR` overrides) and removes it on exit; `stream` avoids the sidecar but re-decodes per request |
 | `BROWS_PRIV_RATE_LIMIT_RPS` / `_BURST` | - | defaults 20/s, burst 40 | Useful if a script loops over many requests |

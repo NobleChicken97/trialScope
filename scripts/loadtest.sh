@@ -55,7 +55,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-for dir in data/indexes/v2 data/parsed/v1 data/eligibility/v2; do
+for dir in data/indexes/v2 data/parsed/v1 data/eligibility/v3; do
   if [ ! -d "$dir" ]; then
     echo "missing $dir - build the Tier 1 fixture data first" >&2
     exit 1
@@ -125,7 +125,7 @@ BROWS_PRIV_RATE_LIMIT_BURST=100000 \
   target/release/browspriv-server \
     --index data/indexes/v2 \
     --store data/parsed/v1 \
-    --rules data/eligibility/v2 \
+    --rules data/eligibility/v3 \
     --addr "$ADDR" > "$TMP/server.log" 2>&1 &
 SERVER_PID=$!
 READY=0
@@ -348,7 +348,7 @@ add("| --- | --- |")
 add("| Machine | Intel Core i5-10300H (4 cores / 8 threads), 16 GB RAM, Windows host |")
 add("| Runtime | WSL2 Ubuntu; the VM is capped at 8 GB (7 GiB visible) and shares the laptop CPU |")
 add("| Build | Rust 1.100.1, release profile (`lto = \"thin\"`, symbols stripped) |")
-add("| Data | Tier 1 fixture: `data/indexes/v2` (9000 trials, 2 segments), `data/parsed/v1`, `data/eligibility/v2` |")
+add("| Data | Tier 1 fixture: `data/indexes/v2` (9000 trials, 2 segments), `data/parsed/v1`, `data/eligibility/v3` |")
 add(f"| Server | `target/release/browspriv-server` (built {meta['server_built']}) on `{meta['addr']}`, defaults except rate limiting raised |")
 add("| Generator | `target/release/loadgen`, same machine as the server |")
 add("")

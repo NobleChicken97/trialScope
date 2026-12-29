@@ -8,6 +8,13 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+### Fixed
+
+- Served eligibility rules default to `data/eligibility/v3` (parser 2.1.0,
+  including biomarker criteria) in the server default, local stack, compose
+  stack, loadtest/swap scripts and deploy scripts; the TREC-PM headline
+  measurement was already computed with 2.1.0 output.
+
 ## [1.9.0] - 2026-12-29
 
 ### Changed

@@ -18,7 +18,7 @@
  *   --web-port N          web port on 127.0.0.1 (default 3000; env LOCAL_WEB_PORT)
  *   --index-dir DIR       index directory (default data/indexes/v2)
  *   --store-dir DIR       parsed store directory (default data/parsed/v1)
- *   --rules-dir DIR       eligibility rules directory (default data/eligibility/v2)
+ *   --rules-dir DIR       eligibility rules directory (default data/eligibility/v3)
  *   --smoke-origin URL    expected canonical/og origin for --check (default: the
  *                         origin embedded in the built web/dist/info/index.html)
  *
@@ -56,7 +56,7 @@ const serverPort = Number(opt('--server-port', process.env.LOCAL_SERVER_PORT ?? 
 const webPort = Number(opt('--web-port', process.env.LOCAL_WEB_PORT ?? '3000'))
 const INDEX_DIR = resolve(root, opt('--index-dir', 'data/indexes/v2'))
 const STORE_DIR = resolve(root, opt('--store-dir', 'data/parsed/v1'))
-const RULES_DIR = resolve(root, opt('--rules-dir', 'data/eligibility/v2'))
+const RULES_DIR = resolve(root, opt('--rules-dir', 'data/eligibility/v3'))
 const DIST_DIR = resolve(root, 'web/dist')
 const SERVER_BIN = resolve(root, 'target/release/browspriv-server')
 const REBUILD = flag('--rebuild')

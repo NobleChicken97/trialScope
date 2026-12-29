@@ -38,7 +38,7 @@ K=${K:-10}
 ADMIN_TOKEN=${ADMIN_TOKEN:-drill-admin-token}
 SKIP_BUILD=${SKIP_BUILD:-0}
 
-for dir in data/indexes/v2 data/parsed/v1 data/eligibility/v2; do
+for dir in data/indexes/v2 data/parsed/v1 data/eligibility/v3; do
   if [ ! -d "$dir" ]; then
     echo "missing $dir - build the Tier 1 fixture data first" >&2
     exit 1
@@ -133,7 +133,7 @@ BROWS_PRIV_ADMIN_TOKEN="$ADMIN_TOKEN" \
   target/release/browspriv-server \
     --pointer "$TMP/indexes/CURRENT" \
     --store data/parsed/v1 \
-    --rules data/eligibility/v2 \
+    --rules data/eligibility/v3 \
     --addr "$ADDR" > "$TMP/server.log" 2>&1 &
 SERVER_PID=$!
 READY=0
