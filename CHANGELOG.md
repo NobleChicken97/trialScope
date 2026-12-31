@@ -8,6 +8,8 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.13.0] - 2027-01-01
+
 ### Added
 
 - Local saved searches on the search page: a Saved searches (n) disclosure in
