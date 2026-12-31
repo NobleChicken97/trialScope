@@ -13,7 +13,14 @@ import zstandard as zstd
 
 from ingest import parse, store
 from ingest.cli import main
-from ingest.schema import MAX_FIELD_CHARS, PARSER_VERSION, TrialRecord
+from ingest.schema import (
+    MAX_FIELD_CHARS,
+    MAX_LOCATIONS_PER_TRIAL,
+    PARSER_VERSION,
+    SCHEMA_VERSION,
+    TrialLocation,
+    TrialRecord,
+)
 
 
 def make_study(nct_id: str = "NCT00000001") -> dict:
@@ -277,10 +284,249 @@ def test_structured_fields_from_full_study():
     assert record["status"] == "RECRUITING"
     assert record["study_type"] == "INTERVENTIONAL"
     assert record["countries"] == ["Germany", "United States"]
+    assert record["locations"] == [
+        {
+            "facility": "",
+            "city": "Boston",
+            "state": "",
+            "zip": "",
+            "country": "United States",
+            "lat": None,
+            "lon": None,
+        },
+        {
+            "facility": "",
+            "city": "Berlin",
+            "state": "",
+            "zip": "",
+            "country": "Germany",
+            "lat": None,
+            "lon": None,
+        },
+        {
+            "facility": "",
+            "city": "Chicago",
+            "state": "",
+            "zip": "",
+            "country": "United States",
+            "lat": None,
+            "lon": None,
+        },
+    ]
     assert record["enrollment"] == 100
     assert record["mesh_conditions"] == [{"id": "D011565", "term": "Psoriasis"}]
     assert record["interventions"] == [{"type": "DRUG", "name": "Drug A"}]
     assert [o["kind"] for o in record["outcomes"]] == ["primary"]
+
+
+# ---------------------------------------------------------------------------
+# locations: slim sites, geoPoint, no contacts, cap, determinism
+# ---------------------------------------------------------------------------
+
+
+def _study_with_locations(locations) -> dict:
+    study = make_study()
+    study["protocolSection"]["contactsLocationsModule"] = {"locations": locations}
+    return study
+
+
+def test_locations_extracted_without_contacts():
+    record = parse.parse_study(
+        _study_with_locations(
+            [
+                {
+                    "facility": "AZ Maria Middelares",
+                    "city": "Ghent",
+                    "state": "Oost-Vlaanderen",
+                    "zip": "9000",
+                    "country": "Belgium",
+                    "status": "NOT_YET_RECRUITING",
+                    "geoPoint": {"lat": 51.05, "lon": 3.71667},
+                    "contacts": [
+                        {
+                            "name": "Sentinel Person",
+                            "role": "CONTACT",
+                            "email": "sentinel-location@example.invalid",
+                            "phone": "555-0199-SENTINEL",
+                        }
+                    ],
+                }
+            ]
+        ),
+        "2026-12-06",
+    )
+    assert record is not None
+    assert record["locations"] == [
+        {
+            "facility": "AZ Maria Middelares",
+            "city": "Ghent",
+            "state": "Oost-Vlaanderen",
+            "zip": "9000",
+            "country": "Belgium",
+            "lat": 51.05,
+            "lon": 3.71667,
+        }
+    ]
+    assert set(record["locations"][0]) == set(TrialLocation.__annotations__)
+    assert record["countries"] == ["Belgium"]
+    blob = json.dumps(record, ensure_ascii=False)
+    assert "sentinel-location@example.invalid" not in blob
+    assert "555-0199-SENTINEL" not in blob
+    assert "Sentinel Person" not in blob
+    assert "contacts" not in blob
+
+
+def test_locations_geo_point_missing_partial_and_invalid_is_none():
+    record = parse.parse_study(
+        _study_with_locations(
+            [
+                {"city": "NoGeo", "country": "France"},
+                {"city": "LatOnly", "country": "France", "geoPoint": {"lat": 48.85}},
+                {
+                    "city": "BadTypes",
+                    "country": "France",
+                    "geoPoint": {"lat": "48.85", "lon": True},
+                },
+                {
+                    "city": "OutOfRange",
+                    "country": "France",
+                    "geoPoint": {"lat": 91.0, "lon": 181.0},
+                },
+                {
+                    "city": "IntCoords",
+                    "country": "France",
+                    "geoPoint": {"lat": 48, "lon": 2},
+                },
+            ]
+        ),
+        "2026-12-06",
+    )
+    assert record is not None
+    by_city = {loc["city"]: loc for loc in record["locations"]}
+    assert (by_city["NoGeo"]["lat"], by_city["NoGeo"]["lon"]) == (None, None)
+    assert (by_city["LatOnly"]["lat"], by_city["LatOnly"]["lon"]) == (48.85, None)
+    assert (by_city["BadTypes"]["lat"], by_city["BadTypes"]["lon"]) == (None, None)
+    assert (by_city["OutOfRange"]["lat"], by_city["OutOfRange"]["lon"]) == (None, None)
+    assert (by_city["IntCoords"]["lat"], by_city["IntCoords"]["lon"]) == (48.0, 2.0)
+    assert isinstance(by_city["IntCoords"]["lat"], float)
+
+
+def test_locations_missing_or_blank_is_empty_list_and_blank_fields_normalize():
+    minimal = parse.parse_study(
+        {"protocolSection": {"identificationModule": {"nctId": "NCT00000001"}}},
+        "2026-12-06",
+    )
+    assert minimal is not None and minimal["locations"] == []
+
+    record = parse.parse_study(
+        _study_with_locations(
+            [
+                {"facility": "  ", "city": "", "country": "  "},
+                {"city": "  Lyon ", "country": "France"},
+            ]
+        ),
+        "2026-12-06",
+    )
+    assert record is not None
+    assert record["locations"] == [
+        {
+            "facility": "",
+            "city": "Lyon",
+            "state": "",
+            "zip": "",
+            "country": "France",
+            "lat": None,
+            "lon": None,
+        }
+    ]
+
+
+def test_locations_dedupe_keeps_first_in_input_order():
+    record = parse.parse_study(
+        _study_with_locations(
+            [
+                {
+                    "facility": "Site A",
+                    "city": "Ghent",
+                    "state": "OV",
+                    "zip": "9000",
+                    "country": "Belgium",
+                    "geoPoint": {"lat": 51.05, "lon": 3.71667},
+                },
+                {"facility": "Site B", "city": "Bruges", "country": "Belgium"},
+                {
+                    "facility": "Site A",
+                    "city": "Ghent",
+                    "state": "OV",
+                    "zip": "9050",
+                    "country": "Belgium",
+                    "geoPoint": {"lat": 51.05, "lon": 3.71667},
+                },
+            ]
+        ),
+        "2026-12-06",
+    )
+    assert record is not None
+    assert [loc["facility"] for loc in record["locations"]] == ["Site A", "Site B"]
+    assert record["locations"][0]["zip"] == "9000"  # first occurrence wins
+    assert record["countries"] == ["Belgium"]
+
+
+def test_locations_cap_prefers_geo_and_countries_uses_all_raw():
+    non_geo = [{"city": f"N{i:02d}", "country": "France" if i == 0 else "Spain"} for i in range(55)]
+    geo = [
+        {"city": f"G{i:02d}", "country": "France", "geoPoint": {"lat": 40.0 + i, "lon": 3.0}}
+        for i in range(10)
+    ]
+    record = parse.parse_study(_study_with_locations(non_geo + geo), "2026-12-06")
+    assert record is not None
+    assert MAX_LOCATIONS_PER_TRIAL == 50
+    assert len(record["locations"]) == MAX_LOCATIONS_PER_TRIAL
+    cities = [loc["city"] for loc in record["locations"]]
+    # All 10 geo entries kept, earliest 40 non-geo fill, input order restored.
+    assert cities == [f"N{i:02d}" for i in range(40)] + [f"G{i:02d}" for i in range(10)]
+    # countries derives from all raw locations, not the capped list.
+    assert record["countries"] == ["France", "Spain"]
+
+
+def test_locations_cap_with_only_geo_keeps_first_50():
+    geo = [
+        {"city": f"G{i:03d}", "country": "France", "geoPoint": {"lat": 40.0, "lon": 3.0}}
+        for i in range(60)
+    ]
+    record = parse.parse_study(_study_with_locations(geo), "2026-12-06")
+    assert record is not None
+    assert [loc["city"] for loc in record["locations"]] == [f"G{i:03d}" for i in range(50)]
+
+
+def test_locations_determinism_and_content_hash():
+    study = _study_with_locations(
+        [
+            {
+                "facility": "Site A",
+                "city": "Ghent",
+                "country": "Belgium",
+                "geoPoint": {"lat": 51.05, "lon": 3.71667},
+            }
+        ]
+    )
+    a = parse.parse_study(study, "2026-12-06")
+    b = parse.parse_study(study, "2026-12-06")
+    assert a is not None and b is not None
+    assert a == b
+    assert a["content_hash"] == b["content_hash"]
+    moved = _study_with_locations(
+        [
+            {
+                "facility": "Site A",
+                "city": "Ghent",
+                "country": "Belgium",
+                "geoPoint": {"lat": 51.06, "lon": 3.71667},
+            }
+        ]
+    )
+    c = parse.parse_study(moved, "2026-12-06")
+    assert c is not None and c["content_hash"] != a["content_hash"]
 
 
 # ---------------------------------------------------------------------------
@@ -310,6 +556,8 @@ def test_store_layout_manifest_and_lookup(tmp_path):
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["snapshot_date"] == "2026-12-06"
     assert manifest["parser_version"] == PARSER_VERSION
+    assert manifest["schema_version"] == SCHEMA_VERSION
+    assert manifest["format_version"] == store.FORMAT_VERSION == 1
     assert manifest["counts"]["records"] == 2
     assert result.records == 2
 

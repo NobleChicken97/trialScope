@@ -12,11 +12,12 @@ from __future__ import annotations
 import calendar
 import hashlib
 import json
+import math
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 
-from ingest.schema import MAX_FIELD_CHARS, TrialRecord
+from ingest.schema import MAX_FIELD_CHARS, MAX_LOCATIONS_PER_TRIAL, TrialLocation, TrialRecord
 
 #: How many bad line numbers to keep in the stats report (counts are exact).
 MAX_MALFORMED_LINE_SAMPLES = 100
@@ -269,6 +270,87 @@ def _countries(ps: dict) -> list[str]:
     return sorted(seen)
 
 
+def _coord(value: object, lo: float, hi: float) -> float | None:
+    """One geoPoint coordinate as float, or None when missing/invalid/out of range."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number) or not lo <= number <= hi:
+        return None
+    return number
+
+
+def _location_text(value: object, limit: int, stats: ParseStats) -> str:
+    text = _text(value)
+    if text is None and isinstance(value, int) and not isinstance(value, bool):
+        text = str(value)  # a numeric zipcode from a non-API source
+    if text is None:
+        return ""
+    return _cap(text, limit, stats)
+
+
+def _locations(ps: dict, limit: int, stats: ParseStats) -> list[TrialLocation]:
+    """Slim locations from ``contactsLocationsModule.locations``.
+
+    Only facility/city/state/zip/country and ``geoPoint.lat``/``lon`` are read;
+    ``contacts`` (names/emails/phones) and any other keys are never copied.
+    Blank text normalizes to ``""``; an entry with every text field blank and
+    no valid coordinate is skipped. Identical
+    (facility, city, state, country, lat, lon) entries dedupe to the first
+    occurrence (zip deliberately not in the key). Input order is preserved.
+    Over ``MAX_LOCATIONS_PER_TRIAL``: complete-geoPoint entries win first,
+    then earliest non-geo entries fill the rest, restored to input order.
+    """
+    raw = _dig(ps, "contactsLocationsModule", "locations")
+    if not isinstance(raw, list):
+        return []
+    out: list[TrialLocation] = []
+    seen: set[tuple[str, str, str, str, float | None, float | None]] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        facility = _location_text(item.get("facility"), limit, stats)
+        city = _location_text(item.get("city"), limit, stats)
+        state = _location_text(item.get("state"), limit, stats)
+        zip_code = _location_text(item.get("zip"), limit, stats)
+        country = _location_text(item.get("country"), limit, stats)
+        geo = item.get("geoPoint")
+        lat = _coord(geo.get("lat"), -90.0, 90.0) if isinstance(geo, dict) else None
+        lon = _coord(geo.get("lon"), -180.0, 180.0) if isinstance(geo, dict) else None
+        if not (facility or city or state or zip_code or country) and lat is None and lon is None:
+            continue
+        key = (facility, city, state, country, lat, lon)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(
+            {
+                "facility": facility,
+                "city": city,
+                "state": state,
+                "zip": zip_code,
+                "country": country,
+                "lat": lat,
+                "lon": lon,
+            }
+        )
+    if len(out) <= MAX_LOCATIONS_PER_TRIAL:
+        return out
+    indexed = list(enumerate(out))
+
+    def has_geo(loc: TrialLocation) -> bool:
+        return loc["lat"] is not None and loc["lon"] is not None
+
+    geo_pairs = [pair for pair in indexed if has_geo(pair[1])]
+    chosen = geo_pairs[:MAX_LOCATIONS_PER_TRIAL]
+    if len(chosen) < MAX_LOCATIONS_PER_TRIAL:
+        chosen += [pair for pair in indexed if not has_geo(pair[1])][
+            : MAX_LOCATIONS_PER_TRIAL - len(chosen)
+        ]
+    chosen.sort(key=lambda pair: pair[0])
+    return [loc for _, loc in chosen]
+
+
 def _phases(ps: dict) -> str | None:
     phases = _str_list(_dig(ps, "designModule", "phases"))
     if not phases:
@@ -352,6 +434,7 @@ def parse_study(
         "status": None,
         "study_type": None,
         "countries": _countries(ps),
+        "locations": _locations(ps, limit, stats),
         "start_date": _date_field(_dig(status_mod, "startDateStruct"), stats),
         "completion_date": _date_field(_dig(status_mod, "completionDateStruct"), stats),
         "last_update_date": _date_field(_dig(status_mod, "lastUpdatePostDateStruct"), stats),

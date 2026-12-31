@@ -62,6 +62,7 @@ TRACKED_MISSING_FIELDS = (
     "status",
     "study_type",
     "countries",
+    "locations",
     "start_date",
     "completion_date",
     "last_update_date",

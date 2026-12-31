@@ -19,15 +19,32 @@ Conventions
 - ``content_hash``: sha256 over the canonical JSON of the record excluding
   ``content_hash`` and ``snapshot_date``, so the hash identifies the study
   content and not the snapshot it was ingested from.
+- ``locations``: slim trial-site locations (facility/city/state/zip/country
+  plus optional ``lat``/``lon`` geoPoint), in registry order, deduped and
+  capped at ``MAX_LOCATIONS_PER_TRIAL``. Contact names, emails and phones from
+  the registry are never ingested. ``countries`` stays the sorted distinct
+  country list derived from *all* raw locations (compat, unaffected by the cap).
 """
 
 from typing import TypedDict
 
 #: Version of this record schema; bump on any breaking field change.
-SCHEMA_VERSION = "1.0.0"
+#: 1.1.0 adds the backward-compatible ``locations`` field; tolerant readers
+#: that ignore unknown keys (the Rust server/indexer read records as generic
+#: JSON) are unaffected, and the store file format stays ``FORMAT_VERSION`` 1.
+SCHEMA_VERSION = "1.1.0"
 
 #: Version of the parser/normalizer that produced a store; recorded in the manifest.
-PARSER_VERSION = "1.0.0"
+#: 1.1.0 extracts slim ``locations`` (no contacts) alongside ``countries``.
+PARSER_VERSION = "1.1.0"
+
+#: Cap on ``locations`` kept per trial. Raw registries have a long tail (the
+#: 9k demo sample tops out above 2400 sites for one trial), so the cap bounds
+#: record size: entries with a complete geoPoint are kept first (in input
+#: order), remaining slots fill with the earliest non-geo entries, and the
+#: kept entries are restored to input order. ``countries`` is derived from
+#: all raw locations before this cap, so the cap never shrinks it.
+MAX_LOCATIONS_PER_TRIAL = 50
 
 #: Documented cap for any single text field. Real registry records top out
 #: around 32k characters (detailed description) and 15k (eligibility criteria);
@@ -61,6 +78,19 @@ class MeshTermRecord(TypedDict):
     term: str
 
 
+class TrialLocation(TypedDict):
+    """One slim trial site. Blank text fields are ``""`` (never ``None``);
+    ``lat``/``lon`` are ``None`` when the registry geoPoint is absent/invalid."""
+
+    facility: str
+    city: str
+    state: str
+    zip: str
+    country: str
+    lat: float | None
+    lon: float | None
+
+
 class TrialRecord(TypedDict):
     nct_id: str
     brief_title: str | None
@@ -84,6 +114,7 @@ class TrialRecord(TypedDict):
     status: str | None
     study_type: str | None
     countries: list[str]
+    locations: list[TrialLocation]
     start_date: str | None
     completion_date: str | None
     last_update_date: str | None

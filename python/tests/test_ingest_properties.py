@@ -17,7 +17,7 @@ import pytest
 import zstandard as zstd
 
 from ingest import parse, store
-from ingest.schema import TrialRecord
+from ingest.schema import MAX_LOCATIONS_PER_TRIAL, TrialLocation, TrialRecord
 
 DATE_SHAPE = re.compile(r"^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$")
 SCHEMA_KEYS = set(TrialRecord.__annotations__)
@@ -203,6 +203,15 @@ def test_arbitrarily_nested_and_mistyped_studies_never_crash() -> None:
         assert isinstance(record["outcomes"], list)
         assert isinstance(record["countries"], list)
         assert all(isinstance(country, str) for country in record["countries"])
+        assert isinstance(record["locations"], list)
+        assert len(record["locations"]) <= MAX_LOCATIONS_PER_TRIAL
+        for loc in record["locations"]:
+            assert set(loc) == set(TrialLocation.__annotations__)
+            assert all(
+                isinstance(loc[k], str) for k in ("facility", "city", "state", "zip", "country")
+            )
+            assert loc["lat"] is None or isinstance(loc["lat"], float)
+            assert loc["lon"] is None or isinstance(loc["lon"], float)
         assert record["min_age"] is None or isinstance(record["min_age"], int)
         assert record["phase"] is None or isinstance(record["phase"], str)
         assert record["content_hash"] == parse.compute_content_hash(record)
