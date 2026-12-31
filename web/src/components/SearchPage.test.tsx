@@ -98,6 +98,133 @@ describe('SearchPage', () => {
     await expectNoA11yViolations(container)
   })
 
+  it('offers a did-you-mean correction on a zero-result search and runs it on click', async () => {
+    const fetchMock = mockApi({
+      search: (url: string) => {
+        const q = new URL(url).searchParams.get('q')
+        if (q === 'hypertension') return searchResponse
+        return {
+          ...searchResponse,
+          results: [],
+          did_you_mean: {
+            corrected_query: 'hypertension',
+            corrections: [
+              {
+                from: 'hypertensoin',
+                to: 'hypertension',
+                distance: 2,
+                doc_freq: 42,
+              },
+            ],
+          },
+        }
+      },
+    })
+    const user = userEvent.setup()
+    const { container } = render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
+
+    await user.type(
+      screen.getByLabelText('Search clinical trials'),
+      'hypertensoin',
+    )
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+
+    const suggestion = await screen.findByRole('button', {
+      name: 'Search for hypertension',
+    })
+    expect(screen.getByText(/Did you mean/)).toBeInTheDocument()
+    expect(
+      screen.queryByText(/Try a broader term or a condition name/),
+    ).not.toBeInTheDocument()
+    await expectNoA11yViolations(container)
+
+    await user.click(suggestion)
+
+    expect(
+      await screen.findByRole('heading', { name: /example therapy/i }),
+    ).toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.getByLabelText('Search clinical trials')).toHaveValue(
+        'hypertension',
+      ),
+    )
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.hash.slice(1))
+      expect(params.get('q')).toBe('hypertension')
+    }, { timeout: 3000 })
+
+    const searchCalls = fetchMock.mock.calls
+      .map(([input]) => String(input))
+      .filter((url) => url.includes('/api/v1/search'))
+    expect(
+      searchCalls.some(
+        (url) => new URL(url).searchParams.get('q') === 'hypertensoin',
+      ),
+    ).toBe(true)
+    expect(
+      searchCalls.some(
+        (url) => new URL(url).searchParams.get('q') === 'hypertension',
+      ),
+    ).toBe(true)
+  })
+
+  it('keeps the broader-term fallback when a zero-result search has no did_you_mean', async () => {
+    mockApi({ search: { ...searchResponse, results: [] } })
+    const user = userEvent.setup()
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
+
+    await user.type(screen.getByLabelText('Search clinical trials'), 'zzzqqx')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+
+    expect(await screen.findByText(/No trials matched/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/Try a broader term or a condition name/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Did you mean/)).not.toBeInTheDocument()
+  })
+
+  it('shows no did-you-mean suggestion when the search returns results', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    const { container } = render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
+
+    await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+
+    expect(
+      await screen.findByRole('heading', { name: /example therapy/i }),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Did you mean/)).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(/Try a broader term or a condition name/),
+    ).not.toBeInTheDocument()
+    expect(container.querySelector('.results-empty')).toBeNull()
+  })
+
   it('keeps a logical tab order and submits the query with Enter', async () => {
     mockApi()
     const user = userEvent.setup()

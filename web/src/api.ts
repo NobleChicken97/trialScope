@@ -139,6 +139,20 @@ export interface SearchResponse {
   took_ms: number
   /** Safety statement. */
   safety: string
+  /**
+   * Spelling correction offered only when a JSON search returns no
+   * results and a correction exists. The server never rewrites results
+   * with it; the caller decides whether to search the corrected query.
+   */
+  did_you_mean?: {
+    corrected_query: string
+    corrections: Array<{
+      from: string
+      to: string
+      distance: number
+      doc_freq: number
+    }>
+  }
 }
 
 /** Request latency summary derived from the server's duration histogram. */

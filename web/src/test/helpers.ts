@@ -287,7 +287,11 @@ export const trialResponse: TrialRecord = {
 }
 
 interface ApiOverrides {
-  search?: unknown
+  /**
+   * Body of GET /api/v1/search, or a router keyed by the request URL for
+   * stubs that answer differently per query.
+   */
+  search?: unknown | ((url: string) => unknown)
   /** HTTP status of the search response (default 200). */
   searchStatus?: number
   /** Body of GET /api/v1/suggest (default: no suggestions). */
@@ -308,10 +312,11 @@ export function mockApi(overrides: ApiOverrides = {}) {
       const url = String(input)
       const method = init?.method ?? 'GET'
       if (url.includes('/api/v1/search')) {
-        return jsonResponse(
-          overrides.search ?? searchResponse,
-          overrides.searchStatus ?? 200,
-        )
+        const body =
+          typeof overrides.search === 'function'
+            ? overrides.search(url)
+            : (overrides.search ?? searchResponse)
+        return jsonResponse(body, overrides.searchStatus ?? 200)
       }
       if (url.includes('/api/v1/suggest')) {
         return jsonResponse(

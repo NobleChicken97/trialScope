@@ -258,6 +258,12 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
     return () => window.clearTimeout(timer)
   }, [fragment, query, filters, options, compareIds])
   const results = response?.results ?? []
+  /** Corrected query offered after a zero-result search, when the server
+   *  supplied one; never applied until the reader clicks it. */
+  const didYouMeanQuery =
+    response !== null && results.length === 0
+      ? response.did_you_mean?.corrected_query
+      : undefined
   /** Selected trials that are in the current results, in pick order. */
   const selectedResults = compareIds.flatMap((nctId) => {
     const found = results.find((result) => result.nct_id === nctId)
@@ -645,9 +651,32 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
                 <p className="results-empty__title">
                   No trials matched “{effectiveQuery}”.
                 </p>
-                <p className="hint">
-                  Try a broader term or a condition name.
-                </p>
+                {didYouMeanQuery ? (
+                  <p className="hint">
+                    Did you mean “
+                    <button
+                      type="button"
+                      className="try-chip"
+                      aria-label={`Search for ${didYouMeanQuery}`}
+                      onClick={() => {
+                        // The same path as a typed search: keep the current
+                        // filters and options, fold the mobile rail, and
+                        // remount the bar so the input shows the correction
+                        // (the URL sync then writes it to the hash).
+                        setFiltersOverride(false)
+                        setRestoreKey((key) => key + 1)
+                        void runSearch(didYouMeanQuery, filters, options)
+                      }}
+                    >
+                      {didYouMeanQuery}
+                    </button>
+                    ”?
+                  </p>
+                ) : (
+                  <p className="hint">
+                    Try a broader term or a condition name.
+                  </p>
+                )}
               </div>
             )}
             {loading && <ResultsSkeleton />}
