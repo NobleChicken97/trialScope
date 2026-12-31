@@ -8,6 +8,17 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+### Added
+
+- Local saved searches on the search page: a Saved searches (n) disclosure in
+  the results toolbar saves the current search state (query, filters, sort and
+  compare ids) in this browser only, restores it through the normal search
+  path (input, filters, sort, compare bar and URL hash), and offers delete and
+  clear-all. Capped at 20 entries with newest-first ordering and dedupe by
+  state; stored under `trialscope-saved-searches` with a "saved on this device"
+  notice — search state only, never a match profile. No accounts, no server
+  storage, no alerts.
+
 ## [1.12.0] - 2026-12-31
 
 ### Added
