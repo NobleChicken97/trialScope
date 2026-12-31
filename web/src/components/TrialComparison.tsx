@@ -167,10 +167,10 @@ export function TrialComparison({
                     href={registryUrl(result.nct_id)}
                     target="_blank"
                     rel="noreferrer noopener"
+                    aria-label={`${result.nct_id} on ClinicalTrials.gov (opens in a new tab)`}
                   >
                     {result.nct_id}{' '}
                     <span aria-hidden="true">↗</span>
-                    <span className="visually-hidden">(opens in a new tab)</span>
                   </a>{' '}
                   <button
                     type="button"
