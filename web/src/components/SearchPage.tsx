@@ -12,6 +12,7 @@ import { downloadBlob, exportFilename } from '../lib/export'
 import { describeApiError } from '../lib/errors'
 import { HERO_EYEBROW, HERO_LEDE } from '../lib/heroCopy'
 import {
+  MAX_COMPARE_IDS,
   URL_WRITE_DELAY_MS,
   searchStateToParams,
   writeHashParams,
@@ -28,10 +29,12 @@ import { CompactResults } from './CompactResults'
 import { CopyLinkButton } from './CopyLinkButton'
 import { Filters } from './Filters'
 import { NotFoundPage } from './NotFoundPage'
+import { PrintableComparison } from './PrintableComparison'
 import { ResultCard } from './ResultCard'
 import { ResultsHeader } from './ResultsHeader'
 import { ResultsSkeleton } from './ResultsSkeleton'
 import { SearchBar } from './SearchBar'
+import { TrialComparison } from './TrialComparison'
 /** Search options carried in the URL beside the query and filters. */
 interface SearchOptions {
   k: number
@@ -71,7 +74,12 @@ interface SearchPageProps {
 function SearchView({ onOpenTrial }: SearchPageProps) {
   const fragment = useSearchFragmentState()
   const urlState = fragment.state
-  const urlKey = searchStateToParams(urlState).toString()
+  // The key that decides whether the URL describes a different search
+  // deliberately excludes the comparison selection (`c`): toggling a
+  // compare checkbox must never refetch or remount the results. The
+  // selection is written to the URL by the debounced writer below and
+  // resynced from the fragment by the restore effect.
+  const urlKey = searchStateToParams({ ...urlState, compare: [] }).toString()
   const [response, setResponse] = useState<SearchResponse | null>(null)
   const [query, setQuery] = useState(urlState.query)
   const [filters, setFilters] = useState<FilterValues>(urlState.filters)
@@ -92,6 +100,15 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
   const [animateResults, setAnimateResults] = useState(false)
   /** Brief cards or the compact table; remembered across visits. */
   const [view, changeView] = useResultView()
+  /** NCT ids picked for comparison, in pick order (at most three). Starts
+   *  from the fragment state, which is the fixed empty snapshot during the
+   *  hydration render, then resyncs when the fragment state arrives. */
+  const [compareIds, setCompareIds] = useState<string[]>(urlState.compare)
+  /** Whether the comparison table replaces the result list. */
+  const [comparing, setComparing] = useState(false)
+  /** The compare bar's open button, refocused when Back closes the table. */
+  const compareButtonRef = useRef<HTMLButtonElement>(null)
+  const wasComparing = useRef(false)
   /** Mobile disclosure of the filter rail; desktop ignores it in CSS. */
   const filtersDefault = useMediaQuery(DESKTOP_RAIL_QUERY, true)
   const [filtersOverride, setFiltersOverride] = useState<boolean | null>(null)
@@ -188,10 +205,18 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
   const pendingUrl = useRef<string | null>(null)
   useEffect(() => {
     if (!fragment.client) return
+    // Resync the comparison selection from the fragment in every branch:
+    // a compare-only change (a shared link, back/forward) parses to the
+    // search key already shown, so it lands in the initialised branch
+    // below and must not run a search — it only restores the selection,
+    // which then resolves against the results already on screen (or the
+    // ones the sibling branch is about to fetch).
+    setCompareIds(urlState.compare)
     const currentKey = searchStateToParams({
       query: latest.current.query,
       filters: latest.current.filters,
       ...latest.current.options,
+      compare: [],
     }).toString()
     if (currentKey === urlKey) {
       pendingUrl.current = null
@@ -215,6 +240,7 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
       query,
       filters,
       ...options,
+      compare: compareIds,
     }).toString()
     if (pendingUrl.current !== null) {
       if (params === pendingUrl.current) return
@@ -230,8 +256,65 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
       writeHashParams('search', new URLSearchParams(params))
     }, URL_WRITE_DELAY_MS)
     return () => window.clearTimeout(timer)
-  }, [fragment, query, filters, options])
+  }, [fragment, query, filters, options, compareIds])
   const results = response?.results ?? []
+  /** Selected trials that are in the current results, in pick order. */
+  const selectedResults = compareIds.flatMap((nctId) => {
+    const found = results.find((result) => result.nct_id === nctId)
+    return found ? [found] : []
+  })
+  /** Selected ids a newer response no longer carries: shown as removable
+   *  unavailable chips instead of silently vanishing from a shared link. */
+  const unavailableCompareIds =
+    response !== null
+      ? compareIds.filter(
+          (nctId) => !results.some((result) => result.nct_id === nctId),
+        )
+      : []
+  /** The comparison replaces the list only while at least two selected
+   *  trials resolve against the results on screen. */
+  const comparingActive =
+    comparing && fragment.client && !loading && selectedResults.length >= 2
+  /** Toggles one trial in the selection, capped at three. Local state
+   *  only: the debounced URL writer carries it into the fragment, so
+   *  toggling never refetches. */
+  const toggleCompare = useCallback((nctId: string) => {
+    setCompareIds((current) =>
+      current.includes(nctId)
+        ? current.filter((id) => id !== nctId)
+        : current.length >= MAX_COMPARE_IDS
+          ? current
+          : [...current, nctId],
+    )
+  }, [])
+  const removeCompare = useCallback((nctId: string) => {
+    setCompareIds((current) => current.filter((id) => id !== nctId))
+  }, [])
+  const clearCompare = useCallback(() => {
+    setCompareIds([])
+    setComparing(false)
+  }, [])
+  // A response (or a chip removal) that leaves fewer than two selected
+  // trials available ends the comparison, instead of resurrecting the
+  // table when a later pick brings the count back to two.
+  useEffect(() => {
+    if (
+      comparing &&
+      response !== null &&
+      !loading &&
+      selectedResults.length < 2
+    ) {
+      setComparing(false)
+    }
+  }, [comparing, response, loading, selectedResults.length])
+  // Back from the comparison table returns focus to the control that
+  // opened it, so a keyboard reader does not restart from the top.
+  useEffect(() => {
+    if (wasComparing.current && !comparing) {
+      compareButtonRef.current?.focus()
+    }
+    wasComparing.current = comparing
+  }, [comparing])
   /** Filters and advanced switches the collapsed strip reports as active. */
   const activeFilterCount =
     activeFilters(filters).length +
@@ -250,7 +333,7 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
   function copyLink(): string {
     writeHashParams(
       'search',
-      searchStateToParams({ query, filters, ...options }),
+      searchStateToParams({ query, filters, ...options, compare: compareIds }),
     )
     return window.location.href
   }
@@ -448,6 +531,60 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
                 </button>
               ))}
             </div>
+            {fragment.client && response !== null && (
+              <div
+                className="compare-bar"
+                role="group"
+                aria-label="Compare selected trials"
+              >
+                <span className="mono-label compare-bar__label">
+                  {`Compare (${compareIds.length}/${MAX_COMPARE_IDS})`}
+                </span>
+                {compareIds.map((nctId) => {
+                  const unavailable = unavailableCompareIds.includes(nctId)
+                  return (
+                    <span
+                      key={nctId}
+                      className={
+                        unavailable
+                          ? 'compare-chip compare-chip--unavailable'
+                          : 'compare-chip'
+                      }
+                    >
+                      <span className="nct-id">{nctId}</span>
+                      {unavailable && (
+                        <span> unavailable in these results</span>
+                      )}
+                      <button
+                        type="button"
+                        className="compare-chip__remove"
+                        aria-label={`Remove ${nctId} from comparison`}
+                        onClick={() => removeCompare(nctId)}
+                      >
+                        <span aria-hidden="true">×</span>
+                      </button>
+                    </span>
+                  )
+                })}
+                <button
+                  type="button"
+                  className="export-button"
+                  disabled={compareIds.length === 0}
+                  onClick={clearCompare}
+                >
+                  Clear
+                </button>
+                <button
+                  ref={compareButtonRef}
+                  type="button"
+                  className="export-button"
+                  disabled={selectedResults.length < 2 || comparing}
+                  onClick={() => setComparing(true)}
+                >
+                  Compare trials
+                </button>
+              </div>
+            )}
             {exportError && (
               <div
                 ref={exportAlertRef}
@@ -514,29 +651,56 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
               </div>
             )}
             {loading && <ResultsSkeleton />}
-            {!loading && results.length > 0 && view === 'brief' && (
-              <section
-                className="results"
-                aria-label="Search results"
-                data-animate={animateResults ? 'true' : undefined}
-              >
-                {results.map((result, index) => (
-                  <ResultCard
-                    key={result.nct_id}
-                    result={result}
-                    rank={index + 1}
-                    onOpenTrial={onOpenTrial}
-                    query={query}
-                  />
-                ))}
-              </section>
-            )}
-            {!loading && results.length > 0 && view === 'compact' && (
-              <CompactResults
-                results={results}
-                onOpenTrial={onOpenTrial}
-                query={query}
-              />
+            {!loading &&
+              !comparingActive &&
+              results.length > 0 &&
+              view === 'brief' && (
+                <section
+                  className="results"
+                  aria-label="Search results"
+                  data-animate={animateResults ? 'true' : undefined}
+                >
+                  {results.map((result, index) => (
+                    <ResultCard
+                      key={result.nct_id}
+                      result={result}
+                      rank={index + 1}
+                      onOpenTrial={onOpenTrial}
+                      query={query}
+                      compareIds={compareIds}
+                      onToggleCompare={toggleCompare}
+                      compareDisabled={
+                        compareIds.length >= MAX_COMPARE_IDS
+                      }
+                    />
+                  ))}
+                </section>
+              )}
+            {!loading &&
+              !comparingActive &&
+              results.length > 0 &&
+              view === 'compact' && (
+                <CompactResults
+                  results={results}
+                  onOpenTrial={onOpenTrial}
+                  query={query}
+                  compareIds={compareIds}
+                  onToggleCompare={toggleCompare}
+                  compareDisabled={compareIds.length >= MAX_COMPARE_IDS}
+                />
+              )}
+            {comparingActive && response !== null && (
+              <>
+                <TrialComparison
+                  results={selectedResults}
+                  onOpenTrial={onOpenTrial}
+                  onBack={() => setComparing(false)}
+                />
+                <PrintableComparison
+                  results={selectedResults}
+                  safety={response.safety}
+                />
+              </>
             )}
           </div>
         </div>

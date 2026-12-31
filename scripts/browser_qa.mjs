@@ -651,6 +651,67 @@ try {
   await sleep(400)
   await screenshot('search-ranking-open')
 
+  // 6b. Comparison: pick two trials, put their briefs side by side, print.
+  // Skipped when the results carry fewer than two comparable trials; a
+  // missing comparison after two picks fails.
+  const picked = JSON.parse(
+    await evaluate(`JSON.stringify((() => {
+      const boxes = [...document.querySelectorAll('input[type="checkbox"][aria-label^="Compare "]')];
+      if (boxes.length >= 2) { boxes[0].click(); boxes[1].click(); }
+      const open = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Compare trials');
+      return {
+        boxes: boxes.length,
+        label: document.querySelector('.compare-bar__label')?.textContent.trim() ?? null,
+        openDisabled: open ? open.disabled : null,
+      };
+    })())`),
+  )
+  if (picked.boxes >= 2) {
+    check(
+      'search: two trials pickable for comparison',
+      picked.label === 'Compare (2/3)' && picked.openDisabled === false,
+      JSON.stringify(picked),
+    )
+    await clickText('Compare trials')
+    await sleep(500)
+    const compareView = JSON.parse(
+      await evaluate(`JSON.stringify({
+        rows: document.querySelectorAll('.trial-compare__table tbody tr').length,
+        text: document.querySelector('.trial-compare')?.textContent ?? '',
+      })`),
+    )
+    check(
+      'search: comparison table lists brief facts',
+      compareView.rows >= 10 && /Enrollment/.test(compareView.text) && !/\bscore\b/i.test(compareView.text),
+      JSON.stringify({ rows: compareView.rows }),
+    )
+    // Print check: under print media the print-only comparison replaces
+    // the search page (hero and screen table hidden).
+    await send('Emulation.setEmulatedMedia', { media: 'print', features: [] })
+    const printState = JSON.parse(
+      await evaluate(`JSON.stringify({
+        compare: (() => { const el = document.querySelector('.print-compare'); return el ? getComputedStyle(el).display : null; })(),
+        hero: (() => { const el = document.querySelector('.search-hero'); return el ? getComputedStyle(el).display : null; })(),
+        screen: (() => { const el = document.querySelector('.trial-compare'); return el ? getComputedStyle(el).display : null; })(),
+      })`),
+    )
+    check(
+      'search: print media shows comparison and hides the search page',
+      printState.compare !== null && printState.compare !== 'none' && printState.hero === 'none' && printState.screen === 'none',
+      JSON.stringify(printState),
+    )
+    await screenshot('search-compare-print')
+    await send('Emulation.setEmulatedMedia', {
+      media: 'screen',
+      features: [
+        { name: 'prefers-color-scheme', value: 'dark' },
+        { name: 'prefers-reduced-motion', value: 'no-preference' },
+      ],
+    })
+  } else {
+    console.log('SKIP search: comparison (fewer than two compare checkboxes)')
+  }
+
   // 7. Trial sheet: raw term links, panel, underline hierarchy, zoom.
   await navigate('/search#q=diabetes', { width: 1280, height: 1000, theme: 'dark', motion: 'no-preference' })
   await openTrialSheet()

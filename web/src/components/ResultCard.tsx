@@ -24,6 +24,13 @@ interface ResultCardProps {
   onOpenTrial: (nctId: string) => void
   /** Raw query, used only to highlight matching words in the title. */
   query?: string
+  /** NCT ids selected for comparison; the checkbox renders only when
+   *  `onToggleCompare` is given and reflects membership in this list. */
+  compareIds?: string[]
+  /** Toggles this trial in the comparison selection. */
+  onToggleCompare?: (nctId: string) => void
+  /** The selection is full: unselected trials cannot be added. */
+  compareDisabled?: boolean
 }
 
 /**
@@ -43,6 +50,9 @@ export function ResultCard({
   rank,
   onOpenTrial,
   query,
+  compareIds,
+  onToggleCompare,
+  compareDisabled,
 }: ResultCardProps) {
   const titleId = useId()
   const rankLabel = rank === undefined ? null : String(rank).padStart(2, '0')
@@ -188,6 +198,21 @@ export function ResultCard({
         )}
 
         <div className="result-actions">
+          {onToggleCompare && (
+            <label className="compare-toggle">
+              <input
+                type="checkbox"
+                aria-label={`Compare ${result.nct_id}`}
+                checked={compareIds?.includes(result.nct_id) ?? false}
+                disabled={
+                  compareDisabled === true &&
+                  !(compareIds?.includes(result.nct_id) ?? false)
+                }
+                onChange={() => onToggleCompare(result.nct_id)}
+              />
+              <span>Compare</span>
+            </label>
+          )}
           <button type="button" onClick={() => onOpenTrial(result.nct_id)}>
             View trial brief
           </button>

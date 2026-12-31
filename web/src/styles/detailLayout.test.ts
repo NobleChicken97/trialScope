@@ -107,6 +107,22 @@ describe('trial detail layout contracts', () => {
     expect(printCss).toMatch(/\.trial-sheet__print,\s*\.modal-status/)
   })
 
+  it('prints the trial comparison instead of the search page', () => {
+    // Screen: the comparison is absent, like the eligibility summary.
+    expect(appCss).toMatch(/\.print-compare\s*\{\s*display:\s*none/s)
+    // Print: it replaces the hero, the filter rail and every interactive
+    // child of the results column, and each trial keeps to one page.
+    expect(printCss).toMatch(/\.print-compare\s*\{\s*display:\s*block/s)
+    expect(printCss).toMatch(
+      /\.search-hero,[^}]*\.filter-rail,[^}]*\.results-column > \*:not\(\.print-compare\)[^}]*display:\s*none/s,
+    )
+    expect(printCss).toMatch(
+      /\.print-compare__trial\s*\{\s*break-inside:\s*avoid/s,
+    )
+    // The eligibility-summary print rules are untouched.
+    expect(printCss).toMatch(/\.print-summary\s*\{\s*display:\s*block/s)
+  })
+
   it('expands external links when printed', () => {
     expect(printCss).toMatch(
       /a\[href\^='http'\]::after\s*\{[^}]*content:\s*' \(' attr\(href\) '\)'/s,

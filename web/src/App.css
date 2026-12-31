@@ -704,6 +704,146 @@ button.ranking-explanation__toggle[aria-expanded='true'] {
 .compact-table td.compact-table__number {
   text-align: right;
 }
+/* Trial comparison: a checkbox on each result picks up to three trials;
+   the bar above the list carries the picks, and the comparison itself is
+   a transposed ruled table. Facts only — nothing here ranks or scores. */
+.compare-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 1.5rem;
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  font-weight: var(--weight-medium);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.compare-toggle input,
+.compact-table__compare input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--color-accent);
+}
+.compact-table__compare {
+  width: 2.75rem;
+}
+.compare-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-4);
+}
+.compare-bar__label {
+  color: var(--color-text-subtle);
+}
+.compare-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  border: var(--border-hairline);
+  border-radius: var(--radius-control);
+  padding: 0.15rem 0.3rem 0.15rem 0.55rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+}
+.compare-chip--unavailable {
+  color: var(--color-text-muted);
+}
+.compare-chip__remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5rem;
+  min-height: 1.5rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.trial-compare {
+  margin-top: var(--space-6);
+}
+.trial-compare__title {
+  margin: 0;
+}
+.trial-compare__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-4);
+}
+.trial-compare__scroll {
+  max-width: 100%;
+  margin-top: var(--space-5);
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  border-top: var(--border-hairline-strong);
+}
+.trial-compare__table {
+  width: 100%;
+  min-width: 36rem;
+  border-collapse: collapse;
+  font-size: var(--text-small);
+}
+.trial-compare__table th,
+.trial-compare__table td {
+  padding: 0.6rem 0.75rem 0.6rem 0;
+  border-bottom: var(--border-hairline);
+  text-align: left;
+  vertical-align: top;
+}
+.trial-compare__table thead th {
+  font-weight: var(--weight-semibold);
+}
+.trial-compare__fact-label {
+  min-width: 9rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  font-weight: var(--weight-medium);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--color-text-subtle);
+  white-space: nowrap;
+}
+.trial-compare__trial {
+  min-width: 12rem;
+}
+.trial-compare__trial-title {
+  font-weight: var(--weight-semibold);
+}
+.trial-compare__id {
+  display: block;
+  margin-top: 0.2rem;
+}
+.trial-compare__brief {
+  display: inline-block;
+  min-height: 1.5rem;
+  margin-top: 0.35rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  font-weight: var(--weight-medium);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: var(--color-border-strong);
+  text-underline-offset: 0.4em;
+  cursor: pointer;
+}
+.trial-compare__brief:hover {
+  color: var(--color-accent-text);
+  text-decoration-color: var(--color-accent-text);
+}
 @media (min-width: 768px) {
   .fact-strip {
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -3562,8 +3702,12 @@ details.outcome-description > summary {
 }
 
 /* The print-only eligibility summary is absent on screen; the print rules
-   below reveal it and hide the interactive match output instead. */
+   below reveal it and hide the interactive match output instead. The
+   print-only trial comparison follows the same pattern. */
 .print-summary {
+  display: none;
+}
+.print-compare {
   display: none;
 }
 
@@ -3743,6 +3887,37 @@ details.outcome-description > summary {
   }
 
   .print-summary__criterion {
+    break-inside: avoid;
+  }
+
+  /* Trial comparison: print the print-only comparison instead of the
+     search page. The hero, the filter rail and every interactive child
+     of the results column (stat strip, view switch, export and compare
+     bars, result list, screen comparison table) are hidden, and the
+     layout collapses to one column so the comparison takes the paper
+     width. Like the eligibility summary, it is black on white. */
+  .search-hero,
+  .filter-rail,
+  .results-column > *:not(.print-compare) {
+    display: none !important;
+  }
+
+  .search-layout {
+    display: block;
+  }
+
+  .print-compare {
+    display: block;
+    background: #fff;
+    color: #000;
+  }
+
+  .print-compare,
+  .print-compare * {
+    color: #000;
+  }
+
+  .print-compare__trial {
     break-inside: avoid;
   }
 }

@@ -4,7 +4,7 @@
  * Pages have clean paths, and shareable page state lives in the fragment so
  * it is never sent to CloudFront, S3 or the API logs:
  *
- * - search: `/search#q=diabetes&status=RECRUITING&phase=PHASE3&country=India&age_years=40&sex=female&k=10&rerank=1&expand=1&sort=start_date`
+ * - search: `/search#q=diabetes&status=RECRUITING&phase=PHASE3&country=India&age_years=40&sex=female&k=10&rerank=1&expand=1&sort=start_date&c=NCT01234567,NCT02345678`
  * - match:  `/match#p={"a":45,"s":"female","c":["breast cancer"]}` (compact JSON)
  *
  * The pre-clean-URL shapes (`#/search?q=...`, `#/match?p=...`) are still
@@ -37,10 +37,15 @@ const QUERY_LIMIT = 512
 /** Longest condition / medication / country entry accepted from a link. */
 const ENTRY_LIMIT = 500
 
+/** Most trials a comparison can hold (`c` in the fragment). */
+export const MAX_COMPARE_IDS = 3
+
 /** Search page state carried in the URL. */
 export interface SearchUrlState {
   query: string
   filters: FilterValues
+  /** NCT ids selected for comparison (`c`), at most `MAX_COMPARE_IDS`. */
+  compare: string[]
   /** Results per page (`k`). */
   k: number
   /** Ranking toggle, kept for links produced by newer builds. */
@@ -167,6 +172,32 @@ function ageParam(value: string | null): string {
   return age === undefined ? '' : String(age)
 }
 
+/** A registry id as the compare selection carries it (`NCT` plus 8 digits). */
+const NCT_ID_PATTERN = /^NCT\d{8}$/
+
+/**
+ * Valid compare ids from any source: exact NCT shape only, duplicates
+ * dropped (first occurrence wins), capped at `MAX_COMPARE_IDS`.
+ */
+export function normalizeCompareIds(ids: Iterable<string>): string[] {
+  const seen = new Set<string>()
+  const normalized: string[] = []
+  for (const id of ids) {
+    const candidate = id.trim()
+    if (!NCT_ID_PATTERN.test(candidate) || seen.has(candidate)) continue
+    seen.add(candidate)
+    normalized.push(candidate)
+    if (normalized.length >= MAX_COMPARE_IDS) break
+  }
+  return normalized
+}
+
+/** Parses the `c` parameter: comma-joined NCT ids, defensively. */
+function compareParam(value: string | null): string[] {
+  if (value === null || value === '') return []
+  return normalizeCompareIds(value.split(','))
+}
+
 /** Serializes search state into hash query parameters, omitting defaults. */
 export function searchStateToParams(state: SearchUrlState): URLSearchParams {
   const params = new URLSearchParams()
@@ -181,6 +212,8 @@ export function searchStateToParams(state: SearchUrlState): URLSearchParams {
   if (state.rerank) params.set('rerank', '1')
   if (state.expand) params.set('expand', '1')
   if (state.sort !== 'relevance') params.set('sort', state.sort)
+  const compare = normalizeCompareIds(state.compare ?? [])
+  if (compare.length > 0) params.set('c', compare.join(','))
   return params
 }
 
@@ -195,6 +228,7 @@ export function searchStateFromParams(params: URLSearchParams): SearchUrlState {
       age: ageParam(params.get('age_years')),
       sex: knownValue(params.get('sex'), SEX_OPTIONS),
     },
+    compare: compareParam(params.get('c')),
     k: integerInRange(params.get('k'), 1, 100) ?? DEFAULT_SEARCH_K,
     rerank: flag(params.get('rerank')),
     expand: flag(params.get('expand')),

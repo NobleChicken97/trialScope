@@ -2026,6 +2026,47 @@ function stateList() {
       },
     },
     {
+      slug: 'search-compare',
+      route: '/search#q=diabetes',
+      state: 'search-compare',
+      needsApi: true,
+      setup: async () => {
+        const seen = await searchReady()
+        if (seen.startsWith('error:')) return { apiSkip: true, detail: seen }
+        if (seen !== 'results') return { apiSkip: true, detail: `search results did not appear (${seen || 'timeout'})` }
+        const picked = await evaluate(`(() => {
+          const boxes = [...document.querySelectorAll('input[type="checkbox"][aria-label^="Compare NCT"]')].filter((b) => !b.disabled);
+          if (boxes.length < 2) return 0;
+          boxes[0].scrollIntoView({ block: 'center' });
+          boxes[0].click();
+          boxes[1].click();
+          return boxes.length;
+        })()`)
+        if (!picked || picked < 2) return { fail: 'fewer than two compare checkboxes on the results' }
+        await evaluate(`document.querySelector('.compare-bar')?.scrollIntoView({ block: 'center' })`)
+        await sleep(200)
+        let opened = await evaluate(`window.__uiAuditHelpers.clickText('Compare trials')`)
+        if (!opened) {
+          opened = await evaluate(`(() => {
+            const button = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Compare trials' && !b.disabled);
+            if (!button) return false;
+            button.click();
+            return true;
+          })()`)
+        }
+        if (!opened) return { fail: 'Compare trials button not found or disabled after two picks' }
+        const open = await waitUntil(
+          async () => await evaluate(`!!document.querySelector('.trial-compare')`),
+          3000,
+          100,
+        )
+        if (!open) return { fail: 'comparison table did not open' }
+        await evaluate(`document.querySelector('.trial-compare')?.scrollIntoView({ block: 'start' })`)
+        await sleep(150)
+        return null
+      },
+    },
+    {
       slug: 'search-noresults',
       route: '/search#q=zzzqxjv',
       state: 'search-noresults',

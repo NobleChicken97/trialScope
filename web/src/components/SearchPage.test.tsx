@@ -1,4 +1,10 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { expectNoA11yViolations } from '../test/a11y'
@@ -784,5 +790,241 @@ describe('SearchPage result view', () => {
         name: 'Search clinical trials',
       }),
     ).toBeInTheDocument()
+  })
+})
+
+describe('SearchPage trial comparison', () => {
+  const baseResult = searchResponse.results[0]
+  function compareFixture(nctId: string, title: string, enrollment: number) {
+    return {
+      ...baseResult,
+      nct_id: nctId,
+      title,
+      brief: { ...baseResult.brief!, enrollment },
+    }
+  }
+  const fourResults = [
+    compareFixture('NCT01234567', 'First compare trial', 1234),
+    compareFixture('NCT02345678', 'Second compare trial', 240),
+    compareFixture('NCT03456789', 'Third compare trial', 80),
+    compareFixture('NCT04567890', 'Fourth compare trial', 60),
+  ]
+  const fourResponse = { ...searchResponse, results: fourResults }
+
+  const box = (nctId: string) =>
+    screen.getByRole('checkbox', { name: `Compare ${nctId}` })
+  const searchCallCount = (fetchMock: ReturnType<typeof mockApi>) =>
+    fetchMock.mock.calls.filter(([input]) =>
+      String(input).includes('/api/v1/search'),
+    ).length
+
+  /** Renders with the diabetes search already in the fragment, as a shared
+   *  or restored visit would, and waits for the results to land. */
+  async function renderRestored(
+    onOpenTrial: (nctId: string) => void = vi.fn(),
+  ) {
+    const fetchMock = mockApi({ search: fourResponse })
+    const user = userEvent.setup()
+    const { container } = render(
+      <main>
+        <SearchPage onOpenTrial={onOpenTrial} />
+      </main>,
+    )
+    await screen.findByRole('checkbox', { name: 'Compare NCT01234567' })
+    return { fetchMock, user, onOpenTrial, container }
+  }
+
+  it('selects in the brief view and compares brief facts side by side', async () => {
+    window.history.replaceState(null, '', '/search#q=diabetes')
+    const { user, onOpenTrial } = await renderRestored()
+    // The first result is selectable like every other.
+    expect(box('NCT01234567')).not.toBeChecked()
+    expect(screen.getByText('Compare (0/3)')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Compare trials' })).toBeDisabled()
+
+    await user.click(box('NCT01234567'))
+    await user.click(box('NCT02345678'))
+    expect(screen.getByText('Compare (2/3)')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Compare trials' })).toBeEnabled()
+
+    await user.click(screen.getByRole('button', { name: 'Compare trials' }))
+
+    const region = screen.getByRole('region', { name: 'Trial comparison' })
+    expect(
+      within(region).getByRole('rowheader', { name: 'Enrollment' }),
+    ).toBeInTheDocument()
+    expect(within(region).getByText('1,234')).toBeInTheDocument()
+    expect(within(region).getByText('240')).toBeInTheDocument()
+    expect(
+      within(region).getAllByText(
+        '12 inclusion · 3 exclusion · 1 low confidence',
+      ),
+    ).toHaveLength(2)
+    // No score, rank or winner column: facts only.
+    expect(within(region).queryByText(/score/i)).toBeNull()
+    expect(
+      screen.getByRole('heading', { name: 'TrialScope trial comparison' }),
+    ).toBeInTheDocument()
+
+    // Each column keeps its trial-brief action.
+    const briefButtons = screen.getAllByRole('button', {
+      name: 'View trial brief',
+    })
+    expect(briefButtons).toHaveLength(2)
+
+    await user.click(briefButtons[0])
+    expect(onOpenTrial).toHaveBeenCalledWith('NCT01234567')
+
+    await user.click(screen.getByRole('button', { name: 'Back to results' }))
+    expect(box('NCT01234567')).toBeChecked()
+    expect(screen.getByRole('button', { name: 'Compare trials' })).toHaveFocus()
+  })
+
+  it('passes axe on the comparison view', async () => {
+    window.history.replaceState(null, '', '/search#q=diabetes')
+    const { container, user } = await renderRestored()
+
+    await user.click(box('NCT01234567'))
+    await user.click(box('NCT02345678'))
+    await user.click(screen.getByRole('button', { name: 'Compare trials' }))
+    expect(
+      screen.getByRole('region', { name: 'Trial comparison' }),
+    ).toBeInTheDocument()
+
+    await expectNoA11yViolations(container)
+  })
+
+  it('caps the selection at three and disables the remaining checkboxes', async () => {
+    window.history.replaceState(null, '', '/search#q=diabetes')
+    const { user } = await renderRestored()
+
+    await user.click(box('NCT01234567'))
+    await user.click(box('NCT02345678'))
+    await user.click(box('NCT03456789'))
+
+    expect(screen.getByText('Compare (3/3)')).toBeInTheDocument()
+    expect(box('NCT04567890')).toBeDisabled()
+    // A selected trial can still be unpicked at the cap.
+    expect(box('NCT01234567')).toBeEnabled()
+
+    await user.click(box('NCT01234567'))
+    expect(screen.getByText('Compare (2/3)')).toBeInTheDocument()
+    expect(box('NCT04567890')).toBeEnabled()
+  })
+
+  it('selects in the compact view too', async () => {
+    window.history.replaceState(null, '', '/search#q=diabetes')
+    const { user } = await renderRestored()
+
+    await user.click(screen.getByRole('button', { name: 'Compact' }))
+    const table = screen.getByRole('table', { name: /compact view/i })
+    expect(
+      within(table).getByRole('columnheader', { name: 'Compare' }),
+    ).toBeInTheDocument()
+
+    await user.click(box('NCT01234567'))
+    await user.click(box('NCT03456789'))
+    expect(screen.getByText('Compare (2/3)')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Compare trials' }))
+    expect(
+      screen.getByRole('region', { name: 'Trial comparison' }),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Back to results' }))
+    expect(
+      screen.getByRole('region', { name: 'Compact search results' }),
+    ).toBeInTheDocument()
+    expect(box('NCT03456789')).toBeChecked()
+  })
+
+  it('writes the selection to the URL without another search request', async () => {
+    window.history.replaceState(null, '', '/search#q=diabetes')
+    const { fetchMock, user } = await renderRestored()
+    const before = searchCallCount(fetchMock)
+    expect(before).toBeGreaterThan(0)
+
+    await user.click(box('NCT01234567'))
+    await user.click(box('NCT02345678'))
+
+    await waitFor(
+      () => {
+        const params = new URLSearchParams(window.location.hash.slice(1))
+        expect(params.get('c')).toBe('NCT01234567,NCT02345678')
+      },
+      { timeout: 3000 },
+    )
+    // Past the URL-write debounce, toggling has caused no new search.
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(searchCallCount(fetchMock)).toBe(before)
+  })
+
+  it('removes single chips and clears the whole selection', async () => {
+    window.history.replaceState(null, '', '/search#q=diabetes')
+    const { user } = await renderRestored()
+
+    await user.click(box('NCT01234567'))
+    await user.click(box('NCT02345678'))
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Remove NCT01234567 from comparison',
+      }),
+    )
+    expect(screen.getByText('Compare (1/3)')).toBeInTheDocument()
+    expect(box('NCT01234567')).not.toBeChecked()
+    expect(box('NCT02345678')).toBeChecked()
+
+    await user.click(box('NCT01234567'))
+    await user.click(screen.getByRole('button', { name: 'Clear' }))
+    expect(screen.getByText('Compare (0/3)')).toBeInTheDocument()
+    expect(box('NCT01234567')).not.toBeChecked()
+    expect(box('NCT02345678')).not.toBeChecked()
+    expect(screen.getByRole('button', { name: 'Compare trials' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeDisabled()
+  })
+
+  it('restores a shared compare link once the search lands', async () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/search#q=diabetes&c=NCT01234567,NCT02345678',
+    )
+    const { user } = await renderRestored()
+
+    expect(screen.getByText('Compare (2/3)')).toBeInTheDocument()
+    expect(box('NCT01234567')).toBeChecked()
+    expect(box('NCT02345678')).toBeChecked()
+    expect(
+      screen.getByRole('button', {
+        name: 'Remove NCT02345678 from comparison',
+      }),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Compare trials' }))
+    expect(
+      screen.getByRole('region', { name: 'Trial comparison' }),
+    ).toBeInTheDocument()
+  })
+
+  it('keeps picks missing from new results as removable unavailable chips', async () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/search#q=diabetes&c=NCT01234567,NCT09999999',
+    )
+    const { container, user } = await renderRestored()
+
+    expect(container.textContent).toContain('unavailable in these results')
+    expect(screen.getByText('Compare (2/3)')).toBeInTheDocument()
+    // Only one pick resolves, so there is nothing to compare yet.
+    expect(screen.getByRole('button', { name: 'Compare trials' })).toBeDisabled()
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Remove NCT09999999 from comparison',
+      }),
+    )
+    expect(container.textContent).not.toContain('unavailable in these results')
+    expect(screen.getByText('Compare (1/3)')).toBeInTheDocument()
   })
 })

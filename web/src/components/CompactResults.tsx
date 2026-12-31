@@ -14,6 +14,13 @@ interface CompactResultsProps {
   onOpenTrial: (nctId: string) => void
   /** Raw query, used only to highlight matching words in the title. */
   query?: string
+  /** NCT ids selected for comparison; the leading Compare column renders
+   *  only when `onToggleCompare` is given. */
+  compareIds?: string[]
+  /** Toggles this trial in the comparison selection. */
+  onToggleCompare?: (nctId: string) => void
+  /** The selection is full: unselected trials cannot be added. */
+  compareDisabled?: boolean
 }
 
 /** Joins the first two condition names and counts the rest. */
@@ -36,7 +43,11 @@ export function CompactResults({
   results,
   onOpenTrial,
   query,
+  compareIds,
+  onToggleCompare,
+  compareDisabled,
 }: CompactResultsProps) {
+  const compareEnabled = onToggleCompare !== undefined
   return (
     <>
       <p className="compact-results__hint hint">
@@ -54,6 +65,11 @@ export function CompactResults({
         </caption>
         <thead>
           <tr>
+            {compareEnabled && (
+              <th scope="col" className="compact-table__compare">
+                Compare
+              </th>
+            )}
             <th scope="col" className="compact-table__rank">
               Rank
             </th>
@@ -77,8 +93,20 @@ export function CompactResults({
                 ? result.brief.conditions
                 : result.conditions
             const phase = result.brief?.phase ?? result.phase
+            const selected = compareIds?.includes(result.nct_id) ?? false
             return (
               <tr key={result.nct_id}>
+                {compareEnabled && (
+                  <td className="compact-table__compare">
+                    <input
+                      type="checkbox"
+                      aria-label={`Compare ${result.nct_id}`}
+                      checked={selected}
+                      disabled={compareDisabled === true && !selected}
+                      onChange={() => onToggleCompare(result.nct_id)}
+                    />
+                  </td>
+                )}
                 <th scope="row" className="compact-table__rank">
                   {String(index + 1).padStart(2, '0')}
                 </th>

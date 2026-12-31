@@ -12,6 +12,7 @@ import { MatchPage } from './components/MatchPage'
 import { renderNotFoundPage, renderStaticPage } from './entry-server'
 import { shouldHydrate } from './lib/hydration'
 import { THEME_STORAGE_KEY } from './lib/theme'
+import { jsonResponse, searchResponse } from './test/helpers'
 
 /**
  * The prerendered shells are only worth having if the browser can adopt them.
@@ -218,6 +219,43 @@ describe('prerendered shells', () => {
     expect(searchCalls.length).toBeGreaterThan(0)
     const last = new URL(searchCalls[searchCalls.length - 1])
     expect(last.searchParams.get('q')).toBe('diabetes')
+    expect(errors).not.toHaveBeenCalled()
+  })
+
+  it('hydrates /search#q=diabetes&c=… and shows the comparison only after the results land', async () => {
+    const first = searchResponse.results[0]
+    const twoResults = {
+      ...searchResponse,
+      results: [
+        first,
+        { ...first, nct_id: 'NCT02345678', title: 'Second compare trial' },
+      ],
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse(twoResults)),
+    )
+    window.history.replaceState(
+      null,
+      '',
+      '/search#q=diabetes&c=NCT01234567,NCT02345678',
+    )
+    const { container: element, shellNode } = placeShell('/search')
+    // The prerendered shell carries no comparison state: the selection
+    // arrives with the fragment after hydration and resolves against the
+    // search results, so the shell markup stays byte-identical.
+    expect(element.querySelector('.compare-bar')).toBeNull()
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await hydrateShell(element)
+
+    expect(element.firstElementChild).toBe(shellNode)
+    expect(
+      await within(element).findByText('Compare (2/3)'),
+    ).toBeInTheDocument()
+    expect(
+      within(element).getByRole('checkbox', { name: 'Compare NCT01234567' }),
+    ).toBeChecked()
     expect(errors).not.toHaveBeenCalled()
   })
 

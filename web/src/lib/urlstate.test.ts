@@ -67,6 +67,7 @@ describe('search URL state', () => {
       age: '40',
       sex: 'female',
     },
+    compare: ['NCT01234567', 'NCT02345678'],
     k: 25,
     rerank: true,
     expand: true,
@@ -86,14 +87,66 @@ describe('search URL state', () => {
     expect(params.get('rerank')).toBe('1')
     expect(params.get('expand')).toBe('1')
     expect(params.get('sort')).toBe('enrollment')
+    expect(params.get('c')).toBe('NCT01234567,NCT02345678')
 
     expect(searchStateFromParams(params)).toEqual(fullState)
+  })
+
+  it('round-trips the compare selection on its own', () => {
+    const params = searchStateToParams({
+      query: 'diabetes',
+      filters: EMPTY_FILTERS,
+      compare: ['NCT01234567'],
+      k: DEFAULT_SEARCH_K,
+      rerank: false,
+      expand: false,
+      sort: 'relevance',
+    })
+    expect(params.get('c')).toBe('NCT01234567')
+    expect(searchStateFromParams(params).compare).toEqual(['NCT01234567'])
+  })
+
+  it('omits c when the compare selection is empty', () => {
+    const params = searchStateToParams({
+      query: 'diabetes',
+      filters: EMPTY_FILTERS,
+      compare: [],
+      k: DEFAULT_SEARCH_K,
+      rerank: false,
+      expand: false,
+      sort: 'relevance',
+    })
+    expect(params.has('c')).toBe(false)
+    expect(searchStateFromParams(params).compare).toEqual([])
+  })
+
+  it('keeps only valid compare ids, deduped and capped at three', () => {
+    const params = new URLSearchParams(
+      'c=NCT01234567,NCT01234567,bogus,NCT1234567,NCT02345678,NCT03456789,NCT04567890',
+    )
+    expect(searchStateFromParams(params).compare).toEqual([
+      'NCT01234567',
+      'NCT02345678',
+      'NCT03456789',
+    ])
+    // Serializing applies the same discipline to in-memory state.
+    const messy = searchStateToParams({
+      query: '',
+      filters: EMPTY_FILTERS,
+      compare: ['bogus', 'NCT01234567', 'NCT01234567', 'NCT02345678'],
+      k: DEFAULT_SEARCH_K,
+      rerank: false,
+      expand: false,
+      sort: 'relevance',
+    })
+    expect(messy.get('c')).toBe('NCT01234567,NCT02345678')
   })
 
   it('omits defaults from the URL', () => {
     const params = searchStateToParams({
       query: '',
       filters: EMPTY_FILTERS,
+      compare: [],
       k: DEFAULT_SEARCH_K,
       rerank: false,
       expand: false,
@@ -106,6 +159,7 @@ describe('search URL state', () => {
     const params = searchStateToParams({
       query: '  asthma  ',
       filters: { ...EMPTY_FILTERS, country: 'India' },
+      compare: [],
       k: DEFAULT_SEARCH_K,
       rerank: false,
       expand: false,
@@ -115,6 +169,7 @@ describe('search URL state', () => {
     expect(searchStateFromParams(params)).toEqual({
       query: 'asthma',
       filters: { ...EMPTY_FILTERS, country: 'India' },
+      compare: [],
       k: DEFAULT_SEARCH_K,
       rerank: false,
       expand: false,
@@ -129,6 +184,7 @@ describe('search URL state', () => {
     expect(searchStateFromParams(params)).toEqual({
       query: 'diabetes',
       filters: { ...EMPTY_FILTERS },
+      compare: [],
       k: DEFAULT_SEARCH_K,
       rerank: false,
       expand: false,
