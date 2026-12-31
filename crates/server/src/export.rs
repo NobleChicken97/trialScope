@@ -92,6 +92,7 @@ mod tests {
             snippet: snippet.to_owned(),
             brief: None,
             score,
+            distance_km: None,
             explanation: Explanation::default(),
         }
     }

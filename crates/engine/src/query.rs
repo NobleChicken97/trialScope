@@ -6,7 +6,8 @@
 //! - quoted phrases: `"beta cell"`
 //! - negation with a leading minus: `-placebo`, `-"beta cell"`, `-phase:3`
 //! - field filters: `condition:diabetes`, `intervention:metformin`,
-//!   `phase:3`, `status:recruiting`, `country:germany`, `title:asthma`.
+//!   `phase:3`, `status:recruiting`, `country:germany`, `city:Ghent`,
+//!   `state:Oost-Vlaanderen`, `title:asthma`.
 //!   Values containing spaces are quoted: `country:"united states"`.
 //!
 //! Parsing never fails. Malformed input degrades to something searchable:
@@ -30,18 +31,24 @@ pub enum Field {
     Status,
     /// Country of a trial location, e.g. `country:germany`.
     Country,
+    /// City of a trial location, e.g. `city:Ghent`.
+    City,
+    /// State or province of a trial location, e.g. `state:Oost-Vlaanderen`.
+    State,
     /// Title field, e.g. `title:asthma`.
     Title,
 }
 
 impl Field {
     /// Every recognized field, in query-prefix order.
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::Condition,
         Self::Intervention,
         Self::Phase,
         Self::Status,
         Self::Country,
+        Self::City,
+        Self::State,
         Self::Title,
     ];
 
@@ -63,6 +70,8 @@ impl Field {
             Self::Phase => "phase",
             Self::Status => "status",
             Self::Country => "country",
+            Self::City => "city",
+            Self::State => "state",
             Self::Title => "title",
         }
     }
@@ -159,8 +168,9 @@ impl Query {
 /// - `word` free-text terms (normalized with the biomedical tokenizer);
 /// - `"quoted phrase"` phrase terms;
 /// - `-word`, `-"quoted phrase"` and `-field:value` negation;
-/// - `condition:`, `intervention:`, `phase:`, `status:`, `country:` and
-///   `title:` field filters, with quoted values when they contain spaces.
+/// - `condition:`, `intervention:`, `phase:`, `status:`, `country:`,
+///   `city:`, `state:` and `title:` field filters, with quoted values when
+///   they contain spaces.
 ///
 /// Malformed input never fails:
 /// - an empty field (`condition:`) becomes the term `condition`;
@@ -407,7 +417,8 @@ mod tests {
     #[test]
     fn parses_every_field() {
         let query = parse(
-            "condition:x intervention:y phase:3 status:recruiting country:germany title:asthma",
+            "condition:x intervention:y phase:3 status:recruiting country:germany \
+             city:Ghent state:Oost-Vlaanderen title:asthma",
         );
         assert_eq!(
             query.clauses,
@@ -417,7 +428,36 @@ mod tests {
                 filter(Field::Phase, "3"),
                 filter(Field::Status, "recruiting"),
                 filter(Field::Country, "germany"),
+                filter(Field::City, "Ghent"),
+                filter(Field::State, "Oost-Vlaanderen"),
                 filter(Field::Title, "asthma"),
+            ]
+        );
+    }
+
+    #[test]
+    fn city_and_state_filters_round_trip_through_as_str() {
+        assert_eq!(Field::City.as_str(), "city");
+        assert_eq!(Field::State.as_str(), "state");
+        assert_eq!(
+            parse("cancer city:Ghent state:\"Oost Vlaanderen\" -city:Brussels").clauses,
+            vec![
+                term("cancer"),
+                filter(Field::City, "Ghent"),
+                filter(Field::State, "Oost Vlaanderen"),
+                Clause::Filter {
+                    field: Field::City,
+                    value: "Brussels".to_string(),
+                    negated: true,
+                },
+            ]
+        );
+        // Field names are case-insensitive, like every other prefix.
+        assert_eq!(
+            parse("CITY:Ghent State:Flanders").clauses,
+            vec![
+                filter(Field::City, "Ghent"),
+                filter(Field::State, "Flanders"),
             ]
         );
     }
@@ -522,12 +562,14 @@ mod tests {
 
     #[test]
     fn fuzz_never_panics() {
-        const ALPHABET: [&str; 22] = [
+        const ALPHABET: [&str; 24] = [
             "condition:",
             "intervention:",
             "phase:",
             "status:",
             "country:",
+            "city:",
+            "state:",
             "title:",
             "\"",
             "-",
@@ -610,12 +652,14 @@ mod tests {
             "type 2",
             "x",
         ];
-        const FIELDS: [Field; 6] = [
+        const FIELDS: [Field; 8] = [
             Field::Condition,
             Field::Intervention,
             Field::Phase,
             Field::Status,
             Field::Country,
+            Field::City,
+            Field::State,
             Field::Title,
         ];
         let negated = rng.below(2) == 0;

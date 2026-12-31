@@ -35,7 +35,7 @@ use crate::records::{
     Mode as RecordMode, RecordError, RecordStore, RecordStoreBuilder, STORE_FILE,
 };
 use crate::rules::{self, RulesError};
-use crate::search::{AttributeFilter, SearchResult, TermExplanation};
+use crate::search::{AttributeFilter, GeoFilter, SearchResult, TermExplanation};
 
 /// Default index directory, relative to the working directory.
 pub const DEFAULT_INDEX_DIR: &str = "data/indexes/v2";
@@ -139,6 +139,10 @@ pub struct CacheKey {
     pub rerank: bool,
     /// Effective concept-expansion state of the request.
     pub expand: bool,
+    /// Proximity constraint applied to the results, if any. Part of the key
+    /// because a radius (and the reference point behind `distance_km`)
+    /// changes the returned set for the same query and `k`.
+    pub geo: Option<GeoFilter>,
 }
 
 impl CacheKey {
@@ -152,6 +156,7 @@ impl CacheKey {
             attribute_filter: None,
             rerank: false,
             expand: false,
+            geo: None,
         }
     }
 
@@ -173,6 +178,13 @@ impl CacheKey {
     #[must_use]
     pub fn with_expand(mut self, expand: bool) -> Self {
         self.expand = expand;
+        self
+    }
+
+    /// Records the proximity constraint of the request.
+    #[must_use]
+    pub fn with_geo(mut self, geo: Option<GeoFilter>) -> Self {
+        self.geo = geo;
         self
     }
 }
@@ -925,6 +937,7 @@ mod tests {
             snippet: String::new(),
             brief: None,
             score: 0.0,
+            distance_km: None,
             explanation: Explanation::default(),
         }
     }
@@ -938,6 +951,7 @@ mod tests {
             attribute_filter: None,
             rerank: false,
             expand: false,
+            geo: None,
         }
     }
 

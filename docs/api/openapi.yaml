@@ -136,15 +136,16 @@ paths:
         Ranked full-text search over the trial index. Free-text terms are
         scored BM25F-style across the indexed fields, quoted phrases are matched
         exactly from token positions, and field filters (`condition:`,
-        `intervention:`, `title:`, `status:`, `phase:`, `country:`) narrow the
-        result set. Results are ordered by score descending, then NCT id
-        ascending.
+        `intervention:`, `title:`, `status:`, `phase:`, `country:`, `city:`,
+        `state:`) narrow the result set. Results are ordered by score
+        descending, then NCT id ascending.
 
         A query must contain at least one positive free-text term, quoted
         phrase or text-field filter (`condition:`, `intervention:`, `title:`).
         A query made only of metadata filters (`status:`, `phase:`,
-        `country:`) or negated clauses (`-term`, `-"phrase"`, `-status:x`)
-        cannot retrieve candidates and is rejected with `400`.
+        `country:`, `city:`, `state:`) or negated clauses (`-term`,
+        `-"phrase"`, `-status:x`) cannot retrieve candidates and is rejected
+        with `400`.
 
         `rerank=on` rescores the top candidates with the loaded reranker model
         (default off; answers `400` when no model is loaded). `expand=on|off`
@@ -152,8 +153,22 @@ paths:
         the default is `--expand on|off` (or `BROWS_PRIV_EXPAND`, off unless
         enabled), which adds MeSH/RxNorm synonyms at half weight. `sort`
         orders the returned pool (`relevance` default, `start_date`,
-        `enrollment`). `format` selects JSON (default), CSV rows or TREC run
-        lines.
+        `enrollment`, `distance`); every sort orders only the returned pool,
+        never the whole corpus. `format` selects JSON (default), CSV rows or
+        TREC run lines.
+
+        Proximity: `lat` and `lon` must be given together; each result then
+        carries `distance_km`, the distance to its nearest site that has
+        both coordinates (rounded to one decimal; omitted when the trial
+        has no such site). `radius_km` additionally keeps only trials with
+        a site within that radius of the point, applied before the top-`k`
+        cut. `sort=distance` orders the returned pool by `distance_km`
+        ascending (results without a distance last, then score descending,
+        then NCT id ascending) and requires `lat`/`lon`. CSV/TREC exports
+        are unchanged and never carry distances. Invalid combinations
+        (a lone `lat` or `lon`, an out-of-range coordinate, `radius_km`
+        without the point or outside (0, 20000], `sort=distance` without
+        the point) answer `400`.
 
         Rate limited: 20 req/s per client IP (the peer address, or the
         CloudFront-Viewer-Address viewer IP when BROWS_PRIV_TRUSTED_PROXY is
@@ -184,13 +199,56 @@ paths:
           schema:
             type: string
             enum: [on, off]
+        - name: lat
+          in: query
+          required: false
+          description: |
+            Reference latitude in degrees (-90 to 90) for proximity search.
+            Must be given together with `lon`; invalid values answer `400`.
+            With `lon`, each result gains `distance_km`.
+          schema:
+            type: number
+            format: double
+            minimum: -90
+            maximum: 90
+          example: 51.05
+        - name: lon
+          in: query
+          required: false
+          description: |
+            Reference longitude in degrees (-180 to 180) for proximity
+            search. Must be given together with `lat`; invalid values
+            answer `400`.
+          schema:
+            type: number
+            format: double
+            minimum: -180
+            maximum: 180
+          example: 3.71667
+        - name: radius_km
+          in: query
+          required: false
+          description: |
+            Keep only trials with a site within this many kilometres of
+            (`lat`, `lon`), applied before the top-`k` cut. Requires `lat`
+            and `lon`; must be greater than 0 and at most 20000, otherwise
+            the request answers `400`.
+          schema:
+            type: number
+            format: double
+            exclusiveMinimum: 0
+            maximum: 20000
+          example: 25
         - name: sort
           in: query
           required: false
-          description: Order of the returned pool.
+          description: |
+            Order of the returned pool. `distance` orders by nearest-site
+            distance ascending (results without a distance last) and
+            requires `lat`/`lon`.
           schema:
             type: string
-            enum: [relevance, start_date, enrollment]
+            enum: [relevance, start_date, enrollment, distance]
             default: relevance
         - name: format
           in: query
@@ -212,9 +270,13 @@ paths:
         '400':
           description: |
             Invalid query. A missing, empty, overlong or text-less (filter-only
-            / negation-only) `q` answers a JSON `ErrorResponse`; a malformed
-            query string (unknown `sex` value, or a non-numeric or out-of-range
-            `age_years`/`k`) is rejected with a plain-text message.
+            / negation-only) `q`, and invalid proximity parameters (a lone
+            `lat`/`lon`, an out-of-range coordinate, `radius_km` without
+            `lat`/`lon` or outside (0, 20000], `sort=distance` without
+            `lat`/`lon`), answer a JSON `ErrorResponse`; a malformed query
+            string (unknown `sex` value, or a non-numeric or out-of-range
+            `age_years`/`k`/`lat`/`lon`/`radius_km`) is rejected with a
+            plain-text message.
           content:
             application/json:
               schema:
@@ -238,7 +300,7 @@ paths:
                 filterOnlyQuery:
                   summary: q has no positive free-text term or phrase
                   value:
-                    error: "q must include a free-text term or phrase; status:, phase: and country: filters and -negations only narrow results"
+                    error: "q must include a free-text term or phrase; status:, phase:, country:, city: and state: filters and -negations only narrow results"
                     safety: Informational and educational project. Not a medical device and not medical advice.
             text/plain:
               schema:
@@ -618,9 +680,10 @@ components:
         Query text. Required and must not be blank, and must contain at least
         one positive free-text term, quoted phrase or text-field filter
         (`condition:`, `intervention:`, `title:`); metadata filters
-        (`status:`, `phase:`, `country:`) and negations only narrow the result
-        set and cannot stand alone. Supports free-text terms, quoted phrases
-        and field filters.
+        (`status:`, `phase:`, `country:`, `city:`, `state:`) and negations
+        only narrow the result set and cannot stand alone. Supports free-text
+        terms, quoted phrases and field filters; `city:`/`state:` match any
+        of the trial's locations, case-insensitively.
       schema:
         type: string
         maxLength: 512
@@ -839,6 +902,15 @@ components:
           type: number
           format: float
           description: BM25F score.
+        distance_km:
+          type: number
+          format: double
+          minimum: 0
+          description: |
+            Distance in kilometres to the trial's nearest site that has
+            both coordinates, rounded to one decimal. Present only when
+            the request gave `lat`/`lon` and such a site exists; omitted
+            otherwise (never null). CSV/TREC exports never carry it.
         explanation:
           type: object
           required: [terms]

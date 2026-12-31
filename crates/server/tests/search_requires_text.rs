@@ -1,7 +1,7 @@
 //! `GET /api/v1/search` rejects a query with no positive free-text term or
 //! phrase.
 //!
-//! `status:`, `phase:` and `country:` clauses only narrow retrieved
+//! `status:`, `phase:`, `country:`, `city:` and `state:` clauses only narrow retrieved
 //! candidates, and negated clauses only exclude documents, so a query made
 //! solely of those has no retrieval plan. Before this contract it silently
 //! answered `200 {"results": []}`; now it answers `400` with the standard
@@ -35,7 +35,7 @@ use tempfile::TempDir;
 use tower::ServiceExt as _;
 
 /// Message the server returns when a query has no positive free-text text.
-const MISSING_TEXT_MESSAGE: &str = "q must include a free-text term or phrase; status:, phase: and country: filters and -negations only narrow results";
+const MISSING_TEXT_MESSAGE: &str = "q must include a free-text term or phrase; status:, phase:, country:, city: and state: filters and -negations only narrow results";
 
 /// Three small trials covering two conditions, three statuses and one
 /// intervention.
@@ -212,6 +212,8 @@ async fn filter_only_and_negation_only_queries_answer_400() {
     for query in [
         "status:RECRUITING",
         "country:India",
+        "city:Ghent",
+        "state:Oost-Vlaanderen",
         "phase:PHASE3",
         "-placebo",
     ] {

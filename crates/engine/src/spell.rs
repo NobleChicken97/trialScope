@@ -303,12 +303,14 @@ struct Occurrence {
 }
 
 /// Recognized `field:` prefixes, mirroring [`crate::query::Field`].
-const FIELD_PREFIXES: [&str; 6] = [
+const FIELD_PREFIXES: [&str; 8] = [
     "condition",
     "intervention",
     "phase",
     "status",
     "country",
+    "city",
+    "state",
     "title",
 ];
 

@@ -177,6 +177,77 @@ pub struct RerankerExplanation {
 /// Number of feature contributions reported per reranked result.
 pub const TOP_FEATURES: usize = 5;
 
+/// A proximity constraint: a reference point plus an optional radius.
+///
+/// Stored as raw `f64` bits so the filter is `Eq`/`Hash` and can be part of
+/// the query-cache key (`-0.0` and `0.0` then cache separately, which is
+/// harmless: both keys hold identical result sets).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GeoFilter {
+    /// Latitude as `f64` bits.
+    lat: u64,
+    /// Longitude as `f64` bits.
+    lon: u64,
+    /// Radius in kilometres as `f64` bits, when one was requested.
+    radius: Option<u64>,
+}
+
+impl GeoFilter {
+    /// Builds a proximity filter from a reference point and optional radius.
+    #[must_use]
+    pub fn new(lat: f64, lon: f64, radius_km: Option<f64>) -> Self {
+        Self {
+            lat: lat.to_bits(),
+            lon: lon.to_bits(),
+            radius: radius_km.map(f64::to_bits),
+        }
+    }
+
+    /// Reference latitude in degrees.
+    #[must_use]
+    pub fn lat(self) -> f64 {
+        f64::from_bits(self.lat)
+    }
+
+    /// Reference longitude in degrees.
+    #[must_use]
+    pub fn lon(self) -> f64 {
+        f64::from_bits(self.lon)
+    }
+
+    /// Radius in kilometres, when one was requested.
+    #[must_use]
+    pub fn radius_km(self) -> Option<f64> {
+        self.radius.map(f64::from_bits)
+    }
+}
+
+/// Mean Earth radius used by [`haversine_km`], in kilometres.
+pub const EARTH_RADIUS_KM: f64 = 6371.0;
+
+/// Great-circle distance in kilometres between two points given in degrees.
+///
+/// The haversine form is antimeridian-safe: `sin²(Δlon/2)` wraps, so the
+/// short way across ±180° longitude is measured.
+#[must_use]
+pub fn haversine_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let lat1 = lat1.to_radians();
+    let lat2 = lat2.to_radians();
+    let dlat = lat2 - lat1;
+    let dlon = (lon2 - lon1).to_radians();
+    let a = (dlat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon / 2.0).sin().powi(2);
+    let c = 2.0
+        * a.clamp(0.0, 1.0)
+            .sqrt()
+            .atan2((1.0 - a.clamp(0.0, 1.0)).sqrt());
+    EARTH_RADIUS_KM * c
+}
+
+/// Rounds a distance to one decimal place for reporting (`distance_km`).
+fn round_distance_km(distance: f64) -> f64 {
+    (distance * 10.0).round() / 10.0
+}
+
 /// Search switches that change the retrieved and returned result set.
 ///
 /// The defaults reproduce the plain BM25F search: no reranking and the
@@ -189,6 +260,8 @@ pub struct SearchOptions {
     /// Per-request concept-expansion override; `None` keeps the process-wide
     /// default (`--expand` / `BROWS_PRIV_EXPAND`).
     pub expand: Option<bool>,
+    /// Proximity constraint; `None` disables geo filtering and distances.
+    pub geo: Option<GeoFilter>,
 }
 
 /// Order applied to the returned result pool.
@@ -205,6 +278,10 @@ pub enum SortOrder {
     StartDate,
     /// Target enrollment, largest first; missing values last.
     Enrollment,
+    /// Nearest-site distance from the requested reference point, smallest
+    /// first; results without a distance last. Ties break by score
+    /// descending, then NCT id ascending.
+    Distance,
 }
 
 /// One ranked search hit.
@@ -227,6 +304,12 @@ pub struct SearchResult {
     pub brief: Option<ResultBrief>,
     /// Final ranking score: BM25F, or the reranker score when `rerank` is on.
     pub score: f32,
+    /// Distance in kilometres to the trial's nearest geo-complete site,
+    /// rounded to one decimal. Present only when the request gave a
+    /// reference point (`lat`/`lon`) and the record has a location with
+    /// both coordinates; omitted from JSON otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distance_km: Option<f64>,
     /// Per-term ranking explanation.
     pub explanation: Explanation,
 }
@@ -248,7 +331,7 @@ pub enum SearchError {
 }
 
 /// Message returned when a query has no positive free-text term or phrase.
-pub const MISSING_TEXT_MESSAGE: &str = "q must include a free-text term or phrase; status:, phase: and country: filters and -negations only narrow results";
+pub const MISSING_TEXT_MESSAGE: &str = "q must include a free-text term or phrase; status:, phase:, country:, city: and state: filters and -negations only narrow results";
 
 impl fmt::Display for SearchError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -335,6 +418,21 @@ enum MetaFilter {
     /// Country, matched case-insensitively against the record's list.
     Country {
         /// Country value from the query.
+        wanted: String,
+        /// Whether the filter is negated.
+        negated: bool,
+    },
+    /// City, matched case-insensitively against any location's city.
+    City {
+        /// City value from the query.
+        wanted: String,
+        /// Whether the filter is negated.
+        negated: bool,
+    },
+    /// State or province, matched case-insensitively against any
+    /// location's state.
+    State {
+        /// State value from the query.
         wanted: String,
         /// Whether the filter is negated.
         negated: bool,
@@ -691,6 +789,7 @@ pub fn search_with_options(
         POST_FILTER_POOL,
         &state.ranking,
         expand_dictionary_with(options.expand),
+        options.geo,
     )?;
     timings.parse_ns = parse_ns;
 
@@ -730,6 +829,11 @@ pub fn search_with_options(
             ),
             None => (String::new(), None),
         };
+        let distance_km = options
+            .geo
+            .zip(value.as_ref())
+            .and_then(|(geo, value)| nearest_distance_km(value, geo.lat(), geo.lon()))
+            .map(round_distance_km);
         results.push(SearchResult {
             nct_id: meta.nct_id.clone(),
             title: meta.brief_title.clone().unwrap_or_default(),
@@ -739,6 +843,7 @@ pub fn search_with_options(
             snippet,
             brief,
             score,
+            distance_km,
             explanation,
         });
     }
@@ -900,6 +1005,17 @@ pub fn sort_results(
         SortOrder::Enrollment => results.sort_by_key(|result| {
             std::cmp::Reverse(attribute_row(state, &result.nct_id).and_then(|row| row.enrollment))
         }),
+        SortOrder::Distance => results.sort_by(|left, right| {
+            let by_distance = match (left.distance_km, right.distance_km) {
+                (Some(a), Some(b)) => a.total_cmp(&b),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            };
+            by_distance
+                .then_with(|| right.score.total_cmp(&left.score))
+                .then_with(|| left.nct_id.cmp(&right.nct_id))
+        }),
     }
     results
 }
@@ -973,6 +1089,7 @@ pub fn rank_with_ranking(
         post_pool,
         ranking,
         None,
+        None,
     )?
     .candidates)
 }
@@ -987,6 +1104,7 @@ pub fn rank_with_ranking(
 /// this request's `Arc<AppState>` snapshot: the snapshot owns the segment
 /// readers and the document-frequency cache, so a concurrent swap cannot
 /// change what this request reads.
+#[allow(clippy::too_many_arguments)] // retrieval context is flat by design.
 fn rank_candidates(
     state: &AppState,
     parsed: &browspriv_engine::Query,
@@ -995,6 +1113,7 @@ fn rank_candidates(
     post_pool: usize,
     ranking: &RankingConfig,
     expansion: Option<&ConceptDictionary>,
+    geo: Option<GeoFilter>,
 ) -> Result<Ranked, SearchError> {
     if !has_positive_text(parsed) {
         return Err(SearchError::InvalidQuery(MISSING_TEXT_MESSAGE.to_owned()));
@@ -1051,11 +1170,14 @@ fn rank_candidates(
         &state.df_cache,
     )
     .map_err(|error| SearchError::Source(error.to_string()))?;
+    // Radius in `accept`: candidates are geo-filtered before the top-k cut.
     let accept = |doc_id: u32| {
-        filters
-            .iter()
-            .all(|filter| filter_matches(state, doc_id, filter))
-            && pre_filter.is_none_or(|filter| filter.matches(&state.attributes, doc_id))
+        filters.iter().all(|f| filter_matches(state, doc_id, f))
+            && pre_filter.is_none_or(|f| f.matches(&state.attributes, doc_id))
+            && geo.is_none_or(|g| {
+                g.radius_km()
+                    .is_none_or(|r| geo_radius_matches(state, doc_id, g, r))
+            })
     };
     let config = RetrieverConfig {
         k: capacity,
@@ -1238,10 +1360,10 @@ fn segment_seed_enabled() -> bool {
 ///
 /// A positive term, a positive phrase, or a positive text-field filter
 /// (`condition:`, `intervention:`, `title:`) produces candidates. `status:`,
-/// `phase:` and `country:` filters only narrow retrieved candidates and
-/// negated clauses only exclude documents, so a query built solely from those
-/// has an empty retrieval plan and would otherwise return an empty result set
-/// that reads as "no matching trials".
+/// `phase:`, `country:`, `city:` and `state:` filters only narrow retrieved
+/// candidates and negated clauses only exclude documents, so a query built
+/// solely from those has an empty retrieval plan and would otherwise return
+/// an empty result set that reads as "no matching trials".
 fn has_positive_text(parsed: &browspriv_engine::Query) -> bool {
     parsed.clauses.iter().any(|clause| match clause {
         Clause::Term { negated, .. } => !negated,
@@ -1310,6 +1432,22 @@ fn expand_clauses(
                     wanted: value.clone(),
                     negated: *negated,
                 }),
+                QueryField::City => {
+                    if !value.trim().is_empty() {
+                        filters.push(MetaFilter::City {
+                            wanted: value.clone(),
+                            negated: *negated,
+                        });
+                    }
+                }
+                QueryField::State => {
+                    if !value.trim().is_empty() {
+                        filters.push(MetaFilter::State {
+                            wanted: value.clone(),
+                            negated: *negated,
+                        });
+                    }
+                }
             },
         }
     }
@@ -1621,6 +1759,14 @@ fn filter_matches(state: &AppState, doc_id: u32, filter: &MetaFilter) -> bool {
         MetaFilter::Country { wanted, negated } => {
             (country_matches(state, doc_id, wanted), *negated)
         }
+        MetaFilter::City { wanted, negated } => (
+            location_field_matches(state, doc_id, "city", wanted),
+            *negated,
+        ),
+        MetaFilter::State { wanted, negated } => (
+            location_field_matches(state, doc_id, "state", wanted),
+            *negated,
+        ),
     };
     matched != negated
 }
@@ -1642,6 +1788,65 @@ fn country_matches(state: &AppState, doc_id: u32, wanted: &str) -> bool {
                 .filter_map(Value::as_str)
                 .any(|country| country.eq_ignore_ascii_case(wanted))
         })
+}
+
+/// Whether any location of `doc_id`'s record has `field` equal to `wanted`
+/// (case-insensitive, trimmed). Records without `locations`, blank wanted
+/// values and blank location values never match.
+fn location_field_matches(state: &AppState, doc_id: u32, field: &str, wanted: &str) -> bool {
+    let wanted = wanted.trim();
+    if wanted.is_empty() {
+        return false;
+    }
+    let Some(raw) = state.record_by_id(doc_id).ok().flatten() else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    locations_of(&value).is_some_and(|locations| {
+        locations.iter().any(|location| {
+            location
+                .get(field)
+                .and_then(Value::as_str)
+                .is_some_and(|text| {
+                    let text = text.trim();
+                    !text.is_empty() && text.eq_ignore_ascii_case(wanted)
+                })
+        })
+    })
+}
+
+/// The `locations` array of a record, when present and an array. Older
+/// records may lack the field entirely; those read as no locations.
+fn locations_of(value: &Value) -> Option<&Vec<Value>> {
+    value.get("locations").and_then(Value::as_array)
+}
+
+/// Nearest distance in kilometres from (`lat`, `lon`) to a geo-complete
+/// location of `value` (both coordinates present), or `None` when the
+/// record has no such location.
+fn nearest_distance_km(value: &Value, lat: f64, lon: f64) -> Option<f64> {
+    locations_of(value)?
+        .iter()
+        .filter_map(|location| {
+            let site_lat = location.get("lat").and_then(Value::as_f64)?;
+            let site_lon = location.get("lon").and_then(Value::as_f64)?;
+            Some(haversine_km(lat, lon, site_lat, site_lon))
+        })
+        .min_by(f64::total_cmp)
+}
+
+/// Whether `doc_id` has a geo-complete location within `radius_km` of the
+/// reference point (unrounded haversine distance).
+fn geo_radius_matches(state: &AppState, doc_id: u32, geo: GeoFilter, radius_km: f64) -> bool {
+    let Some(raw) = state.record_by_id(doc_id).ok().flatten() else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    nearest_distance_km(&value, geo.lat(), geo.lon()).is_some_and(|d| d <= radius_km)
 }
 
 /// Re-normalizes parser phrase terms with the index analyzer.
@@ -1691,13 +1896,14 @@ fn snippet_terms(query: &browspriv_engine::Query) -> Vec<String> {
 mod tests {
     use browspriv_engine::{Bm25Params, Bm25f, InMemoryIndex};
     use browspriv_indexer::fields::Field;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::{
-        AttributeFilter, FilterMode, MISSING_TEXT_MESSAGE, POST_FILTER_POOL, SearchError,
-        SearchOptions, SexFilter, SortOrder, TOP_FEATURES, document_length, expand_dictionary_with,
-        expand_enabled_with, query_terms, rank, rank_with_ranking, search, search_with_filter,
-        search_with_options, sort_results, term_contributions,
+        AttributeFilter, FilterMode, GeoFilter, MISSING_TEXT_MESSAGE, POST_FILTER_POOL,
+        SearchError, SearchOptions, SexFilter, SortOrder, TOP_FEATURES, document_length,
+        expand_dictionary_with, expand_enabled_with, haversine_km, query_terms, rank,
+        rank_with_ranking, search, search_with_filter, search_with_options, sort_results,
+        term_contributions,
     };
     use crate::fixtures::{TEST_MODEL, state_from_docs, state_from_docs_reranked, test_state};
     use crate::ranking::RankingConfig;
@@ -1840,12 +2046,172 @@ mod tests {
         assert_eq!(canada[0].nct_id, "NCT00000002");
     }
 
+    /// Docs at known places around Ghent, all with identical searchable text
+    /// so scores tie: Ghent, Brussels, Berlin, no locations, Ghent without
+    /// a latitude.
+    fn geo_docs() -> Vec<Value> {
+        vec![
+            json!({"nct_id": "NCT00000001", "brief_title": "Breast cancer trial",
+                "locations": [{"facility": "AZ Maria Middelares", "city": "Ghent",
+                    "state": "Oost-Vlaanderen", "zip": "9000", "country": "Belgium",
+                    "lat": 51.05, "lon": 3.71667}]}),
+            json!({"nct_id": "NCT00000002", "brief_title": "Breast cancer trial",
+                "locations": [{"facility": "", "city": "Brussels",
+                    "state": "Brussels-Capital", "zip": "1000", "country": "Belgium",
+                    "lat": 50.85, "lon": 4.35}]}),
+            json!({"nct_id": "NCT00000003", "brief_title": "Breast cancer trial",
+                "locations": [{"facility": "", "city": "Berlin", "state": "",
+                    "zip": "10115", "country": "Germany", "lat": 52.52, "lon": 13.405}]}),
+            json!({"nct_id": "NCT00000004", "brief_title": "Breast cancer trial"}),
+            json!({"nct_id": "NCT00000005", "brief_title": "Breast cancer trial",
+                "locations": [{"facility": "", "city": "Ghent",
+                    "state": "Oost-Vlaanderen", "zip": "", "country": "",
+                    "lat": null, "lon": 3.71667}]}),
+        ]
+    }
+
+    fn geo_options(geo: Option<GeoFilter>) -> SearchOptions {
+        SearchOptions {
+            rerank: false,
+            expand: Some(false),
+            geo,
+        }
+    }
+
+    #[test]
+    fn haversine_matches_known_distances() {
+        assert_eq!(haversine_km(51.05, 3.71667, 51.05, 3.71667), 0.0);
+        let ghent_brussels = haversine_km(51.05, 3.71667, 50.85, 4.35);
+        assert!(
+            (46.0..=52.0).contains(&ghent_brussels),
+            "Ghent-Brussels {ghent_brussels} km"
+        );
+        // Symmetric.
+        let back = haversine_km(50.85, 4.35, 51.05, 3.71667);
+        assert!((ghent_brussels - back).abs() < 1e-9);
+        // Antimeridian: 179.9 to -179.9 at the equator is 0.2 degrees.
+        let across = haversine_km(0.0, 179.9, 0.0, -179.9);
+        assert!((10.0..=35.0).contains(&across), "antimeridian {across} km");
+    }
+
+    #[test]
+    fn city_and_state_filters_match_any_location() {
+        let (_dir, state) = state_from_docs(&geo_docs());
+        let ids = |query: &str| {
+            search(&state, query, 10)
+                .expect("search")
+                .iter()
+                .map(|r| r.nct_id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids("cancer city:ghent"),
+            ["NCT00000001", "NCT00000005"],
+            "case-insensitive city, incl. the geo-incomplete Ghent doc"
+        );
+        assert_eq!(ids("cancer CITY:Brussels"), ["NCT00000002"]);
+        assert_eq!(
+            ids("cancer state:oost-vlaanderen"),
+            ["NCT00000001", "NCT00000005"]
+        );
+        assert_eq!(ids("cancer state:Brussels-Capital"), ["NCT00000002"]);
+        assert_eq!(ids("cancer city:Berlin"), ["NCT00000003"]);
+        assert!(ids("cancer city:Paris").is_empty(), "no matching city");
+        assert!(
+            ids("cancer state:Berlin").is_empty(),
+            "blank state matches nothing"
+        );
+        // Negated city keeps the non-Ghent docs (incl. the location-less one).
+        assert_eq!(
+            ids("cancer -city:Ghent"),
+            ["NCT00000002", "NCT00000003", "NCT00000004"]
+        );
+    }
+
+    #[test]
+    fn radius_filter_keeps_only_geo_complete_sites_inside() {
+        let (_dir, state) = state_from_docs(&geo_docs());
+        let ghent = GeoFilter::new(51.05, 3.71667, Some(25.0));
+        let near = search_with_options(&state, "cancer", 10, None, geo_options(Some(ghent)))
+            .expect("search");
+        assert_eq!(
+            near.iter().map(|r| r.nct_id.as_str()).collect::<Vec<_>>(),
+            ["NCT00000001"],
+            "radius 25 km: Ghent only; geo-incomplete and far docs excluded"
+        );
+        assert_eq!(near[0].distance_km, Some(0.0));
+
+        let wide = GeoFilter::new(51.05, 3.71667, Some(100.0));
+        let both = search_with_options(&state, "cancer", 10, None, geo_options(Some(wide)))
+            .expect("search");
+        assert_eq!(both.len(), 2);
+        let brussels = both
+            .iter()
+            .find(|r| r.nct_id == "NCT00000002")
+            .expect("brussels doc");
+        let distance = brussels.distance_km.expect("distance");
+        assert!((40.0..=55.0).contains(&distance), "{distance}");
+        assert_eq!(
+            (distance * 10.0).round(),
+            distance * 10.0,
+            "distance rounded to one decimal"
+        );
+    }
+
+    #[test]
+    fn distance_present_only_with_reference_point_and_complete_site() {
+        let (_dir, state) = state_from_docs(&geo_docs());
+        let point = GeoFilter::new(51.05, 3.71667, None);
+        let results = search_with_options(&state, "cancer", 10, None, geo_options(Some(point)))
+            .expect("search");
+        assert_eq!(results.len(), 5);
+        let by_id = |id: &str| {
+            results
+                .iter()
+                .find(|r| r.nct_id == id)
+                .expect("result")
+                .distance_km
+        };
+        assert_eq!(by_id("NCT00000001"), Some(0.0));
+        assert!(by_id("NCT00000003").is_some_and(|d| d > 300.0));
+        assert_eq!(by_id("NCT00000004"), None, "no locations: no distance");
+        assert_eq!(by_id("NCT00000005"), None, "lat null: no distance");
+
+        let plain = search(&state, "cancer", 10).expect("search");
+        assert!(
+            plain.iter().all(|r| r.distance_km.is_none()),
+            "no reference point: distance omitted everywhere"
+        );
+    }
+
+    #[test]
+    fn sort_by_distance_orders_pool_with_missing_last() {
+        let (_dir, state) = state_from_docs(&geo_docs());
+        let point = GeoFilter::new(51.05, 3.71667, None);
+        let pool = search_with_options(&state, "cancer", 10, None, geo_options(Some(point)))
+            .expect("search");
+        let sorted = sort_results(&state, pool, SortOrder::Distance);
+        assert_eq!(
+            sorted.iter().map(|r| r.nct_id.as_str()).collect::<Vec<_>>(),
+            [
+                "NCT00000001",
+                "NCT00000002",
+                "NCT00000003",
+                "NCT00000004",
+                "NCT00000005"
+            ],
+            "ascending distance, distance-less last (score tie: NCT id)"
+        );
+    }
+
     #[test]
     fn filter_only_and_negation_only_queries_are_rejected() {
         let (_dir, state) = test_state();
         for query in [
             "status:RECRUITING",
             "country:India",
+            "city:Ghent",
+            "state:Oost-Vlaanderen",
             "phase:PHASE3",
             "-placebo",
             "-status:recruiting",
@@ -2275,6 +2641,7 @@ mod tests {
             POST_FILTER_POOL,
             &config,
             None,
+            None,
         )
         .expect("rank");
         let entries: Vec<&super::TermExplanation> =
@@ -2307,6 +2674,7 @@ mod tests {
             super::POST_FILTER_POOL,
             &state.ranking,
             None,
+            None,
         )
         .expect("rank");
         assert!(
@@ -2322,6 +2690,7 @@ mod tests {
             super::POST_FILTER_POOL,
             &state.ranking,
             Some(&dictionary),
+            None,
         )
         .expect("rank");
         assert_eq!(expanded.candidates.len(), 1);
@@ -2547,6 +2916,7 @@ mod tests {
         let options = SearchOptions {
             rerank: false,
             expand: None,
+            geo: None,
         };
         let plain =
             search_with_options(&state, "breast cancer", 10, None, options).expect("search");
@@ -2566,6 +2936,7 @@ mod tests {
         let options = SearchOptions {
             rerank: true,
             expand: None,
+            geo: None,
         };
         let first = search_with_options(&state, "breast cancer", 3, None, options).expect("search");
         let second =
@@ -2613,6 +2984,7 @@ mod tests {
         let options = SearchOptions {
             rerank: true,
             expand: None,
+            geo: None,
         };
         let results =
             search_with_options(&state, "breast cancer", 5, None, options).expect("search");

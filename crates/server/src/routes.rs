@@ -80,7 +80,17 @@ pub struct SearchParams {
     /// Response format (default JSON; any explicit format lifts the `k` cap
     /// to [`MAX_EXPORT_K`]).
     pub format: Option<FormatParam>,
+    /// Reference latitude in degrees (-90..=90); must be given with `lon`.
+    pub lat: Option<f64>,
+    /// Reference longitude in degrees (-180..=180); must be given with `lat`.
+    pub lon: Option<f64>,
+    /// Radius in kilometres around (`lat`, `lon`); must be given with both
+    /// and be > 0 and at most [`MAX_RADIUS_KM`].
+    pub radius_km: Option<f64>,
 }
+
+/// Maximum `radius_km` accepted by the search endpoint.
+pub const MAX_RADIUS_KM: f64 = 20_000.0;
 
 /// Query parameters of the suggest endpoint.
 #[derive(Debug, Deserialize)]
@@ -122,6 +132,8 @@ pub enum SortParam {
     StartDate,
     /// Target enrollment, largest first.
     Enrollment,
+    /// Nearest-site distance from (`lat`, `lon`), smallest first.
+    Distance,
 }
 
 impl From<SortParam> for search::SortOrder {
@@ -130,6 +142,7 @@ impl From<SortParam> for search::SortOrder {
             SortParam::Relevance => Self::Relevance,
             SortParam::StartDate => Self::StartDate,
             SortParam::Enrollment => Self::Enrollment,
+            SortParam::Distance => Self::Distance,
         }
     }
 }
@@ -524,13 +537,57 @@ async fn metrics_handler(State(shared): State<Arc<ServerState>>, headers: Header
         .into_response()
 }
 
+/// Validates the proximity parameters and builds the geo filter.
+///
+/// `lat`/`lon` come as a pair inside their ranges, `radius_km` needs the
+/// pair and a sane positive value, and sorting by distance needs a
+/// reference point. Non-numeric values never reach here: the
+/// `Query<SearchParams>` rejection answers 400 first, exactly like a
+/// non-numeric `k` or `age_years`.
+fn geo_filter(
+    lat: Option<f64>,
+    lon: Option<f64>,
+    radius_km: Option<f64>,
+    sort: Option<SortParam>,
+) -> Result<Option<search::GeoFilter>, &'static str> {
+    let has_lat = lat.is_some();
+    if has_lat != lon.is_some() {
+        return Err("lat and lon must be given together");
+    }
+    if let Some(lat) = lat
+        && (!lat.is_finite() || !(-90.0..=90.0).contains(&lat))
+    {
+        return Err("lat must be between -90 and 90");
+    }
+    if let Some(lon) = lon
+        && (!lon.is_finite() || !(-180.0..=180.0).contains(&lon))
+    {
+        return Err("lon must be between -180 and 180");
+    }
+    if radius_km.is_some() && !has_lat {
+        return Err("radius_km requires lat and lon");
+    }
+    if let Some(radius) = radius_km
+        && (!radius.is_finite() || radius <= 0.0 || radius > MAX_RADIUS_KM)
+    {
+        return Err("radius_km must be greater than 0 and at most 20000");
+    }
+    if sort == Some(SortParam::Distance) && !has_lat {
+        return Err("sort=distance requires lat and lon");
+    }
+    Ok(match (lat, lon) {
+        (Some(lat), Some(lon)) => Some(search::GeoFilter::new(lat, lon, radius_km)),
+        _ => None,
+    })
+}
+
 /// Search handler: validates the query, then serves cached or fresh results.
 ///
 /// The active index generation is cloned once at entry; the whole request,
 /// including its cache use, runs against that snapshot. `sort` reorders the
 /// returned pool after the cache (it never changes which documents are
-/// retrieved), while `rerank` and `expand` change the pool itself and are
-/// part of the cache key.
+/// retrieved), while `rerank`, `expand` and the geo filter change the pool
+/// itself and are part of the cache key.
 async fn search_handler(
     State(shared): State<Arc<ServerState>>,
     Query(params): Query<SearchParams>,
@@ -547,6 +604,11 @@ async fn search_handler(
     if query.chars().count() > MAX_QUERY_CHARS {
         return bad_request(&format!("q must be at most {MAX_QUERY_CHARS} characters"));
     }
+
+    let geo = match geo_filter(params.lat, params.lon, params.radius_km, params.sort) {
+        Ok(geo) => geo,
+        Err(message) => return bad_request(message),
+    };
 
     let rerank = params.rerank.is_some_and(Toggle::enabled);
     if rerank && state.reranker.is_none() {
@@ -566,7 +628,8 @@ async fn search_handler(
     let key = CacheKey::new(&state.index_version, &query, k)
         .with_attribute_filter(attribute_filter.map(|(filter, _)| filter))
         .with_rerank(rerank)
-        .with_expand(search::expand_enabled_with(expand));
+        .with_expand(search::expand_enabled_with(expand))
+        .with_geo(geo);
     let started = Instant::now();
 
     let results = if let Some(cached) = state.cache_get(&key) {
@@ -574,7 +637,11 @@ async fn search_handler(
         cached
     } else {
         state.metrics.cache_miss();
-        let options = search::SearchOptions { rerank, expand };
+        let options = search::SearchOptions {
+            rerank,
+            expand,
+            geo,
+        };
         match search::search_with_options(&state, &query, k, attribute_filter, options) {
             Ok(results) => {
                 let results = Arc::new(results);
