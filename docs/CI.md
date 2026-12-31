@@ -124,3 +124,8 @@ PYTHON=python3 bash scripts/make_fixture.sh && git diff --exit-code -- fixtures/
   `--significance` path imports numpy lazily). The eval step runs with
   `pipefail`, and `eval_gate.py` fails closed if a baseline collection lacks
   `ndcg@10` instead of skipping the relevance gate.
+- **Release workflow**: `.github/workflows/release.yml` is separate from CI.
+  A `v*` tag push builds the server, generates CycloneDX SBOMs (Rust, Node,
+  Python), attests the assets, and opens a draft GitHub Release; a manual
+  `workflow_dispatch` is a dry run that only uploads artifacts. See
+  [RELEASING.md](RELEASING.md).

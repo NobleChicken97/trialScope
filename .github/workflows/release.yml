@@ -1,0 +1,336 @@
+name: Release
+
+# Tag-triggered release (Roadmap 6.4 E4): pushing a `v*` tag builds the
+# server binary, generates CycloneDX SBOMs (Rust, Node, Python), creates
+# GitHub build-provenance attestations for every asset, and prepares a
+# DRAFT GitHub Release for human review. Nothing is published publicly
+# until a maintainer reviews and publishes the draft. See docs/RELEASING.md.
+#
+# Manual runs (`workflow_dispatch`) are dry runs: they build, attest, and
+# upload workflow artifacts (retained 30 days) but never create a release,
+# so the whole pipeline can be exercised without publishing anything.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: build, SBOM, attest and upload artifacts only (never creates a release). Publishing happens only on a v* tag push."
+        type: boolean
+        default: true
+
+# Least privilege at the top level; the single job below adds only the
+# writes it needs (contents for the draft release, id-token and
+# attestations for build provenance). Permissions are job-level on
+# GitHub Actions, so one job carries all three.
+permissions:
+  contents: read
+
+# Never cancel a release build mid-flight; queue runs for the same ref.
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Release ${{ github.ref_name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # VERSION is canonical (scripts/version.sh). On a tag push the tag
+      # must be exactly `v<VERSION>`; a mismatch is a release cut from the
+      # wrong tree and fails here, before anything is built.
+      - name: Resolve version and mode
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          version=$(tr -d '[:space:]' < VERSION)
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::VERSION contains '$version', not an X.Y.Z version."
+            exit 1
+          fi
+          tag="v${version}"
+          publish=false
+          if [ "$EVENT_NAME" = "push" ]; then
+            if [ "$REF_NAME" != "$tag" ]; then
+              echo "::error::Tag '$REF_NAME' does not match VERSION '$version' (expected '$tag')."
+              exit 1
+            fi
+            publish=true
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "${DRY_RUN_INPUT:-true}" = "false" ]; then
+              echo "::warning::workflow_dispatch never publishes a release, even with dry_run=false; publishing is tag-push only."
+            fi
+          fi
+          asset="browspriv-server-${version}-x86_64-unknown-linux-gnu.tar.gz"
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "asset=$asset"
+            echo "publish=$publish"
+          } >> "$GITHUB_OUTPUT"
+          echo "version=$version tag=$tag publish=$publish asset=$asset"
+
+      # All version mirrors (Cargo.toml, web/package.json,
+      # python/pyproject.toml, openapi info.version) must agree with
+      # VERSION before a release is cut; same check as the CI docs job.
+      - name: Check version mirrors
+        run: bash scripts/version.sh check
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      # Mirrors ci.yml: rustup directly, no third-party setup action. The
+      # channel comes from rust-toolchain.toml, the same pin local, CI and
+      # Docker builds use.
+      - name: Install the pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel = "\([^"]*\)"/\1/p' rust-toolchain.toml | head -n 1)
+          if [ -z "$channel" ]; then
+            echo "::error::rust-toolchain.toml has no channel pin."
+            exit 1
+          fi
+          rustup toolchain install "$channel" --profile minimal
+          cargo --version
+          rustc --version
+
+      - name: Build browspriv-server (release, locked)
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p browspriv-server
+          ls -l target/release/browspriv-server
+
+      - name: Package tarball and checksum
+        env:
+          ASSET: ${{ steps.version.outputs.asset }}
+        run: |
+          set -euo pipefail
+          stage=$(mktemp -d)
+          cp target/release/browspriv-server "$stage/"
+          cp LICENSE VERSION "$stage/"
+          if [ -f README.md ]; then cp README.md "$stage/"; fi
+          mkdir -p release-assets
+          tar -czf "release-assets/$ASSET" -C "$stage" .
+          (cd release-assets && sha256sum "$ASSET" > "$ASSET.sha256")
+          ls -l release-assets/
+          cat "release-assets/$ASSET.sha256"
+
+      # Installed from crates.io with --locked, same approach as
+      # cargo-audit/cargo-deny in ci.yml: no third-party action or
+      # prebuilt binary that can drift. Verified locally with
+      # cargo-cyclonedx 0.5.10: run at the workspace root it writes
+      # <crate>.cdx.json beside each member Cargo.toml (this workspace
+      # is virtual, so there is no root BOM). The server crate BOM is
+      # the one for the shipped binary: its metadata component is
+      # browspriv-server and its component list carries the full
+      # dependency graph, including the workspace path crates.
+      - name: Rust SBOM (cargo-cyclonedx)
+        run: |
+          set -euo pipefail
+          cargo install --locked cargo-cyclonedx
+          cargo cyclonedx --format json --spec-version 1.6
+          test -f crates/server/browspriv-server.cdx.json
+          cp crates/server/browspriv-server.cdx.json release-assets/sbom-rust.cdx.json
+          ls -l release-assets/sbom-rust.cdx.json
+
+      # cyclonedx-npm shells out to `npm ls` and fails (ELSPROBLEMS)
+      # unless the tree is installed, so `npm ci` runs first - the same
+      # install the CI web job uses. Verified locally with
+      # @cyclonedx/cyclonedx-npm 7.0.1.
+      - name: Node SBOM (cyclonedx-npm)
+        working-directory: web
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npx -y @cyclonedx/cyclonedx-npm --output-format JSON --output-file "$GITHUB_WORKSPACE/release-assets/sbom-node.cdx.json"
+          ls -l "$GITHUB_WORKSPACE/release-assets/sbom-node.cdx.json"
+
+      # Nested `-r ranker/requirements.txt` resolves relative to the
+      # requirements file, so this runs from the repo root. Verified
+      # locally with cyclonedx-bom 9.0.2.
+      - name: Python SBOM (cyclonedx-py)
+        run: |
+          set -euo pipefail
+          python -m pip install cyclonedx-bom
+          cyclonedx-py requirements python/requirements.txt --output-file release-assets/sbom-python.cdx.json
+          ls -l release-assets/sbom-python.cdx.json
+
+      # Fail closed on a malformed or empty SBOM: format must be
+      # CycloneDX, components must be non-empty, and one expected
+      # component per ecosystem must be present (browspriv-server is
+      # the Rust BOM's metadata component, not a listed component).
+      - name: Validate SBOMs
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          checks = {
+              "sbom-rust.cdx.json": "browspriv-server",
+              "sbom-node.cdx.json": "react",
+              "sbom-python.cdx.json": "lightgbm",
+          }
+          ok = True
+          for fname, expected in checks.items():
+              path = pathlib.Path("release-assets") / fname
+              try:
+                  bom = json.loads(path.read_text(encoding="utf-8"))
+              except Exception as exc:
+                  print(f"{fname}: FAIL (unreadable: {exc})")
+                  ok = False
+                  continue
+              components = bom.get("components") or []
+              names = {
+                  str(c.get("name"))
+                  for c in components
+                  if isinstance(c, dict) and c.get("name")
+              }
+              metadata_component = (bom.get("metadata") or {}).get("component") or {}
+              if metadata_component.get("name"):
+                  names.add(str(metadata_component["name"]))
+              good = (
+                  bom.get("bomFormat") == "CycloneDX"
+                  and len(components) > 0
+                  and expected in names
+              )
+              print(
+                  f"{fname}: bomFormat={bom.get('bomFormat')} "
+                  f"components={len(components)} "
+                  f"expected[{expected}]={'yes' if expected in names else 'no'} "
+                  f"-> {'ok' if good else 'FAIL'}"
+              )
+              ok = ok and good
+          sys.exit(0 if ok else 1)
+          PY
+
+      # SLSA build provenance for every asset. Needs the job-level
+      # id-token: write and attestations: write permissions above.
+      # Verify later with: gh attestation verify <file> --repo <owner>/<repo>
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            release-assets/${{ steps.version.outputs.asset }}
+            release-assets/${{ steps.version.outputs.asset }}.sha256
+            release-assets/sbom-rust.cdx.json
+            release-assets/sbom-node.cdx.json
+            release-assets/sbom-python.cdx.json
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ steps.version.outputs.version }}
+          path: |
+            release-assets/${{ steps.version.outputs.asset }}
+            release-assets/${{ steps.version.outputs.asset }}.sha256
+            release-assets/sbom-rust.cdx.json
+            release-assets/sbom-node.cdx.json
+            release-assets/sbom-python.cdx.json
+          if-no-files-found: error
+          retention-days: 30
+
+      # Release notes come from the CHANGELOG section for this version
+      # (fail closed if it is missing), plus an assets/verification
+      # footer. Extracted and tested as a standalone snippet; see
+      # docs/RELEASING.md.
+      - name: Extract release notes from CHANGELOG
+        if: steps.version.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ASSET: ${{ steps.version.outputs.asset }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 - "$VERSION" <<'PY'
+          import pathlib
+          import sys
+
+          version = sys.argv[1]
+          lines = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+          start = None
+          for i, line in enumerate(lines):
+              if line.startswith(f"## [{version}]"):
+                  start = i
+                  break
+          if start is None:
+              print(f"::error::CHANGELOG.md has no '## [{version}]' section.")
+              sys.exit(1)
+          end = len(lines)
+          for j in range(start + 1, len(lines)):
+              if lines[j].startswith("## ["):
+                  end = j
+                  break
+          block = "\n".join(lines[start:end]).rstrip() + "\n"
+          if not block.strip():
+              print(f"::error::CHANGELOG section for [{version}] is empty.")
+              sys.exit(1)
+          pathlib.Path("release-notes.md").write_text(block, encoding="utf-8")
+          print(f"extracted CHANGELOG [{version}] section ({end - start} lines)")
+          PY
+          {
+            echo ""
+            echo "## Assets"
+            echo ""
+            echo "- \`$ASSET\` - server binary (Linux x86_64), with \`LICENSE\`, \`README.md\` and \`VERSION\`"
+            echo "- \`$ASSET.sha256\` - checksum for the tarball"
+            echo "- \`sbom-rust.cdx.json\`, \`sbom-node.cdx.json\`, \`sbom-python.cdx.json\` - CycloneDX SBOMs"
+            echo ""
+            echo "Verify a download with \`sha256sum -c $ASSET.sha256\` and"
+            # Single quotes: GitHub substitutes expressions textually before
+            # bash runs, so no backslash escape is needed (or wanted) here.
+            echo '`gh attestation verify <file> --repo ${{ github.repository }}`.'
+            echo "See \`docs/RELEASING.md\` in the repository."
+          } >> release-notes.md
+          cat release-notes.md
+
+      # Draft only: a human reviews and publishes. Fails clearly if a
+      # release for this tag already exists instead of overwriting it.
+      - name: Create draft GitHub Release
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ASSET: ${{ steps.version.outputs.asset }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists; refusing to overwrite it."
+            exit 1
+          fi
+          gh release create "$TAG" \
+            --draft \
+            --title "TrialScope $VERSION" \
+            --notes-file release-notes.md \
+            "release-assets/$ASSET" \
+            "release-assets/$ASSET.sha256" \
+            release-assets/sbom-rust.cdx.json \
+            release-assets/sbom-node.cdx.json \
+            release-assets/sbom-python.cdx.json
+          echo "Draft release $TAG created (not published)."

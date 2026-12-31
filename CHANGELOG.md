@@ -8,6 +8,18 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+### Added
+
+- Release workflow (`.github/workflows/release.yml`, `docs/RELEASING.md`):
+  pushing a `v*` tag builds the server binary tarball with a sha256 file,
+  generates CycloneDX SBOMs for Rust, Node and Python (validated
+  fail-closed), creates GitHub build-provenance attestations for every asset
+  and prepares a DRAFT GitHub Release with the CHANGELOG notes; manual
+  `workflow_dispatch` runs are dry runs that attest and upload artifacts
+  without publishing. Tags remain unsigned (annotated only), attribution
+  rests on the GitHub attestations; verification with `gh attestation
+  verify` is documented.
+
 ## [1.13.0] - 2027-01-01
 
 ### Added
