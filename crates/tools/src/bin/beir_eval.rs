@@ -24,6 +24,13 @@
 //! (default 0.5) are dropped. This is the same rule the server applies, so
 //! the two paths retrieve the same terms. `--no-planner` reproduces the
 //! pre-planner runs for comparison.
+//!
+//! With `--spell`, each query's analyzed terms are passed through the same
+//! engine corrector the server uses (`browspriv_engine::spell`), with the
+//! in-memory index vocabulary and document frequencies, before scoring.
+//! Corrections are logged to stderr as `[spell] <qid> <from>-><to> ...` and
+//! counted in the summary line. This is an offline measurement of the
+//! zero-results "did you mean" path, not a change to default scoring.
 
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -34,7 +41,8 @@ use std::path::{Path, PathBuf};
 
 use browspriv_engine::planning::{self, TermPolicy};
 use browspriv_engine::{
-    AnalyzerConfig, Bm25, Bm25Params, Bm25f, InMemoryIndex, Stemmer, tokenize_with,
+    AnalyzerConfig, Bm25, Bm25Params, Bm25f, InMemoryIndex, Stemmer, VocabTerm,
+    correct_query_with_df, tokenize, tokenize_with,
 };
 
 /// Field id of the title field in a BM25F run.
@@ -57,6 +65,7 @@ struct Args {
     body_weight: f32,
     planner: bool,
     max_df_fraction: f32,
+    spell: bool,
 }
 
 /// Parses the `--analysis` flag.
@@ -93,8 +102,9 @@ fn parse_analysis(value: &str) -> Result<AnalyzerConfig, String> {
 }
 
 /// Parses `--flag value` pairs; every flag is required except `--k1`,
-/// `--b`, `--hits`, `--analysis`, `--bm25f`, `--title-weight` and
-/// `--body-weight`.
+/// `--b`, `--hits`, `--analysis`, `--bm25f`, `--title-weight`,
+/// `--body-weight`, `--no-planner` and `--spell`.
+#[allow(clippy::too_many_lines)] // One linear flag loop; splitting it hides the parse order.
 fn parse_args() -> Result<Args, String> {
     let mut corpus = None;
     let mut queries = None;
@@ -108,6 +118,7 @@ fn parse_args() -> Result<Args, String> {
     let mut body_weight = 1.0_f32;
     let mut planner = true;
     let mut max_df_fraction = planning::DEFAULT_MAX_DF_FRACTION;
+    let mut spell = false;
 
     let mut it = env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -117,6 +128,10 @@ fn parse_args() -> Result<Args, String> {
         }
         if flag == "--no-planner" {
             planner = false;
+            continue;
+        }
+        if flag == "--spell" {
+            spell = true;
             continue;
         }
         let value = it
@@ -197,6 +212,7 @@ fn parse_args() -> Result<Args, String> {
         body_weight,
         planner,
         max_df_fraction,
+        spell,
     })
 }
 
@@ -363,10 +379,61 @@ fn build_index(
     Ok((index, ids))
 }
 
+/// Builds the spell vocabulary from the in-memory index: every analyzed
+/// term with its document frequency, in the index's sorted term order.
+fn build_spell_vocab(index: &InMemoryIndex) -> Vec<VocabTerm> {
+    index
+        .terms()
+        .map(|term| VocabTerm {
+            term: term.to_owned(),
+            doc_freq: u32::try_from(index.document_frequency(term)).unwrap_or(u32::MAX),
+        })
+        .collect()
+}
+
+/// Applies the spell corrector to one query's analyzed terms.
+///
+/// Correction runs in analyzed space: the corrected query is the analyzed
+/// terms joined by spaces, and its tokens are already analyzed index terms,
+/// so base tokenization recovers them exactly (re-running the analyzer
+/// would stem a second time). Returns the terms to score and the number of
+/// fixes applied; each fix is logged to stderr.
+fn spell_terms(
+    index: &InMemoryIndex,
+    spell_vocab: &[VocabTerm],
+    query_id: &str,
+    analysed_terms: &[String],
+) -> (Vec<String>, usize) {
+    let analysed = analysed_terms.join(" ");
+    let df = |term: &str| -> Option<u32> {
+        let freq = index.document_frequency(term);
+        (freq > 0).then(|| u32::try_from(freq).unwrap_or(u32::MAX))
+    };
+    match correct_query_with_df(&analysed, spell_vocab, &df) {
+        Some(correction) => {
+            for fix in &correction.corrections {
+                eprintln!(
+                    "[spell] {query_id} {}->{} distance={} doc_freq={}",
+                    fix.from, fix.to, fix.distance, fix.doc_freq
+                );
+            }
+            let fixes = correction.corrections.len();
+            (
+                tokenize(&correction.corrected_query)
+                    .into_iter()
+                    .map(|token| token.term.into_owned())
+                    .collect(),
+                fixes,
+            )
+        }
+        None => (analysed_terms.to_vec(), 0),
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args = parse_args().map_err(|message| {
         format!(
-            "{message}\nusage: beir_eval --corpus FILE --queries FILE --out FILE [--k1 F] [--b F] [--hits N] [--analysis none|stop|light|porter|stop+light|stop+porter] [--bm25f] [--title-weight F] [--body-weight F] [--max-df-fraction F] [--no-planner]"
+            "{message}\nusage: beir_eval --corpus FILE --queries FILE --out FILE [--k1 F] [--b F] [--hits N] [--analysis none|stop|light|porter|stop+light|stop+porter] [--bm25f] [--title-weight F] [--body-weight F] [--max-df-fraction F] [--no-planner] [--spell]"
         )
     })?;
 
@@ -393,8 +460,27 @@ fn main() -> Result<(), Box<dyn Error>> {
         TermPolicy::NONE
     };
 
+    // Built once when `--spell` is on, in analyzed term space.
+    let spell_vocab: Vec<VocabTerm> = if args.spell {
+        build_spell_vocab(&index)
+    } else {
+        Vec::new()
+    };
+    let mut spell_corrected_queries = 0_usize;
+    let mut spell_corrections = 0_usize;
+
     for query in &queries {
-        let terms = distinct_terms(&query.text, args.analysis);
+        let analysed_terms = distinct_terms(&query.text, args.analysis);
+        let terms = if args.spell {
+            let (terms, fixes) = spell_terms(&index, &spell_vocab, &query.id, &analysed_terms);
+            if fixes > 0 {
+                spell_corrected_queries += 1;
+                spell_corrections += fixes;
+            }
+            terms
+        } else {
+            analysed_terms
+        };
         let terms = planned_terms(&index, &terms, args.bm25f, policy);
         if terms.is_empty() {
             empty_queries += 1;
@@ -425,7 +511,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     out.flush()?;
 
     eprintln!(
-        "{}: {} docs, {} queries ({} with no hits), {} run lines, k1={} b={} analysis={:?}{}",
+        "{}: {} docs, {} queries ({} with no hits), {} run lines, k1={} b={} analysis={:?}{}{}",
         args.out.display(),
         index.doc_count(),
         queries.len(),
@@ -438,6 +524,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             format!(
                 " bm25f title_weight={} body_weight={}",
                 args.title_weight, args.body_weight
+            )
+        } else {
+            String::new()
+        },
+        if args.spell {
+            format!(
+                " spell corrected_queries={spell_corrected_queries} corrections={spell_corrections}"
             )
         } else {
             String::new()

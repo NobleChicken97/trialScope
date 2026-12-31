@@ -54,6 +54,7 @@ pub mod segment;
 pub mod segment_index;
 pub mod segment_reader;
 pub mod source;
+pub mod spell;
 pub mod tokenizer;
 
 #[cfg(test)]
@@ -125,6 +126,11 @@ pub use source::{
     CursorStats, DfCache, DfCacheStats, FIELD_SLOTS, PostingsSource, SegmentedSource, SourceError,
     TermContribution, TermCursor,
 };
+
+/// Zero-results "did you mean" correction over index vocabulary.
+///
+/// See [`spell`] for the eligibility rules, distance thresholds and ranking.
+pub use spell::{Correction, TokenFix, VocabTerm, correct_query, correct_query_with_df};
 
 /// The served BM25F Block-Max WAND retriever.
 ///

@@ -64,6 +64,10 @@ const REQUIRED_PROPERTIES: &[(&str, &[&str])] = &[
     ),
     ("CriterionExplanation", &["line", "text", "kind"]),
     ("MatchGroupEntry", &["explanation", "safety"]),
+    (
+        "SearchResponse",
+        &["results", "took_ms", "safety", "did_you_mean"],
+    ),
     ("SuggestResponse", &["suggestions", "took_ms", "safety"]),
     ("Suggestion", &["term", "source", "doc_freq"]),
     (

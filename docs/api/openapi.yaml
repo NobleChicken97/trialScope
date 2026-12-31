@@ -773,6 +773,37 @@ components:
           description: Wall-clock time spent on the request, in milliseconds.
         safety:
           $ref: '#/components/schemas/Safety'
+        did_you_mean:
+          type: object
+          description: Optional correction offered only when the search returned no results and a correction exists. Results are never rewritten with it; retry with corrected_query to use it.
+          required: [corrected_query, corrections]
+          properties:
+            corrected_query:
+              type: string
+              description: The query with corrected tokens substituted.
+            corrections:
+              type: array
+              description: The token fixes applied, in first-appearance order (at most three).
+              items:
+                type: object
+                required: [from, to, distance, doc_freq]
+                properties:
+                  from:
+                    type: string
+                    description: The out-of-vocabulary term as parsed from the query.
+                  to:
+                    type: string
+                    description: The in-vocabulary replacement term.
+                  distance:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                    description: Edit distance between from and to.
+                  doc_freq:
+                    type: integer
+                    format: int64
+                    minimum: 2
+                    description: Document frequency of the replacement term.
 
     SearchResult:
       type: object

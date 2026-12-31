@@ -211,6 +211,11 @@ pub struct SearchResponse {
     pub took_ms: u64,
     /// Safety statement.
     pub safety: &'static str,
+    /// Optional "did you mean" correction. Present only when the search
+    /// returned no results and a correction exists; results are never
+    /// rewritten with it. Omitted from clean responses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub did_you_mean: Option<crate::spell::DidYouMean>,
 }
 
 /// Suggest response body.
@@ -598,12 +603,23 @@ async fn search_handler(
         )),
     };
 
+    // "Did you mean" runs only on the zero-results path and only for the
+    // JSON response: the cache stores results only, so the correction is
+    // computed after the cache lookup (hit or miss) and never changes the
+    // cache key. CSV/TREC exports are unchanged.
+    let did_you_mean = if format == FormatParam::Json && results.is_empty() {
+        crate::spell::did_you_mean(&state, &query)
+    } else {
+        None
+    };
+
     let took_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     match format {
         FormatParam::Json => Json(SearchResponse {
             results: SearchResults(results),
             took_ms,
             safety: SAFETY_STATEMENT,
+            did_you_mean,
         })
         .into_response(),
         FormatParam::Csv => (
@@ -1514,6 +1530,58 @@ mod tests {
             let (status, _) = get(&app, uri).await;
             assert_eq!(status, StatusCode::OK, "{uri}");
         }
+    }
+
+    #[tokio::test]
+    async fn zero_result_typo_search_offers_did_you_mean() {
+        // The tiny fixture carries `breast` in two trials, meeting the
+        // candidate minimum document frequency of 2.
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+
+        let (status, body) = get(&app, "/api/v1/search?q=breasr").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let value: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+        assert_eq!(value["results"], serde_json::json!([]), "{body}");
+        assert_eq!(
+            value["did_you_mean"]["corrected_query"],
+            serde_json::json!("breast"),
+            "{body}"
+        );
+        assert_eq!(
+            value["did_you_mean"]["corrections"],
+            serde_json::json!([{"from": "breasr", "to": "breast", "distance": 1, "doc_freq": 2}]),
+            "{body}"
+        );
+
+        // A second identical request (served from the result cache) gets
+        // the same correction: it is computed after the cache, not stored.
+        let (status, cached) = get(&app, "/api/v1/search?q=breasr").await;
+        assert_eq!(status, StatusCode::OK, "{cached}");
+        let cached: serde_json::Value = serde_json::from_str(&cached).expect("JSON");
+        assert_eq!(cached["results"], serde_json::json!([]), "{cached}");
+        assert_eq!(
+            cached["did_you_mean"]["corrected_query"],
+            serde_json::json!("breast"),
+            "{cached}"
+        );
+
+        // A clean query with results never carries the field.
+        let (status, body) = get(&app, "/api/v1/search?q=breast").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let value: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+        assert!(
+            value["results"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty()),
+            "{body}"
+        );
+        assert!(value.get("did_you_mean").is_none(), "{body}");
+
+        // The export formats carry no correction either.
+        let (status, body) = get(&app, "/api/v1/search?q=breasr&format=csv").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(!body.contains("did_you_mean"), "{body}");
     }
 
     #[tokio::test]

@@ -16,9 +16,10 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use browspriv_eligibility::RuleSet;
+use browspriv_engine::VocabTerm;
 use browspriv_engine::rerank::{self, Model};
 use browspriv_engine::segment_index::SegmentIndex;
 use browspriv_engine::source::DfCache;
@@ -236,6 +237,13 @@ pub struct AppState {
     /// fresh one. It holds public index terms only, in memory, and is never
     /// logged.
     pub df_cache: DfCache,
+    /// Spell-correction vocabulary, built lazily once per index generation.
+    ///
+    /// A hot swap installs a whole new `AppState` (see [`crate::swap`]), so
+    /// the fresh `OnceLock` rebuilds the vocabulary for the new index on
+    /// the first zero-result query; a rollback reuses the retained
+    /// generation, vocabulary included. See [`crate::spell`].
+    spell_vocab_cache: OnceLock<Vec<VocabTerm>>,
     /// Query result cache, tied to the index version through [`CacheKey`].
     cache: Mutex<QueryCache>,
 }
@@ -520,6 +528,7 @@ impl AppState {
             term_count,
             metrics,
             df_cache,
+            spell_vocab_cache: OnceLock::new(),
             cache: Mutex::new(QueryCache::new(CACHE_MAX_BYTES)),
         })
     }
@@ -569,6 +578,15 @@ impl AppState {
     pub fn cache_put(&self, key: CacheKey, results: Arc<Vec<SearchResult>>) {
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         cache.put(key, results);
+    }
+
+    /// The spell-correction vocabulary for this index generation, built on
+    /// first use and then cached for the life of this state (see
+    /// [`crate::spell`]).
+    #[must_use]
+    pub fn spell_vocab(&self) -> &Vec<VocabTerm> {
+        self.spell_vocab_cache
+            .get_or_init(|| crate::spell::build_vocab(self))
     }
 
     /// Number of cached result sets (test helper).

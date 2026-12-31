@@ -29,6 +29,7 @@ pub mod routes;
 pub mod rules;
 pub mod search;
 pub mod snippet;
+pub mod spell;
 pub mod state;
 pub mod suggest;
 pub mod swap;
