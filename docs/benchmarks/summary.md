@@ -249,6 +249,37 @@ formula: at Lucene's own query weighting our engine is still 0.0164 (0.9/0.4)
 and 0.0302 (1.2/0.75) behind on nDCG@10. Any headline that quotes 0.4349
 without that sentence overclaims the engine.
 
+## Typo tolerance (D4, measured 2026-12-31)
+
+Server-side zero-result "did you mean" correction (index vocabulary, edit
+distance 1 for tokens up to 6 characters, 2 for longer, min doc_freq 2, at
+most 3 fixes, negations/phrases/field filters untouched; results are never
+rewritten). Measured on the judged fixtures with `beir_eval --spell` and
+`scripts/make_typo_queries.py --seed 42` (one seeded edit per query):
+
+| Fixture | Queries (typoed) | Clean nDCG@10 | Typo nDCG@10 | Typo + spell nDCG@10 | Queries with no hits clean/typo/spell | Corrected queries | Top-1 accuracy |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| nfcorpus | 69 (49) | 0.3532 | 0.2435 | 0.3019 | 10 / 27 / 14 | 41 | 27/37 (0.73) |
+| scifact | 50 (50) | 0.9226 | 0.8775 | 0.9152 | 0 / 0 / 0 | 35 | 28/35 (0.80) |
+
+Clean runs with and without the `--spell` build are byte-identical (no
+regression on clean queries). The offline tool corrects in analysed
+(stemmed) term space; the server corrects raw tokens against the live index
+vocabulary. Top-1 accuracy excludes four nfcorpus queries the injector left
+unchanged. v1 corrects only zero-result queries; a multi-term query with one
+typo that still returns results is deliberately not corrected. Reproduce:
+
+```sh
+cargo build --release -p browspriv-tools --bin beir_eval
+.venv/bin/python scripts/make_typo_queries.py --queries fixtures/judged/nfcorpus/queries.jsonl \
+  --corpus fixtures/judged/nfcorpus/corpus.jsonl --out /tmp/nfcorpus_typo.jsonl --seed 42
+./target/release/beir_eval --corpus fixtures/judged/nfcorpus/corpus.jsonl \
+  --queries /tmp/nfcorpus_typo.jsonl --out /tmp/nfcorpus_typo.run \
+  --k1 0.9 --b 0.4 --hits 1000 --analysis porter --spell
+PYTHONPATH=python .venv/bin/python -m eval.cli --run /tmp/nfcorpus_typo.run \
+  --qrels fixtures/judged/nfcorpus/qrels.tsv --qrels-format beir --metrics ndcg@10
+```
+
 ## Hosting
 
 Hosting was paused on 2026-12-28 when cloud credits expired; monthly cost of

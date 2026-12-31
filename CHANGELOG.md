@@ -8,6 +8,22 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+### Added
+
+- Search results can be compared side by side (up to three): compare
+  checkboxes on the brief cards and compact table, a compare bar with
+  removable chips, a transposed comparison table built from the result
+  briefs (no score or winner column; parser counts labelled as such) and a
+  print-only comparison that carries the same safety and authority text as
+  the printable eligibility summary. Compare ids ride in the search fragment
+  (`c=…`) without re-running the search when toggled.
+- Typo tolerance on zero-result searches: a JSON search with no results now
+  returns an additive `did_you_mean` (`corrected_query` plus per-token fixes)
+  computed from the index vocabulary; results are never rewritten. Measured
+  on the judged fixtures: nfcorpus nDCG@10 0.2435 typoed → 0.3019 corrected
+  (clean 0.3532), scifact 0.8775 → 0.9152 (clean 0.9226), clean runs
+  unchanged; see `docs/benchmarks/summary.md` ("Typo tolerance").
+
 ## [1.11.0] - 2026-12-30
 
 ### Added
