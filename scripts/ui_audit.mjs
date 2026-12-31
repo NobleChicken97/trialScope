@@ -2026,6 +2026,58 @@ function stateList() {
       },
     },
     {
+      slug: 'saved-searches',
+      route: '/search#q=diabetes',
+      state: 'saved-searches',
+      needsApi: true,
+      setup: async () => {
+        const seen = await searchReady()
+        if (seen.startsWith('error:')) return { apiSkip: true, detail: seen }
+        if (seen !== 'results') return { apiSkip: true, detail: `search results did not appear (${seen || 'timeout'})` }
+        // Open the disclosure first: the save button sits inside it, so it
+        // is only reachable (and only "shown") once the panel is open.
+        const opened = await evaluate(`(() => {
+          const summary = document.querySelector('.saved-searches summary');
+          if (!summary) return false;
+          summary.scrollIntoView({ block: 'center' });
+          summary.click();
+          return true;
+        })()`)
+        if (!opened) return { fail: 'Saved searches summary not found' }
+        const panelOpen = await waitUntil(
+          async () => await evaluate(`!!document.querySelector('.saved-searches[open]')`),
+          3000,
+          100,
+        )
+        if (!panelOpen) return { fail: 'Saved searches panel did not open' }
+        let saved = await evaluate(`window.__uiAuditHelpers.clickText('Save current search')`)
+        if (!saved) {
+          saved = await evaluate(`(() => {
+            const button = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Save current search' && !b.disabled);
+            if (!button) return false;
+            button.click();
+            return true;
+          })()`)
+        }
+        if (!saved) return { fail: 'Save current search button not found or disabled' }
+        const listed = await waitUntil(
+          async () =>
+            await evaluate(`(() => {
+              const row = document.querySelector('.saved-searches__row');
+              if (!row) return false;
+              const buttons = [...row.querySelectorAll('button')].map((b) => b.textContent.trim());
+              return buttons.includes('Restore') && buttons.includes('Delete');
+            })()`),
+          3000,
+          100,
+        )
+        if (!listed) return { fail: 'saved search row with Restore and Delete did not appear' }
+        await evaluate(`document.querySelector('.saved-searches')?.scrollIntoView({ block: 'start' })`)
+        await sleep(150)
+        return null
+      },
+    },
+    {
       slug: 'search-compare',
       route: '/search#q=diabetes',
       state: 'search-compare',

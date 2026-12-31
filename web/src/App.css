@@ -597,6 +597,88 @@ button.ranking-explanation__toggle[aria-expanded='true'] {
   color: var(--color-text);
   box-shadow: inset 0 -2px 0 var(--color-accent);
 }
+/* Saved searches: a disclosure in the results toolbar (between the result
+   view and export rows), following the advanced-options disclosure. The
+   panel is a grid, so the closed state needs the explicit hide below or
+   the author display would beat the UA rule for a closed <details>. */
+.saved-searches {
+  margin-top: var(--space-3);
+  max-width: 100%;
+}
+.saved-searches summary {
+  display: flex;
+  align-items: center;
+  min-height: 1.5rem;
+  cursor: pointer;
+  user-select: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  font-weight: var(--weight-medium);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-label);
+  color: var(--color-text-muted);
+}
+.saved-searches:not([open]) > :not(summary) {
+  display: none;
+}
+.saved-searches__panel {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  max-width: 100%;
+}
+.saved-searches__hint,
+.saved-searches__empty,
+.saved-searches__status {
+  margin: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.saved-searches__button {
+  min-height: 1.5rem;
+  padding: 0.3rem 0.55rem;
+  background: transparent;
+  border: var(--border-hairline);
+  border-radius: var(--radius-control);
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-label);
+  font-weight: var(--weight-medium);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.saved-searches__button:hover:not(:disabled) {
+  background: var(--color-surface-2);
+  border-color: var(--color-border-strong);
+  color: var(--color-text);
+}
+.saved-searches__list {
+  display: grid;
+  gap: var(--space-2);
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.saved-searches__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+}
+.saved-searches__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--color-text);
+  font-weight: var(--weight-semibold);
+}
+.saved-searches__meta {
+  color: var(--color-text-muted);
+  font-size: var(--text-small);
+}
 /* Compact results: one ruled table that scrolls inside its own region. The
    region takes focus so the arrow keys can scroll it at any width. */
 .compact-results__hint {
@@ -5153,6 +5235,7 @@ details[open] > summary::after {
 .results-header__sort,
 .theme-toggle,
 .export-button,
+.saved-searches__button,
 .secondary-button,
 .match-form .secondary-button,
 .extracted-table .secondary-button,

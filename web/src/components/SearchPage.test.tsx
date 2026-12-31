@@ -6,10 +6,11 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { expectNoA11yViolations } from '../test/a11y'
 import { SAFETY, mockApi, searchResponse } from '../test/helpers'
 import { navigate } from '../lib/router'
+import { SAVED_SEARCHES_KEY } from '../lib/savedSearches'
 import { SearchPage } from './SearchPage'
 
 describe('SearchPage', () => {
@@ -1153,5 +1154,329 @@ describe('SearchPage trial comparison', () => {
     )
     expect(container.textContent).not.toContain('unavailable in these results')
     expect(screen.getByText('Compare (1/3)')).toBeInTheDocument()
+  })
+})
+
+describe('SearchPage saved searches', () => {
+  beforeEach(() => {
+    // Clear everything, not just the saved-search key: an earlier test in
+    // this file leaves the compact result view in storage, which renders
+    // trial titles as table buttons instead of brief-card headings.
+    window.localStorage.clear()
+  })
+
+  afterEach(() => {
+    window.localStorage.removeItem(SAVED_SEARCHES_KEY)
+  })
+
+  const lastSearchParams = (fetchMock: ReturnType<typeof mockApi>) => {
+    const calls = fetchMock.mock.calls
+      .map(([input]) => String(input))
+      .filter((url) => url.includes('/api/v1/search'))
+    return new URL(calls[calls.length - 1]).searchParams
+  }
+
+  /** Opens the saved-searches disclosure, as a reader would. */
+  async function openSavedSearches(
+    user: ReturnType<typeof userEvent.setup>,
+  ) {
+    await user.click(screen.getByText(/Saved searches \(\d+\)/))
+  }
+
+  /** The saved-searches list element, for row-scoped queries. */
+  function savedList(container: HTMLElement): HTMLElement {
+    const list = container.querySelector('.saved-searches__list')
+    expect(list).not.toBeNull()
+    return list as HTMLElement
+  }
+
+  it('saves the current search to this device and lists it', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    const { container } = render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
+
+    await openSavedSearches(user)
+    // No search has been run yet, so there is nothing to save.
+    expect(
+      screen.getByRole('button', { name: 'Save current search' }),
+    ).toBeDisabled()
+    expect(screen.getByText(/No saved searches yet/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/Saved only in this browser on this device/),
+    ).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByRole('heading', { name: /example therapy/i })
+
+    const saveButton = screen.getByRole('button', {
+      name: 'Save current search',
+    })
+    expect(saveButton).toBeEnabled()
+    await user.click(saveButton)
+
+    expect(screen.getByText(/Saved searches \(1\)/)).toBeInTheDocument()
+    expect(screen.getByText('Saved search: diabetes')).toBeInTheDocument()
+    const list = savedList(container)
+    expect(within(list).getByText('diabetes')).toBeInTheDocument()
+    expect(
+      within(list).getByText(/No filters · Saved \d{4}-\d{2}-\d{2}/),
+    ).toBeInTheDocument()
+    expect(
+      within(list).getByRole('button', { name: 'Restore diabetes' }),
+    ).toBeInTheDocument()
+    expect(
+      within(list).getByRole('button', { name: 'Delete diabetes' }),
+    ).toBeInTheDocument()
+
+    const raw = window.localStorage.getItem(SAVED_SEARCHES_KEY) ?? ''
+    const stored = JSON.parse(raw) as Array<Record<string, unknown>>
+    expect(stored).toHaveLength(1)
+    expect(Object.keys(stored[0]).sort()).toEqual([
+      'id',
+      'name',
+      'params',
+      'savedAt',
+    ])
+    expect(stored[0].params).toContain('q=diabetes')
+    expect(raw.toLowerCase()).not.toContain('profile')
+    expect(raw.toLowerCase()).not.toContain('notes')
+
+    await expectNoA11yViolations(container)
+  })
+
+  it('restores the input, filters, request and hash of a saved search', async () => {
+    const fetchMock = mockApi()
+    const user = userEvent.setup()
+    window.history.replaceState(
+      null,
+      '',
+      '/search#q=diabetes&status=RECRUITING&age_years=40&sex=female',
+    )
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByRole('heading', { name: /example therapy/i })
+    expect(screen.getByLabelText('Status')).toHaveValue('RECRUITING')
+
+    await openSavedSearches(user)
+    await user.click(
+      screen.getByRole('button', { name: 'Save current search' }),
+    )
+    expect(screen.getByText(/Saved searches \(1\)/)).toBeInTheDocument()
+
+    // Move away: clear every filter and search for something else.
+    await user.selectOptions(screen.getByLabelText('Status'), '')
+    await user.clear(screen.getByLabelText('Age (years)'))
+    await user.selectOptions(screen.getByLabelText('Sex'), '')
+    const input = screen.getByLabelText('Search clinical trials')
+    await user.clear(input)
+    await user.type(input, 'asthma')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await waitFor(() =>
+      expect(lastSearchParams(fetchMock).get('q')).toContain('asthma'),
+    )
+    expect(screen.getByLabelText('Status')).toHaveValue('')
+    expect(screen.getByLabelText('Age (years)')).toHaveValue(null)
+
+    await user.click(
+      screen.getByRole('button', { name: 'Restore diabetes' }),
+    )
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('Search clinical trials')).toHaveValue(
+        'diabetes',
+      ),
+    )
+    expect(screen.getByLabelText('Status')).toHaveValue('RECRUITING')
+    expect(screen.getByLabelText('Age (years)')).toHaveValue(40)
+    expect(screen.getByLabelText('Sex')).toHaveValue('female')
+
+    await waitFor(() => {
+      const params = lastSearchParams(fetchMock)
+      expect(params.get('q')).toContain('diabetes')
+      expect(params.get('q')).toContain('status:RECRUITING')
+      expect(params.get('age_years')).toBe('40')
+      expect(params.get('sex')).toBe('female')
+    })
+
+    // The debounced URL writer carries the restored state into the hash.
+    await waitFor(
+      () => {
+        const params = new URLSearchParams(window.location.hash.slice(1))
+        expect(params.get('q')).toBe('diabetes')
+        expect(params.get('status')).toBe('RECRUITING')
+        expect(params.get('age_years')).toBe('40')
+        expect(params.get('sex')).toBe('female')
+      },
+      { timeout: 3000 },
+    )
+  })
+
+  it('restores the compare picks of a saved search', async () => {
+    const baseResult = searchResponse.results[0]
+    const twoResponse = {
+      ...searchResponse,
+      results: [
+        {
+          ...baseResult,
+          nct_id: 'NCT01234567',
+          title: 'First saved compare trial',
+        },
+        {
+          ...baseResult,
+          nct_id: 'NCT02345678',
+          title: 'Second saved compare trial',
+        },
+      ],
+    }
+    mockApi({ search: twoResponse })
+    const user = userEvent.setup()
+    window.history.replaceState(
+      null,
+      '',
+      '/search#q=diabetes&c=NCT01234567,NCT02345678',
+    )
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByRole('checkbox', { name: 'Compare NCT01234567' })
+    expect(screen.getByText('Compare (2/3)')).toBeInTheDocument()
+
+    await openSavedSearches(user)
+    await user.click(
+      screen.getByRole('button', { name: 'Save current search' }),
+    )
+
+    const compareBar = screen.getByRole('group', {
+      name: 'Compare selected trials',
+    })
+    await user.click(within(compareBar).getByRole('button', { name: 'Clear' }))
+    expect(screen.getByText('Compare (0/3)')).toBeInTheDocument()
+
+    const input = screen.getByLabelText('Search clinical trials')
+    await user.clear(input)
+    await user.type(input, 'asthma')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByRole('heading', {
+      name: 'First saved compare trial',
+    })
+    expect(screen.getByText('Compare (0/3)')).toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole('button', { name: 'Restore diabetes' }),
+    )
+
+    await waitFor(() =>
+      expect(screen.getByText('Compare (2/3)')).toBeInTheDocument(),
+    )
+    expect(
+      screen.getByRole('checkbox', { name: 'Compare NCT01234567' }),
+    ).toBeChecked()
+    expect(
+      screen.getByRole('checkbox', { name: 'Compare NCT02345678' }),
+    ).toBeChecked()
+  })
+
+  it('deletes one saved search and clears the rest', async () => {
+    mockApi()
+    const user = userEvent.setup()
+    const { container } = render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
+
+    await openSavedSearches(user)
+    await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByRole('heading', { name: /example therapy/i })
+    await user.click(
+      screen.getByRole('button', { name: 'Save current search' }),
+    )
+
+    const input = screen.getByLabelText('Search clinical trials')
+    await user.clear(input)
+    await user.type(input, 'asthma')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save current search' }),
+    )
+
+    expect(screen.getByText(/Saved searches \(2\)/)).toBeInTheDocument()
+    const rows = within(savedList(container)).getAllByRole('listitem')
+    expect(rows).toHaveLength(2)
+    // Newest first: the asthma search leads.
+    expect(within(rows[0]).getByText('asthma')).toBeInTheDocument()
+    expect(within(rows[1]).getByText('diabetes')).toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole('button', { name: 'Delete asthma' }),
+    )
+    expect(screen.getByText(/Saved searches \(1\)/)).toBeInTheDocument()
+    expect(
+      screen.getByText('Deleted saved search: asthma'),
+    ).toBeInTheDocument()
+    expect(within(savedList(container)).getByText('diabetes')).toBeInTheDocument()
+    expect(
+      within(savedList(container)).queryByText('asthma'),
+    ).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Clear all' }))
+    expect(screen.getByText(/Saved searches \(0\)/)).toBeInTheDocument()
+    expect(screen.getByText(/No saved searches yet/)).toBeInTheDocument()
+    expect(
+      JSON.parse(window.localStorage.getItem(SAVED_SEARCHES_KEY) ?? '[]'),
+    ).toEqual([])
+  })
+
+  it('still saves in-session when storage throws', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('storage disabled')
+    })
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('storage disabled')
+    })
+    mockApi()
+    const user = userEvent.setup()
+    const { container } = render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
+    await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByRole('heading', { name: /example therapy/i })
+
+    await openSavedSearches(user)
+    await user.click(
+      screen.getByRole('button', { name: 'Save current search' }),
+    )
+
+    expect(screen.getByText(/Saved searches \(1\)/)).toBeInTheDocument()
+    expect(screen.getByText('Saved search: diabetes')).toBeInTheDocument()
+    expect(
+      within(savedList(container)).getByText('diabetes'),
+    ).toBeInTheDocument()
   })
 })

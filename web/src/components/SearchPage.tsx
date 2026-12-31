@@ -33,6 +33,7 @@ import { PrintableComparison } from './PrintableComparison'
 import { ResultCard } from './ResultCard'
 import { ResultsHeader } from './ResultsHeader'
 import { ResultsSkeleton } from './ResultsSkeleton'
+import { SavedSearches } from './SavedSearches'
 import { SearchBar } from './SearchBar'
 import { TrialComparison } from './TrialComparison'
 /** Search options carried in the URL beside the query and filters. */
@@ -300,6 +301,20 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
     setCompareIds([])
     setComparing(false)
   }, [])
+  /** Restores a saved search on this device: its query, filters and options
+   *  run as a fresh search, its compare picks are reselected (not opened),
+   *  and the debounced URL writer carries the restored state into the
+   *  fragment. No synthetic hashchange is fired. */
+  const restoreSavedSearch = useCallback(
+    (state: SearchUrlState) => {
+      setCompareIds(state.compare)
+      setComparing(false)
+      setRestoreKey((key) => key + 1)
+      if (state.query.trim() !== '') setFiltersOverride(false)
+      void runSearch(state.query, state.filters, optionsOf(state))
+    },
+    [runSearch],
+  )
   // A response (or a chip removal) that leaves fewer than two selected
   // trials available ends the comparison, instead of resurrecting the
   // table when a later pick brings the count back to two.
@@ -521,6 +536,10 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
                 </button>
               </div>
             </div>
+            <SavedSearches
+              state={{ query, filters, ...options, compare: compareIds }}
+              onRestore={restoreSavedSearch}
+            />
             <div className="export-actions" role="group" aria-label="Export results">
               <span className="mono-label export-label">Export</span>
               {EXPORT_FORMATS.map((format) => (

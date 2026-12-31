@@ -300,6 +300,37 @@ describe('prerendered shells', () => {
     expect(errors).not.toHaveBeenCalled()
   })
 
+  it('hydrates the search shell with saved searches on this device', async () => {
+    window.localStorage.setItem(
+      'trialscope-saved-searches',
+      JSON.stringify([
+        {
+          id: 'seed-1',
+          name: 'diabetes',
+          params: 'q=diabetes&status=RECRUITING',
+          savedAt: Date.UTC(2025, 0, 1),
+        },
+      ]),
+    )
+    window.history.replaceState(null, '', '/')
+    const { container: element, shellNode } = placeShell('/')
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await hydrateShell(element)
+
+    // The shell (rendered with the empty server snapshot) is adopted, then
+    // the device's saved list replaces the count after hydration.
+    expect(element.firstElementChild).toBe(shellNode)
+    expect(
+      await within(element).findByText(/Saved searches \(1\)/),
+    ).toBeInTheDocument()
+    const row = element.querySelector('.saved-searches__row')
+    expect(row?.textContent).toContain('diabetes')
+    expect(row?.textContent).toContain('1 filter')
+    expect(row?.textContent).toContain('2025-01-01')
+    expect(errors).not.toHaveBeenCalled()
+  })
+
   it('hydrates a desktop-width visit and opens the filter rail after hydration', async () => {
     stubMatchMedia((query) => query === '(min-width: 1024px)')
     window.history.replaceState(null, '', '/')

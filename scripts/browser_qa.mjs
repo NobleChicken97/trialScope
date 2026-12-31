@@ -712,6 +712,84 @@ try {
     console.log('SKIP search: comparison (fewer than two compare checkboxes)')
   }
 
+  // 6c. Saved searches: save on this device, move away, restore, delete.
+  // Polls with the same sleep-loop shape as openTrialSheet instead of
+  // fixed sleeps, because the search, restore and hash write are async.
+  async function waitForSavedSearchState(expression) {
+    for (let i = 0; i < 40; i += 1) {
+      if (await evaluate(expression)) return true
+      await sleep(250)
+    }
+    return false
+  }
+  async function openSavedSearches() {
+    return evaluate(`(() => {
+      const summary = document.querySelector('.saved-searches summary');
+      if (!summary) return false;
+      summary.scrollIntoView({ block: 'center' });
+      summary.click();
+      return true;
+    })()`)
+  }
+  await navigate('/search#q=diabetes', { width: 1280, height: 1000, theme: 'dark', motion: 'no-preference' })
+  const saveReady = await waitForSavedSearchState(
+    `(() => {
+      const button = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Save current search');
+      return !!button && !button.disabled;
+    })()`,
+  )
+  check('search: save current search enabled after a search', saveReady)
+  await openSavedSearches()
+  await clickText('Save current search')
+  const rowListed = await waitForSavedSearchState(
+    `(() => {
+      const row = document.querySelector('.saved-searches__row');
+      return !!row && row.textContent.includes('diabetes') && /Restore/.test(row.textContent) && /Delete/.test(row.textContent);
+    })()`,
+  )
+  check('search: saved search listed on this device', rowListed)
+  await evaluate(`document.querySelector('.saved-searches')?.scrollIntoView({ block: 'center' })`)
+  await sleep(300)
+  await screenshot('search-saved-searches')
+
+  // Move away to a different search, then restore the saved one.
+  await navigate('/search#q=asthma', { width: 1280, height: 1000, theme: 'dark', motion: 'no-preference' })
+  const asthmaShown = await waitForSavedSearchState(
+    `document.querySelector('#trial-search')?.value === 'asthma'`,
+  )
+  check('search: a different search can be shown after saving', asthmaShown)
+  await openSavedSearches()
+  await clickText('Restore')
+  const inputRestored = await waitForSavedSearchState(
+    `document.querySelector('#trial-search')?.value === 'diabetes'`,
+  )
+  check('search: restore puts the saved query back in the input', inputRestored)
+  const hashSynced = await waitForSavedSearchState(
+    `new URLSearchParams(window.location.hash.slice(1)).get('q') === 'diabetes'`,
+  )
+  check('search: restore syncs the saved query into the hash', hashSynced)
+  const restoredCall = apiCalls.filter((call) => call.includes('/api/v1/search')).slice(-1)[0] ?? ''
+  check(
+    'search: restore re-runs the saved query',
+    /[?&]q=diabetes(?:&|$)/.test(restoredCall) || restoredCall.includes('q=diabetes'),
+    restoredCall,
+  )
+  const resultsBack = await waitForSavedSearchState(
+    `!!document.querySelector('.result-card')`,
+  )
+  check('search: restored results are shown', resultsBack)
+
+  // Delete the saved search and confirm storage is empty.
+  await clickText('Delete')
+  const rowGone = await waitForSavedSearchState(
+    `!document.querySelector('.saved-searches__row')`,
+  )
+  check('search: deleted saved search leaves the list', rowGone)
+  const storedLeft = await evaluate(
+    `JSON.parse(window.localStorage.getItem('trialscope-saved-searches') ?? '[]').length`,
+  )
+  check('search: deleted saved search leaves storage', storedLeft === 0, String(storedLeft))
+
   // 7. Trial sheet: raw term links, panel, underline hierarchy, zoom.
   await navigate('/search#q=diabetes', { width: 1280, height: 1000, theme: 'dark', motion: 'no-preference' })
   await openTrialSheet()
