@@ -8,6 +8,8 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-31
+
 ### Added
 
 - Search results can be compared side by side (up to three): compare
