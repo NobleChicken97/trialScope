@@ -8,6 +8,8 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.14.0] - 2027-01-01
+
 ### Added
 
 - Geo/site search: trial site locations (facility, city, state, zip, country, lat/lon — contacts are never ingested) are kept through ingestion, and search gains proximity support. `GET /api/v1/search` accepts `lat`+`lon`, optional `radius_km` (pre-ranking filter over geo-complete sites) and `sort=distance`; JSON results carry `distance_km` to the nearest site when a point is given. Query grammar gains `city:` and `state:` filters. The web Advanced options gain Nearby inputs (latitude, longitude, within km) with an Apply button, a removable Nearby chip, a Distance sort that appears only when a point is set, and distance labels on result cards and the compact table; the compact URL state stores `geo=lat,lon[,km]` and round-trips through saved searches. Demo store and index rebuilt (9000 records, 34102 kept sites).
