@@ -130,6 +130,13 @@ export interface SearchResult {
   explanation: Explanation
   /** Structured summary for the brief card; absent on older servers. */
   brief?: ResultBrief | null
+  /**
+   * Distance in kilometres (one decimal) from the search point (`lat`/`lon`)
+   * to this trial's nearest geo-complete site. Present only when the request
+   * carried `lat` and `lon` and the trial has such a site; a plain search
+   * filter value, never an eligibility signal.
+   */
+  distance_km?: number
 }
 
 /** Body of GET /api/v1/search. */
@@ -509,7 +516,7 @@ export interface SearchAttributeFilters {
 }
 
 /** Order of the returned search result pool. */
-export type SearchSort = 'relevance' | 'start_date' | 'enrollment'
+export type SearchSort = 'relevance' | 'start_date' | 'enrollment' | 'distance'
 
 /** Response format of the search endpoint. */
 export type SearchFormat = 'json' | 'csv' | 'trec'
@@ -529,6 +536,12 @@ export interface SearchRequestOptions {
   sort?: SearchSort
   /** Response format (an explicit format lifts the server's `k` cap). */
   format?: SearchFormat
+  /** Reference latitude (-90..90); sent only together with `lon`. */
+  lat?: number
+  /** Reference longitude (-180..180); sent only together with `lat`. */
+  lon?: number
+  /** Keep only trials with a geo-complete site within this many km. */
+  radiusKm?: number
 }
 
 /**
@@ -556,6 +569,15 @@ export function searchQueryParams(
   }
   if (options.sort !== undefined) params.set('sort', options.sort)
   if (options.format !== undefined) params.set('format', options.format)
+  // The endpoint takes the reference point as a pair, and `radius_km` only
+  // with it; a half-given point is omitted rather than sent to a 400.
+  if (options.lat !== undefined && options.lon !== undefined) {
+    params.set('lat', String(options.lat))
+    params.set('lon', String(options.lon))
+    if (options.radiusKm !== undefined) {
+      params.set('radius_km', String(options.radiusKm))
+    }
+  }
   return params
 }
 

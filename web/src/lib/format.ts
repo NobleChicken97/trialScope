@@ -48,6 +48,11 @@ export function formatAge(days: number | null | undefined): string {
   return `${rounded} ${rounded === 1 ? 'year' : 'years'}`
 }
 
+/** Formats a distance in kilometres with one decimal, as the server sends it. */
+export function formatDistanceKm(distanceKm: number): string {
+  return `${distanceKm.toFixed(1)} km`
+}
+
 /** Formats a sex value from the registry. */
 export function formatSex(sex: string | null | undefined): string {
   switch ((sex ?? '').toUpperCase()) {

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { expectNoA11yViolations } from '../test/a11y'
 import { SAFETY, mockApi, searchResponse } from '../test/helpers'
 import { navigate } from '../lib/router'
+import { RESULT_VIEW_KEY } from '../lib/resultView'
 import { SAVED_SEARCHES_KEY } from '../lib/savedSearches'
 import { SearchPage } from './SearchPage'
 
@@ -638,6 +639,137 @@ describe('SearchPage', () => {
     await user.click(screen.getByLabelText('Rerank results'))
     expect(lastSearch().searchParams.get('rerank')).toBe('off')
     await expectNoA11yViolations(container)
+  })
+
+  it('sends the nearby point with the search, shows distances and offers distance order', async () => {
+    window.localStorage.removeItem(RESULT_VIEW_KEY)
+    const fetchMock = mockApi({
+      // Distances come back only when the request carries a point, as the
+      // server sends them.
+      search: (url: string) =>
+        new URL(url).searchParams.has('lat')
+          ? {
+              ...searchResponse,
+              results: searchResponse.results.map((result) => ({
+                ...result,
+                distance_km: 0,
+              })),
+            }
+          : searchResponse,
+    })
+    const user = userEvent.setup()
+    const { container } = render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
+
+    await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByRole('heading', { name: /example therapy/i })
+
+    const lastSearchParams = () => {
+      const calls = fetchMock.mock.calls
+        .map(([input]) => String(input))
+        .filter((url) => url.includes('/api/v1/search'))
+      return new URL(calls[calls.length - 1]).searchParams
+    }
+
+    // No point yet: no distances, and distance order is not offered.
+    expect(screen.queryByText(/km away/)).not.toBeInTheDocument()
+    const sortSelect = screen.getByLabelText('Sort by') as HTMLSelectElement
+    expect([...sortSelect.options].map((option) => option.value)).not.toContain(
+      'distance',
+    )
+
+    await user.type(screen.getByLabelText('Latitude'), '51.05')
+    await user.type(screen.getByLabelText('Longitude'), '3.71667')
+    await user.type(screen.getByLabelText('Within km'), '25')
+    await user.click(screen.getByRole('button', { name: 'Apply nearby' }))
+
+    await waitFor(() => {
+      expect(lastSearchParams().get('lat')).toBe('51.05')
+      expect(lastSearchParams().get('lon')).toBe('3.71667')
+      expect(lastSearchParams().get('radius_km')).toBe('25')
+    })
+    expect(await screen.findByText('0.0 km away')).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', {
+        name: 'Remove nearby filter: Near 51.05, 3.71667 ± 25 km',
+      }),
+    ).toBeInTheDocument()
+    expect([...sortSelect.options].map((option) => option.value)).toContain(
+      'distance',
+    )
+
+    await user.selectOptions(sortSelect, 'distance')
+    await waitFor(() =>
+      expect(lastSearchParams().get('sort')).toBe('distance'),
+    )
+    await expectNoA11yViolations(container)
+  })
+
+  it('removes the nearby point with its chip and falls back from distance order', async () => {
+    window.localStorage.removeItem(RESULT_VIEW_KEY)
+    const fetchMock = mockApi()
+    const user = userEvent.setup()
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
+
+    await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByRole('heading', { name: /example therapy/i })
+
+    const lastSearchParams = () => {
+      const calls = fetchMock.mock.calls
+        .map(([input]) => String(input))
+        .filter((url) => url.includes('/api/v1/search'))
+      return new URL(calls[calls.length - 1]).searchParams
+    }
+
+    await user.type(screen.getByLabelText('Latitude'), '51.05')
+    await user.type(screen.getByLabelText('Longitude'), '3.71667')
+    await user.click(screen.getByRole('button', { name: 'Apply nearby' }))
+    await waitFor(() => {
+      expect(lastSearchParams().get('lat')).toBe('51.05')
+      expect(lastSearchParams().has('radius_km')).toBe(false)
+    })
+
+    const sortSelect = screen.getByLabelText('Sort by') as HTMLSelectElement
+    await user.selectOptions(sortSelect, 'distance')
+    await waitFor(() =>
+      expect(lastSearchParams().get('sort')).toBe('distance'),
+    )
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Remove nearby filter: Near 51.05, 3.71667',
+      }),
+    )
+
+    await waitFor(() => {
+      expect(lastSearchParams().has('lat')).toBe(false)
+      expect(lastSearchParams().has('lon')).toBe(false)
+      expect(lastSearchParams().has('radius_km')).toBe(false)
+      expect(lastSearchParams().get('sort')).not.toBe('distance')
+    })
+    expect(sortSelect).toHaveValue('relevance')
+    expect([...sortSelect.options].map((option) => option.value)).not.toContain(
+      'distance',
+    )
+    expect(screen.getByLabelText('Latitude')).toHaveValue(null)
+    expect(screen.getByLabelText('Longitude')).toHaveValue(null)
   })
 
   it('turns rerank off and explains when the server has no reranker', async () => {
@@ -1318,6 +1450,83 @@ describe('SearchPage saved searches', () => {
         expect(params.get('status')).toBe('RECRUITING')
         expect(params.get('age_years')).toBe('40')
         expect(params.get('sex')).toBe('female')
+      },
+      { timeout: 3000 },
+    )
+  })
+
+  it('saves and restores the nearby point of a saved search', async () => {
+    const fetchMock = mockApi()
+    const user = userEvent.setup()
+    render(
+      <main>
+        <SearchPage onOpenTrial={vi.fn()} />
+      </main>,
+    )
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'Search clinical trials',
+    })
+
+    await user.type(screen.getByLabelText('Search clinical trials'), 'diabetes')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByRole('heading', { name: /example therapy/i })
+
+    await user.type(screen.getByLabelText('Latitude'), '51.05')
+    await user.type(screen.getByLabelText('Longitude'), '3.71667')
+    await user.type(screen.getByLabelText('Within km'), '25')
+    await user.click(screen.getByRole('button', { name: 'Apply nearby' }))
+    await waitFor(() =>
+      expect(lastSearchParams(fetchMock).get('lat')).toBe('51.05'),
+    )
+
+    await openSavedSearches(user)
+    await user.click(
+      screen.getByRole('button', { name: 'Save current search' }),
+    )
+    expect(screen.getByText(/Saved searches \(1\)/)).toBeInTheDocument()
+
+    // The stored params carry the compact geo point.
+    const raw = window.localStorage.getItem(SAVED_SEARCHES_KEY) ?? ''
+    const stored = JSON.parse(raw) as Array<{ params: string }>
+    expect(new URLSearchParams(stored[0].params).get('geo')).toBe(
+      '51.05,3.71667,25',
+    )
+
+    // Move away: remove the point with its chip, then restore the save.
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Remove nearby filter: Near 51.05, 3.71667 ± 25 km',
+      }),
+    )
+    await waitFor(() =>
+      expect(lastSearchParams(fetchMock).has('lat')).toBe(false),
+    )
+
+    await user.click(
+      screen.getByRole('button', { name: 'Restore diabetes' }),
+    )
+
+    await waitFor(() => {
+      const params = lastSearchParams(fetchMock)
+      expect(params.get('lat')).toBe('51.05')
+      expect(params.get('lon')).toBe('3.71667')
+      expect(params.get('radius_km')).toBe('25')
+    })
+    expect(screen.getByLabelText('Latitude')).toHaveValue(51.05)
+    expect(screen.getByLabelText('Longitude')).toHaveValue(3.71667)
+    expect(screen.getByLabelText('Within km')).toHaveValue(25)
+    expect(
+      screen.getByRole('button', {
+        name: 'Remove nearby filter: Near 51.05, 3.71667 ± 25 km',
+      }),
+    ).toBeInTheDocument()
+
+    // The debounced URL writer carries the restored point into the hash.
+    await waitFor(
+      () => {
+        const params = new URLSearchParams(window.location.hash.slice(1))
+        expect(params.get('geo')).toBe('51.05,3.71667,25')
       },
       { timeout: 3000 },
     )

@@ -2119,6 +2119,59 @@ function stateList() {
       },
     },
     {
+      slug: 'search-geo',
+      route: '/search#q=diabetes',
+      state: 'search-geo',
+      needsApi: true,
+      setup: async () => {
+        const seen = await searchReady()
+        if (seen.startsWith('error:')) return { apiSkip: true, detail: seen }
+        if (seen !== 'results') return { apiSkip: true, detail: `search results did not appear (${seen || 'timeout'})` }
+        // Open Advanced options, apply a proximity point (no radius: a
+        // 25 km radius can legitimately narrow the query to no results),
+        // and wait for the distances it adds to the result cards.
+        const opened = await evaluate(`(() => {
+          const summary = document.querySelector('.advanced-options summary');
+          if (!summary) return false;
+          summary.scrollIntoView({ block: 'center' });
+          summary.click();
+          return !!document.querySelector('.advanced-options[open]');
+        })()`)
+        if (!opened) return { fail: 'Advanced options panel did not open' }
+        const filled = await evaluate(`(() => {
+          const setField = (id, value) => {
+            const el = document.getElementById(id);
+            if (!el) return false;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, value);
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+          };
+          return setField('nearby-latitude', '51.05') && setField('nearby-longitude', '3.71667');
+        })()`)
+        if (!filled) return { fail: 'Nearby latitude/longitude fields not found' }
+        await sleep(120)
+        let applied = await evaluate(`window.__uiAuditHelpers.clickText('Apply nearby')`)
+        if (!applied) {
+          applied = await evaluate(`(() => {
+            const button = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Apply nearby' && !b.disabled);
+            if (!button) return false;
+            button.click();
+            return true;
+          })()`)
+        }
+        if (!applied) return { fail: 'Apply nearby button not found or disabled' }
+        const shown = await waitUntil(
+          async () => await evaluate(`/km away/i.test(document.body.innerText)`),
+          4000,
+          100,
+        )
+        if (!shown) return { fail: 'no distance label appeared after applying the nearby point' }
+        await evaluate(`document.querySelector('.result-card')?.scrollIntoView({ block: 'start' })`)
+        await sleep(150)
+        return null
+      },
+    },
+    {
       slug: 'search-noresults',
       route: '/search#q=zzzqxjv',
       state: 'search-noresults',

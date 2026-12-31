@@ -10,7 +10,7 @@ import {
   matchedFields,
   registryUrl,
 } from '../lib/brief'
-import { formatPhase } from '../lib/format'
+import { formatDistanceKm, formatPhase } from '../lib/format'
 import { renderSnippet } from '../lib/snippet'
 import { ChipList } from './ChipList'
 import { RankingExplanation } from './RankingExplanation'
@@ -102,6 +102,11 @@ export function ResultCard({
               {hasStudyType && (
                 <span className="result-tag">{studyType}</span>
               )}
+              {result.distance_km !== undefined && (
+                <span className="result-tag">
+                  {formatDistanceKm(result.distance_km)} away
+                </span>
+              )}
             </p>
             <h2 id={titleId} className="result-title">
               {highlightText(result.title, query)}
@@ -190,6 +195,11 @@ export function ResultCard({
               >
                 Score {result.score.toFixed(2)}
               </span>
+              {result.distance_km !== undefined && (
+                <span className="result-meta__item">
+                  {formatDistanceKm(result.distance_km)} away
+                </span>
+              )}
             </p>
             <p className="snippet">
               {renderSnippet(result.snippet, result.nct_id)}

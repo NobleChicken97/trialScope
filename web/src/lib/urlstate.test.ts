@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_SEARCH_K,
   NOTES_URL_LIMIT,
+  formatGeoLabel,
   hashParams,
   matchStateFromParams,
   matchStateToParams,
+  parseGeoValues,
   searchStateFromParams,
   searchStateToParams,
   writeHashParams,
@@ -72,6 +74,7 @@ describe('search URL state', () => {
     rerank: true,
     expand: true,
     sort: 'enrollment' as const,
+    geo: { lat: 51.05, lon: 3.71667, radiusKm: 25 },
   }
 
   it('round-trips the full search state', () => {
@@ -87,6 +90,7 @@ describe('search URL state', () => {
     expect(params.get('rerank')).toBe('1')
     expect(params.get('expand')).toBe('1')
     expect(params.get('sort')).toBe('enrollment')
+    expect(params.get('geo')).toBe('51.05,3.71667,25')
     expect(params.get('c')).toBe('NCT01234567,NCT02345678')
 
     expect(searchStateFromParams(params)).toEqual(fullState)
@@ -201,6 +205,118 @@ describe('search URL state', () => {
     )
     expect(searchStateFromParams(new URLSearchParams('sort=bogus')).sort).toBe(
       'relevance',
+    )
+  })
+
+  it('round-trips a geo point without a radius', () => {
+    const params = searchStateToParams({
+      query: 'diabetes',
+      filters: EMPTY_FILTERS,
+      compare: [],
+      k: DEFAULT_SEARCH_K,
+      rerank: false,
+      expand: false,
+      sort: 'relevance',
+      geo: { lat: 51.05, lon: 3.71667 },
+    })
+    expect(params.get('geo')).toBe('51.05,3.71667')
+    expect(searchStateFromParams(params).geo).toEqual({
+      lat: 51.05,
+      lon: 3.71667,
+    })
+  })
+
+  it('drops geo points that are incomplete or out of range', () => {
+    for (const geo of [
+      '51.05',
+      '91,3.71667',
+      '51.05,-181',
+      'north,3.71667',
+      '51.05,',
+      ',3.71667',
+      '51.05,3.71667,25,extra',
+    ]) {
+      expect(
+        searchStateFromParams(new URLSearchParams(`geo=${geo}`)).geo,
+        geo,
+      ).toBeUndefined()
+    }
+    // Serializing applies the same discipline to in-memory state.
+    const params = searchStateToParams({
+      query: '',
+      filters: EMPTY_FILTERS,
+      compare: [],
+      k: DEFAULT_SEARCH_K,
+      rerank: false,
+      expand: false,
+      sort: 'relevance',
+      geo: { lat: 91, lon: 3.71667 },
+    })
+    expect(params.has('geo')).toBe(false)
+  })
+
+  it('drops an invalid geo radius but keeps the point', () => {
+    for (const radius of ['0', '-5', '20001', 'abc']) {
+      expect(
+        searchStateFromParams(
+          new URLSearchParams(`geo=51.05,3.71667,${radius}`),
+        ).geo,
+        radius,
+      ).toEqual({ lat: 51.05, lon: 3.71667 })
+    }
+    expect(
+      searchStateFromParams(new URLSearchParams('geo=51.05,3.71667,20000')).geo,
+    ).toEqual({ lat: 51.05, lon: 3.71667, radiusKm: 20000 })
+  })
+
+  it('keeps sort=distance only with a geo point', () => {
+    expect(
+      searchStateFromParams(
+        new URLSearchParams('sort=distance&geo=51.05,3.71667,25'),
+      ),
+    ).toMatchObject({ sort: 'distance', geo: { lat: 51.05, lon: 3.71667, radiusKm: 25 } })
+    expect(
+      searchStateFromParams(new URLSearchParams('sort=distance')),
+    ).toMatchObject({ sort: 'relevance' })
+    expect(
+      searchStateFromParams(new URLSearchParams('sort=distance&geo=91,0')),
+    ).toMatchObject({ sort: 'relevance' })
+
+    const params = searchStateToParams({
+      query: '',
+      filters: EMPTY_FILTERS,
+      compare: [],
+      k: DEFAULT_SEARCH_K,
+      rerank: false,
+      expand: false,
+      sort: 'distance',
+    })
+    expect(params.has('sort')).toBe(false)
+  })
+
+  it('parses typed geo text as a pair or not at all', () => {
+    expect(parseGeoValues('51.05', '3.71667', '25')).toEqual({
+      lat: 51.05,
+      lon: 3.71667,
+      radiusKm: 25,
+    })
+    expect(parseGeoValues('51.05', '3.71667', '')).toEqual({
+      lat: 51.05,
+      lon: 3.71667,
+    })
+    expect(parseGeoValues('51.05', '', '')).toBeUndefined()
+    expect(parseGeoValues('', '3.71667', '')).toBeUndefined()
+    expect(parseGeoValues('51.05', '3.71667', '0')).toBeUndefined()
+    expect(parseGeoValues('51.05', '3.71667', '20001')).toBeUndefined()
+    expect(parseGeoValues('-91', '3.71667', '')).toBeUndefined()
+  })
+
+  it('labels a geo point for its chip', () => {
+    expect(formatGeoLabel({ lat: 51.05, lon: 3.71667, radiusKm: 25 })).toBe(
+      'Near 51.05, 3.71667 ± 25 km',
+    )
+    expect(formatGeoLabel({ lat: 51.05, lon: 3.71667 })).toBe(
+      'Near 51.05, 3.71667',
     )
   })
 

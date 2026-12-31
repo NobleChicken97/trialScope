@@ -27,6 +27,12 @@ interface ResultsHeaderProps {
   sort: SearchSort
   /** Called with the next result order. */
   onSortChange: (sort: SearchSort) => void
+  /** Label of the active proximity point, shown as a removable chip. */
+  geoLabel?: string
+  /** Clears the proximity point and re-searches. */
+  onRemoveGeo?: () => void
+  /** Offers ordering by distance; only meaningful with a proximity point. */
+  showDistanceSort?: boolean
 }
 /**
  * The results stat strip: count in display type over a mono label, the
@@ -45,6 +51,9 @@ export function ResultsHeader({
   onRemoveFilter,
   sort,
   onSortChange,
+  geoLabel,
+  onRemoveGeo,
+  showDistanceSort = false,
 }: ResultsHeaderProps) {
   const active = activeFilters(filters)
   const settled = count !== null && !loading
@@ -101,10 +110,28 @@ export function ResultsHeader({
               {option.label}
             </option>
           ))}
+          {showDistanceSort && (
+            <option value="distance">Distance (nearest first)</option>
+          )}
         </select>
       </div>
-      {active.length > 0 && (
+      {(active.length > 0 || geoLabel !== undefined) && (
         <ul className="active-chips" aria-label="Active filters">
+          {geoLabel !== undefined && (
+            <li>
+              <button
+                type="button"
+                className="active-chip"
+                aria-label={`Remove nearby filter: ${geoLabel}`}
+                onClick={onRemoveGeo}
+              >
+                <span className="active-chip__label">{geoLabel}</span>
+                <span className="active-chip__remove" aria-hidden="true">
+                  ×
+                </span>
+              </button>
+            </li>
+          )}
           {active.map((filter) => (
             <li key={filter.key}>
               <button

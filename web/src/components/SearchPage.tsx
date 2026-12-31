@@ -14,10 +14,12 @@ import { HERO_EYEBROW, HERO_LEDE } from '../lib/heroCopy'
 import {
   MAX_COMPARE_IDS,
   URL_WRITE_DELAY_MS,
+  formatGeoLabel,
+  normalizeGeoValues,
   searchStateToParams,
   writeHashParams,
 } from '../lib/urlstate'
-import type { SearchUrlState } from '../lib/urlstate'
+import type { GeoSearchValues, SearchUrlState } from '../lib/urlstate'
 import { routeHref, NAVIGATE_EVENT } from '../lib/router'
 import { useReveal } from '../lib/reveal'
 import { isKnownPath } from '../lib/meta'
@@ -42,6 +44,8 @@ interface SearchOptions {
   rerank: boolean
   expand: boolean
   sort: SearchSort
+  /** Proximity point; absent means no geo filtering or distances. */
+  geo?: GeoSearchValues
 }
 /** Formats the export buttons offer, in display order. */
 const EXPORT_FORMATS: SearchFormat[] = ['json', 'csv', 'trec']
@@ -54,6 +58,7 @@ function optionsOf(state: SearchUrlState): SearchOptions {
     rerank: state.rerank,
     expand: state.expand,
     sort: state.sort,
+    geo: state.geo,
   }
 }
 interface SearchPageProps {
@@ -145,10 +150,22 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
       nextOptions: SearchOptions,
     ) => {
       const effective = composeQuery(nextQuery, nextFilters)
+      // A distance order needs the point it measures from: clearing the
+      // point (chip, Nearby apply, a restored link) falls back to relevance
+      // instead of sending a request the endpoint answers 400.
+      const geo = normalizeGeoValues(nextOptions.geo)
+      const normalizedOptions: SearchOptions = {
+        ...nextOptions,
+        geo,
+        sort:
+          nextOptions.sort === 'distance' && geo === undefined
+            ? 'relevance'
+            : nextOptions.sort,
+      }
       inFlight.current?.abort()
       setQuery(nextQuery)
       setFilters(nextFilters)
-      setOptions(nextOptions)
+      setOptions(normalizedOptions)
       setRerankUnavailable(false)
       // The endpoint needs free-text terms: a query made only of field
       // filters returns no results, so filters wait for a text query.
@@ -165,10 +182,17 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
       try {
         const next = await searchTrials(
           effective,
-          nextOptions.k,
+          normalizedOptions.k,
           searchParams(nextFilters),
           controller.signal,
-          nextOptions,
+          {
+            rerank: normalizedOptions.rerank,
+            expand: normalizedOptions.expand,
+            sort: normalizedOptions.sort,
+            lat: geo?.lat,
+            lon: geo?.lon,
+            radiusKm: geo?.radiusKm,
+          },
         )
         setResponse(next)
         const signature = next.results.map((result) => result.nct_id).join('|')
@@ -336,11 +360,14 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
     }
     wasComparing.current = comparing
   }, [comparing])
+  /** The valid proximity point, when one is active. */
+  const activeGeo = normalizeGeoValues(options.geo)
   /** Filters and advanced switches the collapsed strip reports as active. */
   const activeFilterCount =
     activeFilters(filters).length +
     (options.rerank ? 1 : 0) +
-    (options.expand ? 1 : 0)
+    (options.expand ? 1 : 0) +
+    (activeGeo !== undefined ? 1 : 0)
   const filterCountClass =
     activeFilterCount === 0
       ? 'filter-rail__toggle-count'
@@ -373,6 +400,9 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
           expand: options.expand,
           sort: options.sort,
           format,
+          lat: activeGeo?.lat,
+          lon: activeGeo?.lon,
+          radiusKm: activeGeo?.radiusKm,
         },
       )
       downloadBlob(blob, exportFilename(query, format))
@@ -510,6 +540,17 @@ function SearchView({ onOpenTrial }: SearchPageProps) {
               onSortChange={(sort) =>
                 void runSearch(query, filters, { ...options, sort })
               }
+              geoLabel={
+                activeGeo !== undefined ? formatGeoLabel(activeGeo) : undefined
+              }
+              onRemoveGeo={() =>
+                void runSearch(query, filters, {
+                  ...options,
+                  geo: undefined,
+                  sort: options.sort === 'distance' ? 'relevance' : options.sort,
+                })
+              }
+              showDistanceSort={activeGeo !== undefined}
             />
             <div className="result-view">
               <span className="mono-label result-view__label">Result view</span>

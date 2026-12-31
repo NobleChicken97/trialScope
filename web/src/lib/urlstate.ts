@@ -4,7 +4,7 @@
  * Pages have clean paths, and shareable page state lives in the fragment so
  * it is never sent to CloudFront, S3 or the API logs:
  *
- * - search: `/search#q=diabetes&status=RECRUITING&phase=PHASE3&country=India&age_years=40&sex=female&k=10&rerank=1&expand=1&sort=start_date&c=NCT01234567,NCT02345678`
+ * - search: `/search#q=diabetes&status=RECRUITING&phase=PHASE3&country=India&age_years=40&sex=female&k=10&rerank=1&expand=1&sort=start_date&geo=51.05,3.71667,25&c=NCT01234567,NCT02345678`
  * - match:  `/match#p={"a":45,"s":"female","c":["breast cancer"]}` (compact JSON)
  *
  * The pre-clean-URL shapes (`#/search?q=...`, `#/match?p=...`) are still
@@ -40,6 +40,23 @@ const ENTRY_LIMIT = 500
 /** Most trials a comparison can hold (`c` in the fragment). */
 export const MAX_COMPARE_IDS = 3
 
+/** Largest proximity radius the search endpoint accepts, in kilometres. */
+export const MAX_GEO_RADIUS_KM = 20000
+
+/**
+ * Proximity search point carried by `geo=lat,lon[,radius_km]`: a reference
+ * pair plus an optional radius. Both coordinates must be present and in
+ * range; the radius is optional and must be positive.
+ */
+export interface GeoSearchValues {
+  /** Reference latitude, -90..90. */
+  lat: number
+  /** Reference longitude, -180..180. */
+  lon: number
+  /** Radius in kilometres (0 < radius <= `MAX_GEO_RADIUS_KM`), when set. */
+  radiusKm?: number
+}
+
 /** Search page state carried in the URL. */
 export interface SearchUrlState {
   query: string
@@ -54,6 +71,8 @@ export interface SearchUrlState {
   expand: boolean
   /** Order of the returned result pool (`relevance` when absent). */
   sort: SearchSort
+  /** Proximity point (`geo`); absent means no geo filtering or distances. */
+  geo?: GeoSearchValues
 }
 
 /** Match page state carried in the URL. */
@@ -163,7 +182,83 @@ function flag(value: string | null): boolean {
 
 /** Parses the result order; unknown values fall back to relevance. */
 function sortParam(value: string | null): SearchSort {
-  return value === 'start_date' || value === 'enrollment' ? value : 'relevance'
+  return value === 'start_date' || value === 'enrollment' || value === 'distance'
+    ? value
+    : 'relevance'
+}
+
+/** A finite number parsed from text; anything else is `undefined`. */
+function finiteNumber(value: string): number | undefined {
+  const text = value.trim()
+  if (text === '') return undefined
+  const number = Number(text)
+  return Number.isFinite(number) ? number : undefined
+}
+
+/** A finite radius inside `(0, MAX_GEO_RADIUS_KM]`; anything else drops it. */
+function radiusValue(value: number | undefined): number | undefined {
+  return value !== undefined && value > 0 && value <= MAX_GEO_RADIUS_KM
+    ? value
+    : undefined
+}
+
+/**
+ * The given geo point when its latitude/longitude pair is complete and in
+ * range, with an out-of-range radius dropped; otherwise `undefined`.
+ */
+export function normalizeGeoValues(
+  geo: GeoSearchValues | undefined | null,
+): GeoSearchValues | undefined {
+  if (geo === undefined || geo === null) return undefined
+  const { lat, lon } = geo
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90) return undefined
+  if (!Number.isFinite(lon) || lon < -180 || lon > 180) return undefined
+  const radiusKm = radiusValue(geo.radiusKm)
+  return radiusKm === undefined ? { lat, lon } : { lat, lon, radiusKm }
+}
+
+/**
+ * Parses typed latitude/longitude/radius text into a geo point. Both
+ * coordinates are required and must be in range, and a typed radius must be
+ * valid, or the whole point is `undefined` (so a half-typed point never
+ * reaches the endpoint, which takes the pair together).
+ */
+export function parseGeoValues(
+  latText: string,
+  lonText: string,
+  radiusText: string,
+): GeoSearchValues | undefined {
+  const lat = finiteNumber(latText)
+  const lon = finiteNumber(lonText)
+  if (lat === undefined || lon === undefined) return undefined
+  if (radiusText.trim() !== '') {
+    // A typed radius must be valid (unlike a URL radius, which only drops).
+    if (radiusValue(finiteNumber(radiusText)) === undefined) return undefined
+  }
+  return normalizeGeoValues({
+    lat,
+    lon,
+    radiusKm: finiteNumber(radiusText),
+  })
+}
+
+/** Parses the `geo` parameter (`lat,lon[,radius_km]`), defensively. */
+function geoParam(value: string | null): GeoSearchValues | undefined {
+  if (value === null || value.trim() === '') return undefined
+  const parts = value.split(',')
+  if (parts.length < 2 || parts.length > 3) return undefined
+  const lat = finiteNumber(parts[0] ?? '')
+  const lon = finiteNumber(parts[1] ?? '')
+  if (lat === undefined || lon === undefined) return undefined
+  // An invalid radius drops only the radius; the pair still applies.
+  return normalizeGeoValues({ lat, lon, radiusKm: finiteNumber(parts[2] ?? '') })
+}
+
+/** The chip label for an active proximity point, e.g. `Near 51.05, 3.71667 ± 25 km`. */
+export function formatGeoLabel(geo: GeoSearchValues): string {
+  const radius =
+    geo.radiusKm === undefined ? '' : ` ± ${String(geo.radiusKm)} km`
+  return `Near ${String(geo.lat)}, ${String(geo.lon)}${radius}`
 }
 
 /** The age filter as typed, or empty when it is not a valid age. */
@@ -211,7 +306,15 @@ export function searchStateToParams(state: SearchUrlState): URLSearchParams {
   if (state.k !== DEFAULT_SEARCH_K) params.set('k', String(state.k))
   if (state.rerank) params.set('rerank', '1')
   if (state.expand) params.set('expand', '1')
-  if (state.sort !== 'relevance') params.set('sort', state.sort)
+  const geo = normalizeGeoValues(state.geo)
+  // Ordering by distance needs a reference point; without one it is relevance.
+  const sort = state.sort === 'distance' && geo === undefined ? 'relevance' : state.sort
+  if (sort !== 'relevance') params.set('sort', sort)
+  if (geo !== undefined) {
+    const parts = [String(geo.lat), String(geo.lon)]
+    if (geo.radiusKm !== undefined) parts.push(String(geo.radiusKm))
+    params.set('geo', parts.join(','))
+  }
   const compare = normalizeCompareIds(state.compare ?? [])
   if (compare.length > 0) params.set('c', compare.join(','))
   return params
@@ -219,6 +322,8 @@ export function searchStateToParams(state: SearchUrlState): URLSearchParams {
 
 /** Parses search state from hash query parameters, ignoring invalid values. */
 export function searchStateFromParams(params: URLSearchParams): SearchUrlState {
+  const geo = geoParam(params.get('geo'))
+  const sort = sortParam(params.get('sort'))
   return {
     query: (params.get('q') ?? '').slice(0, QUERY_LIMIT),
     filters: {
@@ -232,7 +337,9 @@ export function searchStateFromParams(params: URLSearchParams): SearchUrlState {
     k: integerInRange(params.get('k'), 1, 100) ?? DEFAULT_SEARCH_K,
     rerank: flag(params.get('rerank')),
     expand: flag(params.get('expand')),
-    sort: sortParam(params.get('sort')),
+    // `sort=distance` without a valid point cannot be honoured.
+    sort: sort === 'distance' && geo === undefined ? 'relevance' : sort,
+    geo,
   }
 }
 

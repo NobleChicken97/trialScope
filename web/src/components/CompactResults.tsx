@@ -5,7 +5,7 @@ import {
   formatEnrollment,
   highlightText,
 } from '../lib/brief'
-import { formatPhase } from '../lib/format'
+import { formatDistanceKm, formatPhase } from '../lib/format'
 import { StatusBadge } from './StatusBadge'
 
 interface CompactResultsProps {
@@ -48,6 +48,9 @@ export function CompactResults({
   compareDisabled,
 }: CompactResultsProps) {
   const compareEnabled = onToggleCompare !== undefined
+  const showDistance = results.some(
+    (result) => result.distance_km !== undefined,
+  )
   return (
     <>
       <p className="compact-results__hint hint">
@@ -83,6 +86,11 @@ export function CompactResults({
             <th scope="col" className="compact-table__number">
               Criteria
             </th>
+            {showDistance && (
+              <th scope="col" className="compact-table__number">
+                Distance
+              </th>
+            )}
           </tr>
         </thead>
         <tbody>
@@ -159,6 +167,13 @@ export function CompactResults({
                 <td className="compact-table__number">
                   {eligibility ? eligibility.total : 'Not reported'}
                 </td>
+                {showDistance && (
+                  <td className="compact-table__number">
+                    {result.distance_km !== undefined
+                      ? formatDistanceKm(result.distance_km)
+                      : 'Not reported'}
+                  </td>
+                )}
               </tr>
             )
           })}

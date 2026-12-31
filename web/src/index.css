@@ -1051,6 +1051,21 @@ main h1[tabindex='-1']:focus {
   min-height: 1.5rem;
   font-size: var(--text-small);
 }
+.nearby-options {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+.nearby-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+  width: 100%;
+}
+.nearby-grid__radius {
+  grid-column: 1 / -1;
+}
 /* The grid/flex rules above are author declarations and therefore beat the
    UA rule that hides a closed <details> body. Without this, the two switches
    stay visible and tabbable while the summary reports the disclosure closed. */

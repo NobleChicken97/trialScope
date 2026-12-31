@@ -82,6 +82,40 @@ describe('CompactResults', () => {
     expect(marks.some((node) => node.tagName === 'MARK')).toBe(true)
   })
 
+  it('adds a distance column when a result carries a distance', async () => {
+    const { container } = render(
+      <main>
+        <h1>Search</h1>
+        <CompactResults
+          results={[
+            { ...result, distance_km: 0 },
+            { ...manyConditions, distance_km: 272.4 },
+            { ...result, nct_id: 'NCT02345678', distance_km: undefined },
+          ]}
+          onOpenTrial={vi.fn()}
+        />
+      </main>,
+    )
+
+    const table = screen.getByRole('table', { name: /compact view/i })
+    const headers = within(table)
+      .getAllByRole('columnheader')
+      .map((header) => header.textContent)
+    expect(headers).toEqual([
+      'Rank',
+      'Trial',
+      'Status',
+      'Phase',
+      'Start',
+      'Enrollment',
+      'Criteria',
+      'Distance',
+    ])
+    expect(within(table).getByRole('cell', { name: '0.0 km' })).toBeInTheDocument()
+    expect(within(table).getByRole('cell', { name: '272.4 km' })).toBeInTheDocument()
+    await expectNoA11yViolations(container)
+  })
+
   it('opens the trial from the title button', async () => {
     const onOpenTrial = vi.fn()
     const user = userEvent.setup()

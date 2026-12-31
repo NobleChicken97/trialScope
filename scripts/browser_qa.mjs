@@ -790,6 +790,68 @@ try {
   )
   check('search: deleted saved search leaves storage', storedLeft === 0, String(storedLeft))
 
+  // 6d. Nearby: a proximity point sends lat/lon, shows distances on the
+  // results and offers ordering by distance; a radius rides along with it.
+  // The point alone (no radius) goes first, because a 25 km radius can
+  // legitimately narrow a query to no results.
+  await navigate('/search#q=diabetes', { width: 1280, height: 1000, theme: 'dark', motion: 'no-preference' })
+  const geoReady = await waitForSavedSearchState(
+    `!!document.querySelector('.result-card')`,
+  )
+  check('search: results shown before the nearby check', geoReady)
+  const advancedOpened = await evaluate(`(() => {
+    const summary = document.querySelector('.advanced-options summary');
+    if (!summary) return false;
+    summary.scrollIntoView({ block: 'center' });
+    summary.click();
+    return !!document.querySelector('.advanced-options[open]');
+  })()`)
+  check('search: advanced options open for the nearby fields', advancedOpened)
+  const setNearbyField = (id, value) => evaluate(`(() => {
+    const el = document.getElementById('${id}');
+    if (!el) return false;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '${value}');
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`)
+  await setNearbyField('nearby-latitude', '51.05')
+  await setNearbyField('nearby-longitude', '3.71667')
+  await clickText('Apply nearby')
+  const geoApplied = await waitForSavedSearchState(
+    `[...document.querySelectorAll('button')].some((b) => (b.getAttribute('aria-label') ?? '').startsWith('Remove nearby filter'))`,
+  )
+  check('search: nearby point shows its removable chip', geoApplied)
+  const geoDistanceShown = await waitForSavedSearchState(
+    `/km away/i.test(document.body.innerText)`,
+  )
+  check('search: nearby shows a distance on the results', geoDistanceShown)
+  const geoCall = apiCalls.filter((call) => call.includes('/api/v1/search')).slice(-1)[0] ?? ''
+  check(
+    'search: nearby sends lat and lon',
+    /[?&]lat=51\.05(?:&|$)/.test(geoCall) && /[?&]lon=3\.71667(?:&|$)/.test(geoCall),
+    geoCall,
+  )
+  const distanceSortOffered = await evaluate(
+    `[...document.querySelector('#search-sort')?.options ?? []].some((o) => o.value === 'distance')`,
+  )
+  check('search: distance order offered with a nearby point', distanceSortOffered)
+  await evaluate(`document.querySelector('.result-card')?.scrollIntoView({ block: 'start' })`)
+  await sleep(300)
+  await screenshot('search-nearby')
+  await setNearbyField('nearby-radius', '25')
+  await clickText('Apply nearby')
+  for (let i = 0; i < 40; i += 1) {
+    const call = apiCalls.filter((c) => c.includes('/api/v1/search')).slice(-1)[0] ?? ''
+    if (/[?&]radius_km=25(?:&|$)/.test(call) && /[?&]lat=51\.05(?:&|$)/.test(call)) break
+    await sleep(250)
+  }
+  const radiusCall = apiCalls.filter((call) => call.includes('/api/v1/search')).slice(-1)[0] ?? ''
+  check(
+    'search: nearby radius sent with the point',
+    /[?&]radius_km=25(?:&|$)/.test(radiusCall) && /[?&]lat=51\.05(?:&|$)/.test(radiusCall),
+    radiusCall,
+  )
+
   // 7. Trial sheet: raw term links, panel, underline hierarchy, zoom.
   await navigate('/search#q=diabetes', { width: 1280, height: 1000, theme: 'dark', motion: 'no-preference' })
   await openTrialSheet()
