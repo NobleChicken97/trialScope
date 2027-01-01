@@ -701,15 +701,12 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo +nightly install cargo-fuzz --locked
 
+      # cargo-fuzz finds the `fuzz/` directory itself; run from the repo root.
       - name: Fuzz query_parse (5 min)
-        run: |
-          cd fuzz
-          cargo +nightly fuzz run query_parse -- -max_total_time=300 -timeout=10
+        run: cargo +nightly fuzz run query_parse -- -max_total_time=300 -timeout=10
 
       - name: Fuzz postings_decode (5 min)
-        run: |
-          cd fuzz
-          cargo +nightly fuzz run postings_decode -- -max_total_time=300 -timeout=10
+        run: cargo +nightly fuzz run postings_decode -- -max_total_time=300 -timeout=10
 
       # Always upload: on success this carries any new corpus inputs the
       # run discovered (commit interesting ones back under fuzz/corpus/);

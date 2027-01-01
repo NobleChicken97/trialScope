@@ -49,7 +49,8 @@ rustup toolchain install nightly --profile minimal
 sudo apt-get update && sudo apt-get install -y clang
 cargo install cargo-fuzz --locked   # or: cargo +nightly install cargo-fuzz --locked
 
-cd fuzz
+# Run from the repository root: cargo-fuzz locates the fuzz/ directory itself
+# (running from inside fuzz/ makes it look for fuzz/fuzz/Cargo.toml).
 cargo +nightly fuzz run query_parse -- -max_total_time=300 -timeout=10
 cargo +nightly fuzz run postings_decode -- -max_total_time=300 -timeout=10
 ```

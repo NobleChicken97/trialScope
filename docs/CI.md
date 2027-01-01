@@ -69,7 +69,8 @@ the pinned stable toolchain):
 rustup toolchain install nightly --profile minimal
 sudo apt-get update && sudo apt-get install -y clang
 cargo install cargo-fuzz --locked
-cd fuzz && cargo +nightly fuzz run query_parse -- -max_total_time=300 -timeout=10
+# run from the repository root: cargo-fuzz locates fuzz/ itself
+cargo +nightly fuzz run query_parse -- -max_total_time=300 -timeout=10
 cargo +nightly fuzz run postings_decode -- -max_total_time=300 -timeout=10
 ```
 
