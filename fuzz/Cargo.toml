@@ -7,6 +7,11 @@ rust-version = "1.100"
 publish = false
 license = "MIT"
 
+# cargo-fuzz refuses a manifest without this marker (it also expects the
+# fuzz_targets/ and corpus/ layout laid out beside this file).
+[package.metadata]
+cargo-fuzz = true
+
 [dependencies]
 browspriv-engine = { path = "../crates/engine" }
 libfuzzer-sys = "0.4"
