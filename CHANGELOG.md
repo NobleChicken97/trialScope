@@ -8,6 +8,8 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.16.0] - 2027-01-01
+
 ### Added
 
 - Observability (E3-lite): Prometheus recording rules for request rate,
