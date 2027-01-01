@@ -8,6 +8,8 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.17.0] - 2027-01-02
+
 ### Added
 
 - Evidence panel (roadmap 7.1 / F1): ingestion now keeps the registry
