@@ -278,6 +278,12 @@ export interface TrialRecord {
     type?: string
     description?: string
   }>
+  /**
+   * Publications linked in the registry record, identifiers only. Absent or
+   * empty when the record links no publications; a linked publication is not
+   * a statement that it reports this trial's results.
+   */
+  references?: Array<{ pmid?: string; type?: string | null }>
   /** Parsed eligibility criteria, capped at 500 and sorted by span start. */
   eligible_criteria?: EligibleCriterion[]
   /** Structured summary, when the server includes one for this endpoint. */

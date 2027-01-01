@@ -260,6 +260,12 @@ export const trialResponse: TrialRecord = {
       description: 'A test drug given once daily.',
     },
   ],
+  // A RESULT link, an untyped link, and a malformed PMID the panel must drop.
+  references: [
+    { pmid: '36778595', type: 'RESULT' },
+    { pmid: '12345678', type: null },
+    { pmid: 'not-a-pmid', type: 'BACKGROUND' },
+  ],
   arms: [
     {
       label: 'Example therapy arm',

@@ -86,6 +86,11 @@ pub(crate) fn tiny_docs() -> Vec<Value> {
             "phase": "PHASE2",
             "countries": ["United States"],
             "interventions": [{"type": "DRUG", "name": "Tamoxifen"}],
+            "references": [
+                {"pmid": "28967708", "type": "BACKGROUND"},
+                {"pmid": "36778595", "type": "RESULT"},
+                {"pmid": "12345678", "type": null},
+            ],
             "snapshot_date": "2026-12-06",
         }),
         json!({

@@ -17,7 +17,14 @@ import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 
-from ingest.schema import MAX_FIELD_CHARS, MAX_LOCATIONS_PER_TRIAL, TrialLocation, TrialRecord
+from ingest.schema import (
+    MAX_FIELD_CHARS,
+    MAX_LOCATIONS_PER_TRIAL,
+    MAX_REFERENCES_PER_TRIAL,
+    ReferenceRecord,
+    TrialLocation,
+    TrialRecord,
+)
 
 #: How many bad line numbers to keep in the stats report (counts are exact).
 MAX_MALFORMED_LINE_SAMPLES = 100
@@ -35,6 +42,7 @@ AGE_UNIT_DAYS: dict[str, float] = {
 
 _DATE_RE = re.compile(r"^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$")
 _AGE_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*([A-Za-z]+)$")
+_PMID_RE = re.compile(r"^[0-9]+$")
 
 
 @dataclass
@@ -351,6 +359,37 @@ def _locations(ps: dict, limit: int, stats: ParseStats) -> list[TrialLocation]:
     return [loc for _, loc in chosen]
 
 
+def _references(ps: dict) -> list[ReferenceRecord]:
+    """Slim PubMed references from ``referencesModule.references``.
+
+    Only ``pmid`` + ``type`` are read: citation text, ``seeAlsoLinks`` and any
+    other registry keys are never copied (identifiers-only posture). An entry
+    is kept only when its pmid (trimmed, like every other registry string) is
+    a non-empty string of ASCII digits; ``type`` is trimmed and uppercased, or
+    ``None`` when absent/blank. Entries dedupe by pmid to the first
+    occurrence in registry order, capped at ``MAX_REFERENCES_PER_TRIAL``.
+    """
+    raw = _dig(ps, "referencesModule", "references")
+    if not isinstance(raw, list):
+        return []
+    out: list[ReferenceRecord] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        pmid = _text(item.get("pmid"))
+        if pmid is None or _PMID_RE.fullmatch(pmid) is None:
+            continue
+        if pmid in seen:
+            continue
+        seen.add(pmid)
+        ref_type = _text(item.get("type"))
+        out.append({"pmid": pmid, "type": ref_type.upper() if ref_type else None})
+        if len(out) >= MAX_REFERENCES_PER_TRIAL:
+            break
+    return out
+
+
 def _phases(ps: dict) -> str | None:
     phases = _str_list(_dig(ps, "designModule", "phases"))
     if not phases:
@@ -441,6 +480,7 @@ def parse_study(
         "enrollment": _enrollment(ps),
         "mesh_conditions": _mesh(ds, "conditionBrowseModule"),
         "mesh_interventions": _mesh(ds, "interventionBrowseModule"),
+        "references": _references(ps),
         "snapshot_date": snapshot_date,
         "content_hash": "",
     }

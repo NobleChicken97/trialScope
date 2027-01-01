@@ -866,6 +866,20 @@ try {
       markDecoration: (() => { const m = document.querySelector('.criterion-mark'); return m ? getComputedStyle(m).textDecorationLine : null; })(),
       termDecoration: (() => { const t = document.querySelector('.eligibility-text .term-link:not(.term-link--key)'); return t ? getComputedStyle(t).textDecorationLine : 'none'; })(),
       fhirHref: (() => { const a = [...document.querySelectorAll('a[href]')].find((x) => x.textContent.trim().startsWith('FHIR R4 ResearchStudy')); return a ? a.getAttribute('href') : null; })(),
+      evidence: (() => {
+        const section = document.querySelector('[aria-labelledby="trial-evidence-heading"]');
+        if (!section) return null;
+        return {
+          heading: document.querySelector('#trial-evidence-heading')?.textContent.trim() ?? null,
+          text: (section.textContent ?? '').replace(/\\s+/g, ' ').trim(),
+          links: [...section.querySelectorAll('a[href]')].map((a) => ({
+            text: (a.textContent ?? '').trim(),
+            href: a.getAttribute('href'),
+            target: a.getAttribute('target'),
+            rel: a.getAttribute('rel') ?? '',
+          })),
+        };
+      })(),
     })`),
   )
   check('trial: dialog open', trial.dialog)
@@ -873,6 +887,37 @@ try {
     'trial: FHIR export link present',
     typeof trial.fhirHref === 'string' && /\/api\/v1\/trial\/NCT\d+\/fhir$/.test(trial.fhirHref),
     String(trial.fhirHref),
+  )
+  // Publications panel: the opened trial may or may not carry linked
+  // references, so accept either PMID record links or the empty-state NCT
+  // search links. Every link must stay an external, opener-safe link to
+  // PubMed or Europe PMC, and the panel must not claim a linked publication
+  // reports this trial's results. Links are inspected, never followed.
+  const evidenceLinks = Array.isArray(trial.evidence?.links) ? trial.evidence.links : []
+  const evidenceIsEmptyState = /No publications are linked in the registry record\./.test(trial.evidence?.text ?? '')
+  const evidenceSearchLinksOk = evidenceLinks.some((link) => /^https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/\?term=NCT\d+$/.test(link.href ?? ''))
+    && evidenceLinks.some((link) => /^https:\/\/europepmc\.org\/search\?query=NCT\d+$/.test(link.href ?? ''))
+  const evidenceRecordLinksOk = evidenceLinks.length > 0 && evidenceLinks.every((link) =>
+    /^https:\/\/(pubmed\.ncbi\.nlm\.nih\.gov\/\d+\/|europepmc\.org\/article\/MED\/\d+$)/.test(link.href ?? ''),
+  )
+  const evidenceLinksSafe = evidenceLinks.length > 0
+    && evidenceLinks.every((link) => link.target === '_blank' && /(?:^|\s)(noopener|noreferrer)(?:\s|$)/.test(link.rel ?? ''))
+  const evidenceWordingOk = /not a statement that it reports this trial/.test(trial.evidence?.text ?? '')
+  check(
+    'trial: publications panel links are safe and external',
+    trial.evidence?.heading === 'Publications linked to this trial'
+      && evidenceLinksSafe
+      && (evidenceIsEmptyState ? evidenceSearchLinksOk : evidenceRecordLinksOk)
+      && evidenceWordingOk,
+    JSON.stringify({
+      heading: trial.evidence?.heading ?? null,
+      empty: evidenceIsEmptyState,
+      searchOk: evidenceSearchLinksOk,
+      recordOk: evidenceRecordLinksOk,
+      safe: evidenceLinksSafe,
+      wording: evidenceWordingOk,
+      links: evidenceLinks,
+    }).slice(0, 500),
   )
   await screenshot('trial-sheet-1280')
   check('trial: raw criteria have clickable terms', trial.rawTerms > 0, String(trial.rawTerms))

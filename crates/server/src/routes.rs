@@ -1814,6 +1814,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn trial_detail_passes_through_references_identifiers() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+
+        // Stored `references` are identifiers only and pass through the
+        // handler unchanged: values and order preserved, `type: null` kept.
+        let (status, body) = get(&app, "/api/v1/trial/NCT00000001").await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_str(&body).expect("trial JSON");
+        assert_eq!(value["safety"], crate::SAFETY_STATEMENT);
+        assert_eq!(
+            value["references"],
+            serde_json::json!([
+                {"pmid": "28967708", "type": "BACKGROUND"},
+                {"pmid": "36778595", "type": "RESULT"},
+                {"pmid": "12345678", "type": null},
+            ])
+        );
+
+        // A trial stored without `references` stays valid and returns none.
+        let (status, body) = get(&app, "/api/v1/trial/NCT00000002").await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_str(&body).expect("trial JSON");
+        assert_eq!(value["safety"], crate::SAFETY_STATEMENT);
+        assert!(value.get("references").is_none(), "{body}");
+    }
+
+    #[tokio::test]
     async fn trial_fhir_export_serves_a_research_study_or_404() {
         let (_dir, state) = test_state();
         let app = router(server(state));

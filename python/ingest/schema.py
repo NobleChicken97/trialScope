@@ -24,19 +24,27 @@ Conventions
   capped at ``MAX_LOCATIONS_PER_TRIAL``. Contact names, emails and phones from
   the registry are never ingested. ``countries`` stays the sorted distinct
   country list derived from *all* raw locations (compat, unaffected by the cap).
+- ``references``: PubMed identifiers from ``referencesModule.references`` as
+  ``{"pmid", "type"}`` pairs only (digits-only pmid, registry type or ``None``),
+  in registry order, deduped by pmid and capped at
+  ``MAX_REFERENCES_PER_TRIAL``. Citation text and ``seeAlsoLinks`` are never
+  ingested; entries without a valid pmid are dropped.
 """
 
 from typing import TypedDict
 
 #: Version of this record schema; bump on any breaking field change.
-#: 1.1.0 adds the backward-compatible ``locations`` field; tolerant readers
-#: that ignore unknown keys (the Rust server/indexer read records as generic
-#: JSON) are unaffected, and the store file format stays ``FORMAT_VERSION`` 1.
-SCHEMA_VERSION = "1.1.0"
+#: 1.1.0 adds the backward-compatible ``locations`` field; 1.2.0 adds the
+#: backward-compatible ``references`` field (pmid + type only). Tolerant
+#: readers that ignore unknown keys (the Rust server/indexer read records as
+#: generic JSON) are unaffected, and the store file format stays
+#: ``FORMAT_VERSION`` 1.
+SCHEMA_VERSION = "1.2.0"
 
 #: Version of the parser/normalizer that produced a store; recorded in the manifest.
-#: 1.1.0 extracts slim ``locations`` (no contacts) alongside ``countries``.
-PARSER_VERSION = "1.1.0"
+#: 1.1.0 extracts slim ``locations`` (no contacts) alongside ``countries``;
+#: 1.2.0 extracts slim ``references`` (pmid + type, citation text dropped).
+PARSER_VERSION = "1.2.0"
 
 #: Cap on ``locations`` kept per trial. Raw registries have a long tail (the
 #: 9k demo sample tops out above 2400 sites for one trial), so the cap bounds
@@ -45,6 +53,12 @@ PARSER_VERSION = "1.1.0"
 #: kept entries are restored to input order. ``countries`` is derived from
 #: all raw locations before this cap, so the cap never shrinks it.
 MAX_LOCATIONS_PER_TRIAL = 50
+
+#: Cap on ``references`` kept per trial. The 9k demo sample tops out at 134 raw
+#: reference entries for one trial; keeping the first 50 deduped entries (by
+#: pmid, in registry order) bounds record size while preserving every pmid the
+#: evidence panel needs for typical records.
+MAX_REFERENCES_PER_TRIAL = 50
 
 #: Documented cap for any single text field. Real registry records top out
 #: around 32k characters (detailed description) and 15k (eligibility criteria);
@@ -76,6 +90,14 @@ class OutcomeRecord(TypedDict):
 class MeshTermRecord(TypedDict):
     id: str | None
     term: str
+
+
+class ReferenceRecord(TypedDict):
+    """One PubMed reference identifier. ``type`` is the registry type
+    (e.g. ``"BACKGROUND"``/``"RESULT"``/``"DERIVED"``) or ``None``."""
+
+    pmid: str
+    type: str | None
 
 
 class TrialLocation(TypedDict):
@@ -121,6 +143,7 @@ class TrialRecord(TypedDict):
     enrollment: int | None
     mesh_conditions: list[MeshTermRecord]
     mesh_interventions: list[MeshTermRecord]
+    references: list[ReferenceRecord]
     #: Ingestion metadata.
     snapshot_date: str
     content_hash: str

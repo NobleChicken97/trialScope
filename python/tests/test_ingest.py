@@ -16,8 +16,10 @@ from ingest.cli import main
 from ingest.schema import (
     MAX_FIELD_CHARS,
     MAX_LOCATIONS_PER_TRIAL,
+    MAX_REFERENCES_PER_TRIAL,
     PARSER_VERSION,
     SCHEMA_VERSION,
+    ReferenceRecord,
     TrialLocation,
     TrialRecord,
 )
@@ -527,6 +529,159 @@ def test_locations_determinism_and_content_hash():
     )
     c = parse.parse_study(moved, "2026-12-06")
     assert c is not None and c["content_hash"] != a["content_hash"]
+
+
+# ---------------------------------------------------------------------------
+# references: pmid + type only, no citation, dedupe, cap
+# ---------------------------------------------------------------------------
+
+
+def _study_with_references(references, **module_extra) -> dict:
+    study = make_study()
+    study["protocolSection"]["referencesModule"] = {
+        "references": references,
+        **module_extra,
+    }
+    return study
+
+
+def test_references_extracted_pmid_and_type_only_citation_dropped():
+    record = parse.parse_study(
+        _study_with_references(
+            [
+                {
+                    "pmid": "28967708",
+                    "type": "BACKGROUND",
+                    "citation": "Hunt H, Donaldson K SENTINEL-CITATION-TEXT",
+                    "retractions": [{"pmid": "999"}],
+                },
+                {"pmid": "36778595", "type": "  result ", "citation": "A result paper."},
+                {"pmid": "37686725", "citation": "No type given."},
+                {"pmid": "12345678", "type": "  ", "citation": "Blank type."},
+            ],
+            seeAlsoLinks=[{"label": "SENTINEL-SEEALSO", "url": "https://example.invalid/x"}],
+        ),
+        "2026-12-06",
+    )
+    assert record is not None
+    assert record["references"] == [
+        {"pmid": "28967708", "type": "BACKGROUND"},
+        {"pmid": "36778595", "type": "RESULT"},
+        {"pmid": "37686725", "type": None},
+        {"pmid": "12345678", "type": None},
+    ]
+    assert set(record["references"][0]) == set(ReferenceRecord.__annotations__)
+    assert all(set(ref) == {"pmid", "type"} for ref in record["references"])
+    blob = json.dumps(record, ensure_ascii=False)
+    assert "SENTINEL-CITATION-TEXT" not in blob
+    assert "citation" not in blob
+    assert "SENTINEL-SEEALSO" not in blob
+    assert "seeAlsoLinks" not in blob
+    assert "retractions" not in blob
+
+
+def test_references_drop_missing_non_digit_and_non_string_pmids():
+    record = parse.parse_study(
+        _study_with_references(
+            [
+                {"type": "BACKGROUND", "citation": "No pmid at all."},
+                {"pmid": "", "type": "BACKGROUND"},
+                {"pmid": "   ", "type": "BACKGROUND"},
+                {"pmid": None, "type": "BACKGROUND"},
+                {"pmid": "123abc", "type": "BACKGROUND"},
+                {"pmid": "12.3", "type": "RESULT"},
+                {"pmid": "-123", "type": "RESULT"},
+                {"pmid": "+123", "type": "RESULT"},
+                {"pmid": 28967708, "type": "BACKGROUND"},  # int, not a string
+                {"pmid": True, "type": "BACKGROUND"},
+                {"pmid": "١٢٣", "type": "BACKGROUND"},  # non-ASCII digits
+                {"pmid": "²", "type": "BACKGROUND"},  # superscript two, isdigit() but not ASCII
+                "not-a-dict",
+                None,
+                42,
+                {"pmid": "  98765  ", "type": "derived"},  # trimmed like other strings
+            ]
+        ),
+        "2026-12-06",
+    )
+    assert record is not None
+    assert record["references"] == [{"pmid": "98765", "type": "DERIVED"}]
+
+
+def test_references_dedupe_keeps_first_and_preserves_order():
+    record = parse.parse_study(
+        _study_with_references(
+            [
+                {"pmid": "111", "type": "RESULT"},
+                {"pmid": "222", "type": "BACKGROUND"},
+                {"pmid": "111", "type": "BACKGROUND"},  # duplicate pmid: first wins
+                {"pmid": "333"},
+                {"pmid": "222", "type": "DERIVED"},  # duplicate pmid: dropped
+            ]
+        ),
+        "2026-12-06",
+    )
+    assert record is not None
+    assert record["references"] == [
+        {"pmid": "111", "type": "RESULT"},
+        {"pmid": "222", "type": "BACKGROUND"},
+        {"pmid": "333", "type": None},
+    ]
+
+
+def test_references_cap_applied_after_dedupe():
+    assert MAX_REFERENCES_PER_TRIAL == 50
+    refs = [{"pmid": "1", "type": "BACKGROUND"} for _ in range(5)] + [
+        {"pmid": str(2000 + i), "type": "RESULT"} for i in range(55)
+    ]
+    record = parse.parse_study(_study_with_references(refs), "2026-12-06")
+    assert record is not None
+    assert len(record["references"]) == MAX_REFERENCES_PER_TRIAL
+    assert [ref["pmid"] for ref in record["references"]] == ["1"] + [
+        str(2000 + i) for i in range(49)
+    ]
+    assert record["references"][0] == {"pmid": "1", "type": "BACKGROUND"}
+
+
+def test_references_missing_or_malformed_module_is_empty_list():
+    minimal = parse.parse_study(
+        {"protocolSection": {"identificationModule": {"nctId": "NCT00000001"}}},
+        "2026-12-06",
+    )
+    assert minimal is not None and minimal["references"] == []
+    assert minimal["references"] is not None
+
+    for module in (None, "bogus", 42, {}, {"references": None}, {"references": "nope"}):
+        study = make_study()
+        study["protocolSection"]["referencesModule"] = module
+        record = parse.parse_study(study, "2026-12-06")
+        assert record is not None and record["references"] == [], module
+
+
+def test_references_determinism_and_content_hash():
+    study = _study_with_references(
+        [{"pmid": "28967708", "type": "BACKGROUND", "citation": "First wording."}]
+    )
+    a = parse.parse_study(study, "2026-12-06")
+    b = parse.parse_study(study, "2026-12-06")
+    assert a is not None and b is not None
+    assert a == b
+    assert a["content_hash"] == b["content_hash"]
+
+    # Citation text is dropped, so rewording it changes nothing at all.
+    reworded = parse.parse_study(
+        _study_with_references(
+            [{"pmid": "28967708", "type": "BACKGROUND", "citation": "Completely different."}]
+        ),
+        "2026-12-06",
+    )
+    assert reworded is not None and reworded == a
+
+    changed = parse.parse_study(
+        _study_with_references([{"pmid": "28967709", "type": "BACKGROUND"}]),
+        "2026-12-06",
+    )
+    assert changed is not None and changed["content_hash"] != a["content_hash"]
 
 
 # ---------------------------------------------------------------------------

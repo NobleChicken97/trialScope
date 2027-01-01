@@ -288,7 +288,7 @@ describe('TrialDetail states and footer', () => {
 })
 
 describe('TrialDetail structured brief', () => {
-  it('orders the sheet: glance, studied, eligibility, outcomes, where, summary, description, interventions', async () => {
+  it('orders the sheet: glance, studied, eligibility, outcomes, where, summary, description, interventions, publications', async () => {
     mockApi()
     render(<TrialDetail nctId="NCT01234567" onClose={vi.fn()} />)
     await screen.findByText(/Inclusion Criteria/)
@@ -305,6 +305,7 @@ describe('TrialDetail structured brief', () => {
       'Registry summary',
       'Full registry description',
       'Interventions and arms',
+      'Publications linked to this trial',
     ])
     expect(
       screen.getByText(

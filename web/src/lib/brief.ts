@@ -79,6 +79,26 @@ export function registryUrl(nctId: string): string {
   return `https://clinicaltrials.gov/study/${encodeURIComponent(nctId)}`
 }
 
+/** PubMed record URL for a PMID. Callers validate the PMID is digits only. */
+export function pubmedUrl(pmid: string): string {
+  return `https://pubmed.ncbi.nlm.nih.gov/${encodeURIComponent(pmid)}/`
+}
+
+/** Europe PMC record URL for a PMID. Callers validate the PMID is digits only. */
+export function europePmcUrl(pmid: string): string {
+  return `https://europepmc.org/article/MED/${encodeURIComponent(pmid)}`
+}
+
+/** PubMed search URL for an NCT id, used when no publication is linked. */
+export function pubmedSearchUrl(nctId: string): string {
+  return `https://pubmed.ncbi.nlm.nih.gov/?term=${encodeURIComponent(nctId)}`
+}
+
+/** Europe PMC search URL for an NCT id, used when no publication is linked. */
+export function europePmcSearchUrl(nctId: string): string {
+  return `https://europepmc.org/search?query=${encodeURIComponent(nctId)}`
+}
+
 /** Capitalizes the first letter of a free-form registry value. */
 function humanize(value: string): string {
   const words = value.trim().replace(/[_-]+/g, ' ').toLowerCase()

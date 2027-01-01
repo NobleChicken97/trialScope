@@ -1662,6 +1662,28 @@ components:
         content_hash:
           type: string
           description: sha256 over the canonical JSON of the record excluding `content_hash` and `snapshot_date`.
+        references:
+          type: array
+          description: |
+            PubMed identifiers from the registry record's referencesModule
+            (ClinicalTrials.gov), identifiers only: citation text is
+            deliberately not stored (licensing/safety), so readers follow
+            the identifier to the source. `type` is the registry reference
+            type (e.g. `BACKGROUND`, `RESULT`) or null; it makes no claim
+            that a linked publication reports this trial's results. Absent
+            or empty when the trial has no registry references.
+          items:
+            type: object
+            required: [pmid]
+            additionalProperties: false
+            properties:
+              pmid:
+                type: string
+                pattern: '^[0-9]+$'
+                description: PubMed identifier, digits only.
+              type:
+                type: [string, 'null']
+                description: Registry reference type (e.g. `BACKGROUND`, `RESULT`), or null.
         eligible_criteria:
           type: array
           description: |

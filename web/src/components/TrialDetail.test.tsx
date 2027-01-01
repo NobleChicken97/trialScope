@@ -169,6 +169,122 @@ describe('TrialDetail', () => {
     expect(print).toHaveFocus()
   })
 
+  it('links publications from the registry record to PubMed and Europe PMC', async () => {
+    const fetchMock = mockApi()
+    const { container } = render(
+      <TrialDetail nctId="NCT01234567" onClose={vi.fn()} />,
+    )
+    await screen.findByText(/Inclusion Criteria/)
+
+    const section = screen.getByRole('region', {
+      name: 'Publications linked to this trial',
+    })
+    expect(
+      screen.getByRole('heading', {
+        name: 'Publications linked to this trial',
+      }),
+    ).toHaveAttribute('id', 'trial-evidence-heading')
+    expect(section).toHaveTextContent(
+      "A linked publication is not a statement that it reports this trial's results.",
+    )
+
+    const resultLink = within(section).getByRole('link', {
+      name: 'PMID 36778595',
+    })
+    expect(resultLink).toHaveAttribute(
+      'href',
+      'https://pubmed.ncbi.nlm.nih.gov/36778595/',
+    )
+    expect(resultLink).toHaveAttribute('target', '_blank')
+    expect(resultLink).toHaveAttribute('rel', 'noreferrer noopener')
+    expect(within(section).getByText('RESULT')).toBeInTheDocument()
+
+    const untypedLink = within(section).getByRole('link', {
+      name: 'PMID 12345678',
+    })
+    expect(untypedLink).toHaveAttribute(
+      'href',
+      'https://pubmed.ncbi.nlm.nih.gov/12345678/',
+    )
+
+    const europeLinks = within(section).getAllByRole('link', {
+      name: 'Europe PMC',
+    })
+    expect(europeLinks).toHaveLength(2)
+    expect(europeLinks[0]).toHaveAttribute(
+      'href',
+      'https://europepmc.org/article/MED/36778595',
+    )
+    expect(europeLinks[0]).toHaveAttribute('target', '_blank')
+    expect(europeLinks[0]).toHaveAttribute('rel', 'noreferrer noopener')
+    expect(europeLinks[1]).toHaveAttribute(
+      'href',
+      'https://europepmc.org/article/MED/12345678',
+    )
+
+    // The malformed PMID in the fixture is dropped, never turned into a link.
+    expect(within(section).queryByText(/not-a-pmid/)).not.toBeInTheDocument()
+    expect(within(section).queryByText('BACKGROUND')).not.toBeInTheDocument()
+    expect(
+      within(section).queryByRole('link', { name: /not-a-pmid/i }),
+    ).not.toBeInTheDocument()
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await expectNoA11yViolations(container)
+  })
+
+  it('offers publication searches when no publications are linked', async () => {
+    mockApi({ trial: { ...trialResponse, references: [] } })
+    const { container } = render(
+      <TrialDetail nctId="NCT01234567" onClose={vi.fn()} />,
+    )
+    await screen.findByText(/Inclusion Criteria/)
+
+    const section = screen.getByRole('region', {
+      name: 'Publications linked to this trial',
+    })
+    expect(section).toHaveTextContent(
+      'No publications are linked in the registry record.',
+    )
+    const pubmedSearch = within(section).getByRole('link', {
+      name: 'Search PubMed for NCT01234567',
+    })
+    expect(pubmedSearch).toHaveAttribute(
+      'href',
+      'https://pubmed.ncbi.nlm.nih.gov/?term=NCT01234567',
+    )
+    expect(pubmedSearch).toHaveAttribute('target', '_blank')
+    expect(pubmedSearch).toHaveAttribute('rel', 'noreferrer noopener')
+
+    const europeSearch = within(section).getByRole('link', {
+      name: 'Search Europe PMC for NCT01234567',
+    })
+    expect(europeSearch).toHaveAttribute(
+      'href',
+      'https://europepmc.org/search?query=NCT01234567',
+    )
+    expect(europeSearch).toHaveAttribute('target', '_blank')
+    expect(europeSearch).toHaveAttribute('rel', 'noreferrer noopener')
+
+    await expectNoA11yViolations(container)
+  })
+
+  it('offers publication searches when references are absent', async () => {
+    mockApi({ trial: { ...trialResponse, references: undefined } })
+    render(<TrialDetail nctId="NCT01234567" onClose={vi.fn()} />)
+    await screen.findByText(/Inclusion Criteria/)
+
+    expect(
+      screen.getByText('No publications are linked in the registry record.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Search PubMed for NCT01234567' }),
+    ).toHaveAttribute(
+      'href',
+      'https://pubmed.ncbi.nlm.nih.gov/?term=NCT01234567',
+    )
+  })
+
   it('shows an API error with a retry action', async () => {
     vi.stubGlobal(
       'fetch',

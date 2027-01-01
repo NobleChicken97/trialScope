@@ -69,6 +69,7 @@ TRACKED_MISSING_FIELDS = (
     "enrollment",
     "mesh_conditions",
     "mesh_interventions",
+    "references",
 )
 
 #: Text fields whose maximum length is reported (they are the long ones).

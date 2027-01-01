@@ -6,12 +6,16 @@ import type { ReferenceTerm } from '../lib/referenceTerms'
 import {
   briefFromRecord,
   briefSentence,
+  europePmcSearchUrl,
+  europePmcUrl,
   formatAgeRange,
   formatDate,
   formatEnrollment,
   formatSex,
   formatStudyType,
   outcomeItems,
+  pubmedSearchUrl,
+  pubmedUrl,
   registryUrl,
 } from '../lib/brief'
 import type { OutcomeItem } from '../lib/brief'
@@ -499,6 +503,14 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
     (item) => item.kind === 'secondary',
   )
   const arms = trial?.arms ?? []
+  // Identifiers only, and only digit PMIDs ever become links: a malformed
+  // registry value must not be turned into a URL.
+  const references = (trial?.references ?? []).filter(
+    (
+      reference,
+    ): reference is { pmid: string; type?: string | null } =>
+      typeof reference.pmid === 'string' && /^\d+$/.test(reference.pmid),
+  )
   const parsedTotal =
     (brief?.criteria.inclusion ?? 0) + (brief?.criteria.exclusion ?? 0)
   const whereClauses = brief
@@ -1019,6 +1031,80 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
                   )}
                 </section>
               )}
+
+              <section
+                className="trial-section"
+                aria-labelledby="trial-evidence-heading"
+              >
+                <h3
+                  id="trial-evidence-heading"
+                  className="trial-section-title"
+                >
+                  Publications linked to this trial
+                </h3>
+                <p className="trial-section-note">
+                  Identifiers from the registry record — read publications at
+                  the source. A linked publication is not a statement that it
+                  reports this trial&apos;s results.
+                  {trial.snapshot_date &&
+                    ` Registry snapshot ${formatDate(trial.snapshot_date, 'day')}.`}
+                </p>
+                {references.length > 0 ? (
+                  <ul className="trial-interventions">
+                    {references.map((reference, index) => (
+                      <li key={`${reference.pmid}-${index}`}>
+                        <a
+                          href={pubmedUrl(reference.pmid)}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                        >
+                          PMID {reference.pmid}
+                        </a>
+                        {reference.type?.trim() && (
+                          <>
+                            {' '}
+                            <span className="trial-intervention__type">
+                              {reference.type.trim()}
+                            </span>
+                          </>
+                        )}{' '}
+                        ·{' '}
+                        <a
+                          href={europePmcUrl(reference.pmid)}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                        >
+                          Europe PMC
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <>
+                    <p className="hint">
+                      No publications are linked in the registry record.
+                    </p>
+                    <p>
+                      Search for this trial:{' '}
+                      <a
+                        href={pubmedSearchUrl(trial.nct_id)}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                      >
+                        Search PubMed for {trial.nct_id}
+                      </a>{' '}
+                      ·{' '}
+                      <a
+                        href={europePmcSearchUrl(trial.nct_id)}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                      >
+                        Search Europe PMC for {trial.nct_id}
+                      </a>
+                    </p>
+                  </>
+                )}
+              </section>
 
               <div className="trial-footer">
                 <div className="trial-registry">

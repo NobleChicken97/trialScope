@@ -8,6 +8,22 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+### Added
+
+- Evidence panel (roadmap 7.1 / F1): ingestion now keeps the registry
+  `referencesModule` identifiers only (`references: [{pmid, type}]`; citation
+  text and `seeAlsoLinks` are deliberately not stored; digits-only PMIDs,
+  de-duplicated, capped at 50 per trial; schema/parser 1.2.0). The trial
+  detail page gains a "Publications linked to this trial" section that links
+  each PMID to PubMed and Europe PMC with the registry reference type
+  (`RESULT`, `BACKGROUND`, `DERIVED`), validates PMIDs before building URLs,
+  states that a linked publication is not a claim that it reports the trial's
+  results, and offers PubMed / Europe PMC search links by NCT id when no
+  publications are linked. `GET /api/v1/trial/{nct_id}` passes `references`
+  through unchanged and `docs/api/openapi.yaml` documents the field. The demo
+  store was rebuilt: 3,397 of 9,000 trials carry at least one reference
+  identifier (15,736 identifiers kept).
+
 ## [1.16.0] - 2027-01-01
 
 ### Added

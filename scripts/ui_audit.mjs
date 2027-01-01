@@ -2210,6 +2210,28 @@ function stateList() {
         )
         if (String(ok || '').startsWith('error:')) return { apiSkip: true, detail: ok }
         if (ok !== 'ready') return { apiSkip: true, detail: `trial sheet did not finish loading (${ok || 'timeout'})` }
+        // Publications panel: tolerate either linked-record links or the
+        // empty-state NCT search links (the opened trial is data-dependent),
+        // but any link present must be opener-safe and to PubMed/Europe PMC.
+        // Links are inspected only, never followed.
+        const evidence = await evaluate(`(() => {
+          const section = document.querySelector('[aria-labelledby="trial-evidence-heading"]');
+          if (!section) return null;
+          return [...section.querySelectorAll('a[href]')].map((a) => ({
+            href: a.getAttribute('href'),
+            target: a.getAttribute('target'),
+            rel: a.getAttribute('rel') ?? '',
+          }));
+        })()`)
+        if (Array.isArray(evidence)) {
+          const unsafe = evidence.filter((link) => {
+            const relTokens = String(link.rel ?? '').split(/\s+/)
+            const href = String(link.href ?? '')
+            const safeHost = href.startsWith('https://pubmed.ncbi.nlm.nih.gov/') || href.startsWith('https://europepmc.org/')
+            return link.target !== '_blank' || !(relTokens.includes('noopener') || relTokens.includes('noreferrer')) || !safeHost
+          })
+          if (unsafe.length > 0) return { fail: `publications panel has unsafe external links: ${JSON.stringify(unsafe).slice(0, 200)}` }
+        }
         return null
       },
     },
