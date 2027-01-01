@@ -8,6 +8,8 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.18.0] - 2027-01-02
+
 ### Added
 
 - Reproducibility package (roadmap 8.2 / G5): `make reproduce`
