@@ -8,6 +8,8 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.15.0] - 2027-01-01
+
 ### Added
 
 - FHIR R4 `ResearchStudy` export: `GET /api/v1/trial/{nct_id}/fhir` returns the
