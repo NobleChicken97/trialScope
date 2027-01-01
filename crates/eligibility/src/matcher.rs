@@ -1673,8 +1673,11 @@ fn evaluate_performance_status(criterion: &Criterion, profile: &PatientProfile) 
 #[cfg(test)]
 mod tests {
     use super::{
-        AgeBounds, Evaluation, MatchConfig, Verdict, evaluate_criterion, evaluate_ruleset,
-        parse_age_bounds,
+        AgeBounds, Evaluation, MAY_BE_ELIGIBLE_WORDING, MatchConfig, Verdict, age_range_partner,
+        approx_eq, evaluate_criterion, evaluate_ruleset, has_negative_pregnancy_status,
+        has_negative_pregnancy_test, has_positive_pregnancy_status, has_pregnancy_guidance,
+        has_pregnancy_plan, is_pregnancy_word, lex, may_be_eligible_wording, parse_age_bounds,
+        parse_ecog_max, positive_test_status, pregnancy_test_near, word_tokens,
     };
     use crate::criterion::{Criterion, CriterionKind, LabCheck, LabComparator, Polarity, RuleSet};
     use crate::explanation::explain;
@@ -1708,6 +1711,42 @@ mod tests {
             comparator: LabComparator::Lt,
             threshold,
             unit: unit.to_string(),
+        }
+    }
+
+    fn lab_comparator_rule(comparator: LabComparator, threshold: f64) -> Criterion {
+        let mut rule = criterion(CriterionKind::LabValue, "creatinine lab check");
+        rule.slots.lab = Some(LabCheck {
+            name: "creatinine".to_string(),
+            comparator,
+            threshold,
+            unit: "mg/dL".to_string(),
+        });
+        rule
+    }
+
+    fn tokens_of(text: &str) -> Vec<String> {
+        word_tokens(text)
+    }
+
+    fn assert_pregnancy_reason(text: &str, expected: &str) {
+        let rule = criterion(CriterionKind::Pregnancy, text);
+        for pregnant in [Some(false), Some(true)] {
+            let candidate = PatientProfile {
+                pregnant,
+                ..profile()
+            };
+            let result = evaluate_criterion(&rule, &candidate);
+            assert_eq!(
+                result.result,
+                Evaluation::Unknown,
+                "unknown expected: {text} (pregnant={pregnant:?})"
+            );
+            assert!(
+                result.reason.contains(expected),
+                "{text} (pregnant={pregnant:?}): reason {:?} should contain {expected:?}",
+                result.reason
+            );
         }
     }
 
@@ -2636,6 +2675,744 @@ mod tests {
         let profile = profile_with_biomarkers(&["EGFR"]);
         assert_eq!(
             evaluate_criterion(&rule, &profile).result,
+            Evaluation::Unknown
+        );
+    }
+
+    // --- First cargo-mutants triage (run 53131349565) ---------------------
+    // Tests below kill the 93 first-run survivors by function group, except
+    // the eight equivalent mutants excluded in `.cargo/mutants.toml` (each
+    // exclusion there states why no observable behaviour can differ).
+    // Expectations follow docs/safety.md and the documented intent of each
+    // helper; no production logic is changed by this triage.
+
+    #[test]
+    fn approved_wording_and_age_bounds_description_are_exact() {
+        // Kills: may_be_eligible_wording -> "" / "xyzzy" (188:5) and
+        // AgeBounds::describe -> "" / "xyzzy" (867:9). Loose `contains`
+        // checks would let a replaced constant pass; assert equality.
+        assert_eq!(may_be_eligible_wording(), MAY_BE_ELIGIBLE_WORDING);
+        assert_eq!(
+            may_be_eligible_wording(),
+            "may be eligible based on the information provided"
+        );
+        assert_eq!(
+            AgeBounds {
+                min: Some(18),
+                max: Some(75)
+            }
+            .describe(),
+            "18 to 75 years"
+        );
+        assert_eq!(
+            AgeBounds {
+                min: Some(18),
+                max: None
+            }
+            .describe(),
+            "at least 18 years"
+        );
+        assert_eq!(
+            AgeBounds {
+                min: None,
+                max: Some(75)
+            }
+            .describe(),
+            "at most 75 years"
+        );
+        assert_eq!(AgeBounds::default().describe(), "no age bound");
+    }
+
+    #[test]
+    fn approx_eq_uses_relative_tolerance_with_unit_floor() {
+        // Kills: approx_eq -> false/true (709:5) and the operators at
+        // 710:11 (-), 710:26 (<=) and 710:34 (*).
+        assert!(approx_eq(1.0, 1.0), "equal values");
+        assert!(approx_eq(5.0, 5.0), "equal non-zero values");
+        assert!(!approx_eq(5.0, -5.0), "sign flip is not approximate");
+        assert!(!approx_eq(1.0, 2.0), "far apart at unit scale");
+        assert!(!approx_eq(1.0, 1.1), "far apart");
+        assert!(approx_eq(1.0, 1.0 + 5e-10), "within 1e-9 of scale 1");
+        assert!(!approx_eq(1.0, 1.0 + 2e-9), "outside 1e-9 of scale 1");
+        assert!(approx_eq(0.0, 5e-10), "scale floor is 1.0 near zero");
+        assert!(
+            approx_eq(1_000_000_000.0, 1_000_000_000.5),
+            "tolerance scales with magnitude"
+        );
+        assert!(
+            !approx_eq(1_000_000_000.0, 1_000_000_002.0),
+            "outside scaled tolerance"
+        );
+    }
+
+    #[test]
+    fn lab_comparators_are_exact_at_the_threshold() {
+        // Kills: evaluate_lab_check 783:40 (< -> <=), 784:40 (<= -> >) and
+        // 785:40 (> -> < / == / >=). The profile creatinine is 1.2 mg/dL, so
+        // threshold 1.2 is the exact-equality boundary for every comparator.
+        let cases = [
+            (LabComparator::Lt, 1.2, Evaluation::Violated),
+            (LabComparator::Lt, 1.5, Evaluation::Satisfied),
+            (LabComparator::Lt, 1.0, Evaluation::Violated),
+            (LabComparator::Le, 1.2, Evaluation::Satisfied),
+            (LabComparator::Le, 1.0, Evaluation::Violated),
+            (LabComparator::Le, 1.5, Evaluation::Satisfied),
+            (LabComparator::Gt, 1.2, Evaluation::Violated),
+            (LabComparator::Gt, 1.0, Evaluation::Satisfied),
+            (LabComparator::Gt, 1.5, Evaluation::Violated),
+            (LabComparator::Ge, 1.2, Evaluation::Satisfied),
+            (LabComparator::Ge, 1.5, Evaluation::Violated),
+            (LabComparator::Ge, 1.0, Evaluation::Satisfied),
+            (LabComparator::Eq, 1.2, Evaluation::Satisfied),
+            (LabComparator::Eq, 1.5, Evaluation::Violated),
+        ];
+        for (comparator, threshold, expected) in cases {
+            let rule = lab_comparator_rule(comparator, threshold);
+            assert_eq!(
+                evaluate_criterion(&rule, &profile()).result,
+                expected,
+                "{comparator:?} {threshold}"
+            );
+        }
+        // Near-equal Eq goes through approx_eq, not exact float equality.
+        let near = lab_comparator_rule(LabComparator::Eq, 1.2 + 5e-10);
+        assert_eq!(
+            evaluate_criterion(&near, &profile()).result,
+            Evaluation::Satisfied
+        );
+    }
+
+    #[test]
+    fn negation_reason_prefix_tracks_the_flipped_outcome() {
+        // Kills: apply_negation 423:29 (== -> !=). A flipped unknown must say
+        // "still unknown"; a flipped decided outcome must name the
+        // underlying check. Result-only assertions cannot see the swap.
+        let mut rule = criterion(CriterionKind::Condition, "No history of asthma");
+        rule.slots.conditions = vec!["asthma".to_string()];
+        rule.slots.negated = true;
+
+        let unknown = evaluate_criterion(&rule, &profile());
+        assert_eq!(unknown.result, Evaluation::Unknown);
+        assert!(
+            unknown
+                .reason
+                .starts_with("negated criterion, still unknown"),
+            "{}",
+            unknown.reason
+        );
+
+        let asthmatic = PatientProfile {
+            conditions: vec!["asthma".to_string()],
+            ..profile()
+        };
+        let flipped = evaluate_criterion(&rule, &asthmatic);
+        assert_eq!(flipped.result, Evaluation::Violated);
+        assert!(
+            flipped
+                .reason
+                .starts_with("negated criterion (underlying check Satisfied)"),
+            "{}",
+            flipped.reason
+        );
+        assert!(
+            !flipped.reason.contains("still unknown"),
+            "{}",
+            flipped.reason
+        );
+    }
+
+    #[test]
+    fn partial_token_match_reason_distinguishes_sharing_from_no_match() {
+        // Kills: shares_token -> false (469:5, partial collapses to "no
+        // match") and shares_token -> true (469:5, "no match" collapses to
+        // partial). Both paths are Unknown, so only the reason separates
+        // them; assert it on the condition and biomarker paths.
+        let mut lung = criterion(CriterionKind::Condition, "Diagnosis of lung cancer");
+        lung.slots.conditions = vec!["lung cancer".to_string()];
+        let partial_profile = PatientProfile {
+            conditions: vec!["lung disease".to_string()],
+            ..profile()
+        };
+        let partial = evaluate_criterion(&lung, &partial_profile);
+        assert_eq!(partial.result, Evaluation::Unknown);
+        assert!(
+            partial.reason.contains("partial token match"),
+            "{}",
+            partial.reason
+        );
+
+        let mut asthma = criterion(CriterionKind::Condition, "Diagnosis of asthma");
+        asthma.slots.conditions = vec!["asthma".to_string()];
+        let no_match = evaluate_criterion(&asthma, &profile());
+        assert_eq!(no_match.result, Evaluation::Unknown);
+        assert!(
+            no_match
+                .reason
+                .contains("no profile conditions entry matches"),
+            "{}",
+            no_match.reason
+        );
+        assert!(!no_match.reason.contains("partial"), "{}", no_match.reason);
+
+        let biomarker_partial_rule = biomarker_rule("EGFR T790M");
+        let partial_bio =
+            evaluate_criterion(&biomarker_partial_rule, &profile_with_biomarkers(&["EGFR"]));
+        assert!(
+            partial_bio.reason.contains("partial token match"),
+            "{}",
+            partial_bio.reason
+        );
+        let none_bio = evaluate_criterion(
+            &biomarker_partial_rule,
+            &profile_with_biomarkers(&["BRAF V600E"]),
+        );
+        assert!(
+            none_bio
+                .reason
+                .contains("no profile biomarkers entry matches"),
+            "{}",
+            none_bio.reason
+        );
+    }
+
+    #[test]
+    fn non_prefix_stays_attached_in_word_tokens_and_matching() {
+        // Kills: word_tokens 449:26 (== -> != on `character == '-'`). With
+        // the mutant, `non-small` tokenizes to `non` + `small`, so an
+        // *inclusion* for small-cell disease would be satisfied by a
+        // non-small-cell profile (the exclusion path is saved by the
+        // less-specific guard, the inclusion path is not).
+        assert_eq!(
+            tokens_of("non-small cell lung cancer"),
+            vec!["non-small", "cell", "lung", "cancer"]
+        );
+        let mut rule = criterion(
+            CriterionKind::Condition,
+            "Histologically confirmed small cell lung cancer",
+        );
+        rule.slots.conditions = vec!["small cell lung cancer".to_string()];
+        let nsclc = PatientProfile {
+            conditions: vec!["non-small cell lung cancer".to_string()],
+            ..profile()
+        };
+        let result = evaluate_criterion(&rule, &nsclc);
+        assert_eq!(result.result, Evaluation::Unknown);
+        assert!(result.reason.contains("partial"), "{}", result.reason);
+    }
+
+    #[test]
+    fn age_range_partner_boundaries_and_ordering_are_exact() {
+        // Kills: age_range_partner 1028:14 (> -> == / >= on the first
+        // number), 1039:19 (> -> == / >= on the second) and 1050:30
+        // (<= -> > ordering). The ordering mutant is masked in
+        // parse_age_bounds by the min/max swap, so assert the partner
+        // directly; the 120 boundaries are observable either way.
+        let ascending = lex("age 18 to 75 years");
+        assert_eq!(age_range_partner(&ascending, 1), Some((3, 18, 75)));
+        let descending = lex("age 75 to 18 years");
+        assert_eq!(age_range_partner(&descending, 1), Some((3, 18, 75)));
+        let first_120 = lex("age 120 to 120 years");
+        assert_eq!(age_range_partner(&first_120, 1), Some((3, 120, 120)));
+        let second_120 = lex("age 18 to 120 years");
+        assert_eq!(age_range_partner(&second_120, 1), Some((3, 18, 120)));
+
+        assert_eq!(
+            parse_age_bounds("Age 120 to 120 years"),
+            AgeBounds {
+                min: Some(120),
+                max: Some(120)
+            }
+        );
+        assert_eq!(
+            parse_age_bounds("Age 18 to 120 years"),
+            AgeBounds {
+                min: Some(18),
+                max: Some(120)
+            }
+        );
+    }
+
+    #[test]
+    fn parse_age_bounds_accepts_120_and_swaps_reversed_separate_bounds() {
+        // Kills: parse_age_bounds 1137:18 (> -> == / >= skips the value
+        // 120) and 1161:16 (> -> == leaves reversed separate bounds
+        // unswapped). The > -> >= mutant at 1161 is equivalent (swapping
+        // equal bounds is the identity) and is excluded in mutants.toml.
+        assert_eq!(
+            parse_age_bounds("Age 120 years or older"),
+            AgeBounds {
+                min: Some(120),
+                max: None
+            }
+        );
+        assert_eq!(
+            parse_age_bounds("under 18 years, at least 75 years"),
+            AgeBounds {
+                min: Some(18),
+                max: Some(75)
+            }
+        );
+    }
+
+    #[test]
+    fn unanchored_numbers_do_not_become_age_bounds() {
+        // Kills: is_year_unit -> true (911:5) via "18 to 75 dogs" (no year
+        // unit after the partner), is_age_word -> true (915:5) via "score
+        // 18 to 75 points" (no age word before, no year after), the whole
+        // age_number_is_anchored -> true (1062:5), and its 1096:33
+        // (&& -> ||) mutant via numbers with only an age-after word, only
+        // a comparator-before, or only a bare year unit.
+        assert_eq!(parse_age_bounds("18 to 75 dogs"), AgeBounds::default());
+        assert_eq!(
+            parse_age_bounds("score 18 to 75 points"),
+            AgeBounds::default()
+        );
+        assert_eq!(parse_age_bounds("score 18 points"), AgeBounds::default());
+        assert_eq!(parse_age_bounds("score 18 older"), AgeBounds::default());
+        assert_eq!(parse_age_bounds("over 18 points"), AgeBounds::default());
+        assert_eq!(
+            parse_age_bounds("18 years scoring point"),
+            AgeBounds::default()
+        );
+    }
+
+    #[test]
+    fn age_context_guards_use_the_documented_windows_and_words() {
+        // Kills: age_context_allows 933:40 (== -> != on "consent"), 934:9
+        // (&& -> || on the consent guard), 954:9 (&& -> || on the lab-unit
+        // guard), 961:38 (+ -> * on the window end) and 1021:16
+        // (&& -> || on soft-ban && malignancy).
+        //
+        // A guardian far outside the +-14 window and with no consent
+        // anywhere does not ban the age bound (the consent guard needs
+        // consent itself, and the hard-ban scan is window-local).
+        let guardian_far = format!("guardian {}18 years or older", "alpha ".repeat(20));
+        assert_eq!(
+            parse_age_bounds(&guardian_far),
+            AgeBounds {
+                min: Some(18),
+                max: None
+            }
+        );
+        // Consent anywhere in the text does ban it (consent-clause ages
+        // such as a jurisdiction's age of consent are not trial bounds).
+        let consent_far = format!("consent {}18 years or older", "alpha ".repeat(20));
+        assert_eq!(parse_age_bounds(&consent_far), AgeBounds::default());
+
+        // "for patients" without any lab unit is ordinary age wording.
+        assert_eq!(
+            parse_age_bounds("for patients 18 years or older"),
+            AgeBounds {
+                min: Some(18),
+                max: None
+            }
+        );
+        // The lab qualifier the guard exists for stays banned.
+        assert_eq!(
+            parse_age_bounds("creatinine >= 50 ml/min for patients > 65 years"),
+            AgeBounds::default()
+        );
+
+        // A hard-ban word more than 14 tokens after the number is outside
+        // the window (index 10 here, so index * 14 would wrongly include
+        // the distant "treatment").
+        let distant_ban = format!(
+            "{}18 years or older {}treatment",
+            "alpha ".repeat(10),
+            "alpha ".repeat(20)
+        );
+        assert_eq!(
+            parse_age_bounds(&distant_ban),
+            AgeBounds {
+                min: Some(18),
+                max: None
+            }
+        );
+
+        // Soft ban alone (prior/after, no malignancy word) and malignancy
+        // alone do not ban; only the combination does.
+        assert_eq!(
+            parse_age_bounds("after prior screening 18 years or older"),
+            AgeBounds {
+                min: Some(18),
+                max: None
+            }
+        );
+        assert_eq!(
+            parse_age_bounds("18 years or older with cancer history"),
+            AgeBounds {
+                min: Some(18),
+                max: None
+            }
+        );
+    }
+
+    #[test]
+    fn up_to_and_no_older_wordings_say_maximum() {
+        // Kills: single_age_says_max 1108:9 (|| -> && before the "up to"
+        // pair). Each text reaches "say max" through exactly one of the
+        // two pair checks, with no max word around the number.
+        assert_eq!(
+            parse_age_bounds("up to 18 years of age"),
+            AgeBounds {
+                min: None,
+                max: Some(18)
+            }
+        );
+        assert_eq!(
+            parse_age_bounds("no older than 18 years"),
+            AgeBounds {
+                min: None,
+                max: Some(18)
+            }
+        );
+    }
+
+    #[test]
+    fn evaluate_age_accepts_exactly_the_minimum_and_maximum() {
+        // Kills: evaluate_age 1183:66 (< -> <=) and 1189:66 (> -> >=).
+        // Bounds are inclusive (parse_age_bounds widens strict
+        // comparators toward not excluding), so age == bound satisfies.
+        let at_years = |years: u32| PatientProfile {
+            age_days: Some(years * 365),
+            ..profile()
+        };
+        let minimum = criterion(CriterionKind::Age, "18 years or older");
+        assert_eq!(
+            evaluate_criterion(&minimum, &at_years(18)).result,
+            Evaluation::Satisfied
+        );
+        assert_eq!(
+            evaluate_criterion(&minimum, &at_years(17)).result,
+            Evaluation::Violated
+        );
+        let range = criterion(CriterionKind::Age, "Age 18 to 75 years");
+        assert_eq!(
+            evaluate_criterion(&range, &at_years(75)).result,
+            Evaluation::Satisfied
+        );
+        assert_eq!(
+            evaluate_criterion(&range, &at_years(76)).result,
+            Evaluation::Violated
+        );
+        assert_eq!(
+            evaluate_criterion(&range, &at_years(18)).result,
+            Evaluation::Satisfied
+        );
+    }
+
+    #[test]
+    fn is_pregnancy_word_matches_only_pregnancy_stems() {
+        // Kills: is_pregnancy_word -> true (1299:5). The public path also
+        // separates them: a pregnancy-kind text with no pregnancy word is
+        // "could not be extracted", not merely ambiguous.
+        for word in [
+            "pregnant",
+            "pregnancy",
+            "pregnancies",
+            "non-pregnant",
+            "nonpregnant",
+        ] {
+            assert!(is_pregnancy_word(word), "{word}");
+        }
+        for word in ["dog", "pre", "non", "negative", "test", "screening"] {
+            assert!(!is_pregnancy_word(word), "{word}");
+        }
+        let rule = criterion(CriterionKind::Pregnancy, "Female participants only");
+        let pregnant = PatientProfile {
+            pregnant: Some(true),
+            ..profile()
+        };
+        let result = evaluate_criterion(&rule, &pregnant);
+        assert_eq!(result.result, Evaluation::Unknown);
+        assert!(
+            result.reason.contains("could not be extracted"),
+            "{}",
+            result.reason
+        );
+    }
+
+    #[test]
+    fn pregnancy_test_near_covers_only_the_documented_positions() {
+        // Kills the pregnancy_test_near mutants at 1316:24 (+ -> * on
+        // index+2), 1318:9 (|| -> && before index+3), 1319:24 (+ -> * on
+        // index+3), 1324:14 (> -> <) and 1324:48 (- -> /) on the preceding
+        // test word, and 1327:11 (> -> == / >=), 1327:31 (- -> /),
+        // 1327:36 (== -> !=) and 1327:75 (- -> + / /) on "test for ...".
+        // Two operators are only reachable through their guards in the
+        // real code: at index 1 preceded by "for", > and >= differ in
+        // whether tokens[index - 2] is evaluated at all.
+        let cases: &[(&str, usize, bool)] = &[
+            ("pregnancy test", 0, true),
+            ("pregnancy screening", 0, true),
+            ("pregnancy aa test", 0, true),
+            ("pregnancy aa bb test", 0, true),
+            ("pregnancy aa bb cc test", 0, false),
+            ("aa pregnancy aa test", 1, true),
+            ("aa pregnancy aa bb test", 1, true),
+            ("aa bb pregnancy aa bb test", 2, true),
+            ("aa bb pregnancy cc dd ee test", 2, false),
+            ("test pregnancy", 1, true),
+            ("aa test pregnancy", 2, true),
+            ("test for pregnancy", 2, true),
+            ("test aa pregnancy", 2, false),
+            ("aa for pregnancy", 2, false),
+            ("for pregnancy aa bb", 1, false),
+            ("pregnancy aa", 0, false),
+        ];
+        for (text, index, expected) in cases {
+            assert_eq!(
+                pregnancy_test_near(&tokens_of(text), *index),
+                *expected,
+                "{text} at {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn positive_pregnancy_test_status_tracks_positive_wording() {
+        // Kills: positive_test_status 1342:12 (delete !), 1342:38
+        // (|| -> &&) and 1346:26 (+ -> * on the window end). The "positive
+        // result on the pregnancy test" wording puts the pregnancy word
+        // outside the deleted-! skip and the positive word at its own
+        // index outside test-nearness, so only the pregnancy scan sees it.
+        assert_eq!(
+            positive_test_status(&tokens_of("pregnancy test positive")),
+            (false, true)
+        );
+        assert_eq!(
+            positive_test_status(&tokens_of("positive result on the pregnancy test")),
+            (false, true)
+        );
+        assert_eq!(
+            positive_test_status(&tokens_of("positive pregnancy result declared")),
+            (false, false)
+        );
+        assert_eq!(
+            positive_test_status(&tokens_of("must not have a positive pregnancy test")),
+            (true, false)
+        );
+        assert_eq!(
+            positive_test_status(&tokens_of("negative pregnancy test")),
+            (false, false)
+        );
+        assert_pregnancy_outcomes(
+            "Positive result on the pregnancy test",
+            Evaluation::Violated,
+            Evaluation::Satisfied,
+        );
+        // Delete-! geometry: the test word precedes "pregnancy", the two
+        // following words are near no test word, and "positive" is only
+        // inside the pregnancy token's window (not any other token's
+        // test-near window processed under the mutant).
+        assert_eq!(
+            positive_test_status(&tokens_of("test pregnancy outcome documented positive")),
+            (false, true)
+        );
+        assert_pregnancy_outcomes(
+            "test pregnancy outcome documented positive",
+            Evaluation::Violated,
+            Evaluation::Satisfied,
+        );
+        assert_pregnancy_outcomes(
+            "pregnancy test positive",
+            Evaluation::Violated,
+            Evaluation::Satisfied,
+        );
+        assert_pregnancy_outcomes(
+            "positive pregnancy result declared",
+            Evaluation::Unknown,
+            Evaluation::Unknown,
+        );
+    }
+
+    #[test]
+    fn has_negative_pregnancy_test_covers_its_three_phrasings() {
+        // Kills: has_negative_pregnancy_test 1375:49 (&& -> ||), 1375:86
+        // and 1375:90 (+ -> * on the candidate index), 1379:33 (+ -> * /
+        // -), 1379:62 (== -> !=) and 1381:32 (+ -> * / -) on "negative
+        // for ...", 1380:17 (&& -> ||) on that branch, and 1387:37
+        // (&& -> ||) on the trailing-negative branch. The 1389:29 slice
+        // start mutant is equivalent (the added token is the pregnancy
+        // word itself, never "negative") and is excluded in mutants.toml.
+        // The public path cannot separate several of these (negative
+        // status wording reports the same NotPregnant outcome), so the
+        // helper that owns the phrasing is asserted directly.
+        let cases: &[(&str, bool)] = &[
+            ("negative pregnancy test", true),
+            ("negative pregnancy foo bar test", true),
+            ("negative test pregnancy", true),
+            ("negative for pregnancy", true),
+            ("aa bb negative for pregnancy", true),
+            ("pregnancy test foo negative", true),
+            ("negative pregnancy result", false),
+            ("negative foo test", false),
+            ("negative for result", false),
+            ("negative xyz pregnancy", false),
+            ("aa test bb negative", false),
+            ("pregnancy foo negative", false),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(
+                has_negative_pregnancy_test(&tokens_of(text), false),
+                *expected,
+                "{text}"
+            );
+        }
+        // A negated positive test is a negative test by definition.
+        assert!(has_negative_pregnancy_test(
+            &tokens_of("must not have a positive pregnancy test"),
+            true
+        ));
+    }
+
+    #[test]
+    fn no_clinical_pregnancy_is_a_negative_status_requirement() {
+        // Kills: has_negative_pregnancy_status 1443:18 (== -> != on
+        // `token == "pregnancy"`). "No clinical pregnancy" reaches
+        // NotPregnant only through the noun-negation branch for the
+        // token "pregnancy" (marker "no", filler "clinical"); with !=
+        // that branch is disabled for "pregnancy" itself.
+        assert!(has_negative_pregnancy_status(&tokens_of(
+            "no clinical pregnancy"
+        )));
+        assert!(has_negative_pregnancy_status(&tokens_of(
+            "no evidence of pregnancy"
+        )));
+        assert_pregnancy_outcomes(
+            "No clinical pregnancy",
+            Evaluation::Satisfied,
+            Evaluation::Violated,
+        );
+    }
+
+    #[test]
+    fn pregnancy_plans_are_unverifiable_actions() {
+        // Kills: has_pregnancy_plan -> false (1458:5) and 1463:26
+        // (+ -> * on the window end, which at plan index 0 empties the
+        // window). Publicly this is the unverifiable reason, not the
+        // ambiguous one; both profiles stay Unknown either way.
+        assert!(has_pregnancy_plan(&tokens_of("plan pregnancy")));
+        assert!(has_pregnancy_plan(&tokens_of("plans to become pregnant")));
+        assert!(has_pregnancy_plan(&tokens_of("aa plan pregnancy")));
+        assert!(!has_pregnancy_plan(&tokens_of(
+            "plan aa bb cc dd pregnancy"
+        )));
+        assert_pregnancy_reason("plan pregnancy", "action or commitment");
+        assert_pregnancy_reason("No plans to become pregnant", "action or commitment");
+    }
+
+    #[test]
+    fn pregnancy_guidance_needs_counsel_or_report_to_a_clinician() {
+        // Kills: has_pregnancy_guidance 1477:51 (|| -> && between the
+        // counsel and precaution prefixes — one token cannot start with
+        // both) and 1487:24 (&& -> || between report and clinician).
+        // Counsel/precaution are asserted directly: through the public
+        // path the counselling token also trips the separate
+        // has_unverifiable any() scan, which masks the guidance mutant.
+        assert!(has_pregnancy_guidance(&tokens_of("counsel pregnancy")));
+        assert!(has_pregnancy_guidance(&tokens_of("pregnancy precautions")));
+        assert!(!has_pregnancy_guidance(&tokens_of("report pregnancy")));
+        assert!(!has_pregnancy_guidance(&tokens_of("physician pregnancy")));
+        assert!(has_pregnancy_guidance(&tokens_of(
+            "report pregnancy to physician"
+        )));
+        assert!(!has_pregnancy_guidance(&tokens_of("pregnancy")));
+        // Report alone (no clinician) must not become unverifiable.
+        assert_pregnancy_reason(
+            "Please report pregnancy",
+            "unambiguous pregnancy requirement",
+        );
+    }
+
+    #[test]
+    fn unverifiable_pregnancy_actions_are_reported_as_such() {
+        // Kills: has_unverifiable_pregnancy_action 1492:9 (|| -> && on
+        // contraception), 1495:13 (|| -> && before "avoid"), 1498:8
+        // (|| -> && before contraception) and 1499:9 (|| -> && before
+        // has_pregnancy_plan). Each text trips exactly one unverifiable
+        // branch, so the mutant falls through to Ambiguous — same Unknown
+        // result, different reason. The 1496:13 / 1497:13 counsel and
+        // precaution connectors are equivalent (has_pregnancy_guidance
+        // independently covers both prefixes in this same function) and
+        // are excluded in mutants.toml.
+        for text in [
+            "birth control and pregnancy",
+            "contraception and pregnancy",
+            "avoid pregnancy",
+            "prevent pregnancy",
+            "plans to become pregnant",
+        ] {
+            assert_pregnancy_reason(text, "action or commitment");
+        }
+    }
+
+    #[test]
+    fn positive_pregnancy_status_covers_its_documented_wordings() {
+        // Kills: has_positive_pregnancy_status 1519:17 (&& -> || on
+        // "pregnancy is required/confirmed"), 1526:33 (- -> /) and
+        // 1526:38 (== -> !=) on "weeks of pregnancy", 1535:28 (+ -> * on
+        // the at/between lookahead), 1537:17 (&& -> ||), 1537:33 (+ -> -)
+        // and 1537:45 (+ -> * / -) on the digit scan. The 1537:33
+        // + -> * mutant is equivalent (the slice then starts at the
+        // literal token "pregnancy", which is never all digits) and is
+        // excluded in mutants.toml.
+        let cases: &[(&str, bool)] = &[
+            ("pregnancy is required", true),
+            ("pregnancy is xyz", false),
+            ("pregnancy xyz required", false),
+            ("12 weeks of pregnancy", true),
+            ("weeks xyz pregnancy", false),
+            ("pregnancy at 12 weeks", true),
+            ("aa pregnancy at foo 12", true),
+            ("pregnancy at xyz", false),
+            ("pregnancy foo 12", false),
+            ("12 pregnancy at xyz", false),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(
+                has_positive_pregnancy_status(&tokens_of(text)),
+                *expected,
+                "{text}"
+            );
+        }
+        assert_pregnancy_outcomes(
+            "12 weeks of pregnancy",
+            Evaluation::Violated,
+            Evaluation::Satisfied,
+        );
+        assert_pregnancy_outcomes(
+            "pregnancy at 12 weeks",
+            Evaluation::Violated,
+            Evaluation::Satisfied,
+        );
+        assert_pregnancy_outcomes("pregnancy is xyz", Evaluation::Unknown, Evaluation::Unknown);
+    }
+
+    #[test]
+    fn ecog_lower_bounds_are_not_upper_bounds() {
+        // Kills: parse_ecog_max 1621:54 (== -> != on "ecog"), 1629:62
+        // (|| -> && between the >= and > symbols) and 1630:9 (|| -> && on
+        // "at least"). The 1622:32 window-start mutant is equivalent
+        // (the slice then starts at the literal "ecog" token, which is
+        // no number, symbol or "at least" pair) and is excluded in
+        // mutants.toml. The leading fillers put the real "ecog" beyond
+        // the mutant's shifted window.
+        let distant = format!("{}ECOG 2", "alpha ".repeat(8));
+        assert_eq!(parse_ecog_max(&lex(&distant)), Some(2));
+        assert_eq!(parse_ecog_max(&lex("ECOG 0-1")), Some(1));
+        assert_eq!(parse_ecog_max(&lex("ECOG \u{2265} 2")), None);
+        assert_eq!(parse_ecog_max(&lex("ECOG > 1")), None);
+        assert_eq!(parse_ecog_max(&lex("ECOG at least 2")), None);
+
+        let distant_rule = criterion(CriterionKind::PerformanceStatus, &distant);
+        assert_eq!(
+            evaluate_criterion(&distant_rule, &profile()).result,
+            Evaluation::Satisfied
+        );
+        let lower_bound = criterion(CriterionKind::PerformanceStatus, "ECOG \u{2265} 2");
+        assert_eq!(
+            evaluate_criterion(&lower_bound, &profile()).result,
             Evaluation::Unknown
         );
     }

@@ -16,6 +16,13 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
   20 s minimum test timeout, uploads each shard's `mutants.out` artifacts, and
   fails on missed mutants so test gaps surface in the nightly run;
   `docs/MUTATION.md` records scope, triage policy and the first-run checklist.
+- Mutation triage (first run `53131349565`: 371 mutants, 256 caught, 93 missed,
+  22 unviable, 0 timeout): 22 behavioural tests added for the eligibility
+  matcher kill 85 of the 93 survivors; 8 proven-equivalent mutants are
+  narrowly excluded in `.cargo/mutants.toml` with rationale. No production
+  logic changed. The fuzz CI job is fixed to run `cargo-fuzz` from the repo
+  root and the fuzz manifest carries the required `cargo-fuzz` metadata; the
+  first dispatched run fuzzed both targets 5 minutes each with zero crashes.
 
 ## [1.15.0] - 2027-01-01
 

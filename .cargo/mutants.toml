@@ -18,10 +18,57 @@
 # `examine_globs` is the config-file equivalent of `-f/--file` on the CLI.
 examine_globs = ["crates/eligibility/src/matcher.rs"]
 
-# No `exclude_globs` yet. Trivial mutants (formatting, Display/debug output)
-# are triaged from the first `mutants.out/` reports and excluded here one
-# glob or `exclude_re` pattern at a time, each with a rationale comment, per
-# docs/MUTATION.md. Do not pre-exclude patterns nobody has seen survive.
+# No `exclude_globs`. Exclusions are earned from real `mutants.out/`
+# reports only, one narrow `exclude_re` pattern at a time, each with a
+# rationale comment, per docs/MUTATION.md. First-run triage (CI run
+# 53131349565, 93 missed) killed 85 survivors with tests in matcher.rs and
+# excluded the eight equivalent mutants below; no whole function is
+# excluded. Patterns are the full `file:line:col: description` mutant
+# names, so e.g. the 1161 `>=` exclusion cannot swallow the distinct
+# 1137 `>=` mutant in the same function.
+exclude_re = [
+    # 1067:31 `index + 1` -> `index * 1` in age_number_is_anchored: the
+    # after-slice then starts at the number token itself. The only caller
+    # (parse_age_bounds) calls this for tokens that parsed as u32, and a
+    # numeric token can never equal age/old/older/younger/above/below,
+    # the only words the after-slice is searched for. Equivalent.
+    'crates/eligibility/src/matcher\.rs:1067:31: replace \+ with \* in age_number_is_anchored',
+    # 1102:31 `index + 1` -> `index * 1` in single_age_says_max: same
+    # slice-start shift; the added numeric token can never equal
+    # younger/less/under/below. Equivalent for the sole caller.
+    'crates/eligibility/src/matcher\.rs:1102:31: replace \+ with \* in single_age_says_max',
+    # 1161:16 `low > high` -> `low >= high` in parse_age_bounds: the two
+    # forms differ only at low == high, where swapping Some(low) and
+    # Some(high) is the identity. Equivalent.
+    'crates/eligibility/src/matcher\.rs:1161:16: replace > with >= in parse_age_bounds',
+    # 1389:29 `index + 1` -> `index * 1` in has_negative_pregnancy_test:
+    # the slice then starts at the current token, which this branch only
+    # reaches for a pregnancy-word token; such a token never equals
+    # "negative" (the strip-"non" core of e.g. "non-negative" does not
+    # start with "pregnan"). The any-negative scan is unchanged.
+    'crates/eligibility/src/matcher\.rs:1389:29: replace \+ with \* in has_negative_pregnancy_test',
+    # 1496:13 `||` -> `&&` before "counsel" in
+    # has_unverifiable_pregnancy_action: a counsel-only token then fails
+    # the prevent/avoid/counsel/precaution any(), but the same token
+    # makes has_pregnancy_guidance true (starts_with "counsel"), which
+    # is a separate || branch of this same function. Unchanged overall.
+    'crates/eligibility/src/matcher\.rs:1496:13: replace \|\| with && in has_unverifiable_pregnancy_action',
+    # 1497:13 `||` -> `&&` before "precaution" in
+    # has_unverifiable_pregnancy_action: counsel- and precaution-only
+    # tokens then fail the any(), but has_pregnancy_guidance is true
+    # for both prefixes and is a separate || branch of this function.
+    'crates/eligibility/src/matcher\.rs:1497:13: replace \|\| with && in has_unverifiable_pregnancy_action',
+    # 1537:33 `index + 1` -> `index * 1` in has_positive_pregnancy_status:
+    # the digit scan slice then starts at the current token, which this
+    # branch only reaches for the literal token "pregnancy"; its letters
+    # are not ASCII digits, so the any-digit scan is unchanged.
+    'crates/eligibility/src/matcher\.rs:1537:33: replace \+ with \* in has_positive_pregnancy_status',
+    # 1622:32 `start + 1` -> `start * 1` in parse_ecog_max: the window
+    # then starts at the "ecog" token itself (position() guarantees this
+    # token), which is no u8, no karnofsky/kps, no >=/> symbol, and
+    # cannot be the first element of an "at least" pair. Equivalent.
+    'crates/eligibility/src/matcher\.rs:1622:32: replace \+ with \* in parse_ecog_max',
+]
 
 # Test-run floor, in seconds. Upstream's default already floors the
 # baseline-derived test timeout at 20s (5x baseline test time, minimum 20s;
