@@ -56,18 +56,22 @@ services:
 
   prometheus:
     image: prom/prometheus:v2.55.0
+    # Prometheus does not expand environment variables in its config file, so
+    # the mounted template is rendered by start.sh with the admin token
+    # substituted before Prometheus starts.
+    entrypoint: ["/bin/sh", "/etc/prometheus/start.sh"]
     command:
-      - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=7d
     ports:
       - "127.0.0.1:9090:9090"
     environment:
-      # Expanded by Prometheus in prometheus.yml (`${BROWS_PRIV_ADMIN_TOKEN}`).
-      # Must match the server token above; local-dev only, never reuse elsewhere.
+      # Substituted into the rendered scrape config by start.sh. Must match
+      # the server token above; local-dev only, never reuse elsewhere.
       BROWS_PRIV_ADMIN_TOKEN: "${BROWS_PRIV_ADMIN_TOKEN:-local-dev-only}"
     volumes:
-      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml.template:ro
+      - ./prometheus/start.sh:/etc/prometheus/start.sh:ro
       - ./prometheus/rules.yml:/etc/prometheus/rules.yml:ro
       - prometheus_data:/prometheus
     healthcheck:

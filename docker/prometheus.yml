@@ -6,17 +6,19 @@
 # BROWS_PRIV_ADMIN_TOKEN is set the scrape must present the same token, and
 # when no token is set the route answers 404 instead of serving metrics.
 #
-# The token is read from Prometheus's own environment (`${VAR}` expansion in
-# this file), never written here. The compose stack supplies it to both the
+# The token is never written here. The compose stack supplies it to both the
 # server and this service (`BROWS_PRIV_ADMIN_TOKEN`, defaulting to a
 # loopback-only local-dev value; override it in the shell to change both):
 #
 #   BROWS_PRIV_ADMIN_TOKEN=... docker compose up
 #
-# A missing/empty variable expands to an empty credential, so the scrape then
-# answers 401 (token configured) or 404 (no token configured) - see the target's
-# scrape health in the Prometheus UI (http://127.0.0.1:9090/targets) rather
-# than assuming it works.
+# Prometheus does not expand environment variables in its config file, so the
+# compose stack mounts this file as a template and docker/prometheus/start.sh
+# substitutes `${BROWS_PRIV_ADMIN_TOKEN}` into the rendered config before
+# Prometheus starts. A standalone Prometheus would send the literal
+# placeholder and get 401 - substitute it first (envsubst/sed) or check the
+# target's scrape health in the Prometheus UI (http://127.0.0.1:9090/targets)
+# rather than assuming it works.
 #
 # The deployed staging instance runs no Prometheus: it is a single t3.micro, and
 # the scrape there is a curl call carrying the token, run from an SSM-run cron
