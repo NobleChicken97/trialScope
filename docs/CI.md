@@ -32,11 +32,56 @@ every other job and fails if any of them failed or was cancelled. A skipped job
 | `storage` | The storage ledger is measured and reported against the 15 GB CI threshold. | Storage creep is visible early; this job never blocks (the gate is in `gates`). |
 | `gates` | The CP20 release gates: relevance nDCG@10 vs the committed baseline, eligibility F1, latency and index size against the pre-registered thresholds; the blocking 15 GB storage check; a short randomized differential slice; and a server smoke test (`/healthz`, `/api/v1/stats` as valid JSON). | A relevance, latency or size regression, a storage overrun, a pruning correctness bug, a server that starts but serves broken JSON. |
 | `nightly` | On a runner that has `data/`: the judged fixture rebuilds byte-identically from the BEIR zips, and the 100k-query differential passes in release. | Non-deterministic fixture generation, a pruning-exactness regression at scale. Skips cleanly where `data/` is absent (it is not committed). |
+| `fuzz` | On the nightly schedule or a manual `workflow_dispatch` only: cargo-fuzz runs `query_parse` and `postings_decode` for five minutes each against the committed seed corpus in `fuzz/corpus/`, and uploads the corpus plus any crash inputs as a workflow artifact. | A panic (or a failed decode/encode round-trip) in a pure parser or decoder on malformed bytes. |
 | `ci-status` | Aggregates the jobs above into one required check. | Any failed or cancelled job being merged while a single green check is required. |
 
 The fixture, thresholds and baseline are documented in
 [benchmarks/ci-fixture.md](benchmarks/ci-fixture.md); the pre-registered gate
 numbers are in [checkpoints.md](checkpoints.md).
+
+## Fuzzing (nightly / manual)
+
+The `fuzz` job runs coverage-guided fuzzing (cargo-fuzz/libFuzzer) over the
+pure parsers and decoders in `browspriv-engine` - the query parser and the
+posting-list decoders, whose contracts are "never panics" and
+"decode/encode round-trips". It does **not** run on push or pull request:
+its condition is `schedule || workflow_dispatch` (like `nightly`, whose
+skip passes `ci-status`), so PRs stay fast and a red fuzz run is a signal
+to act on, not a merge blocker to re-run. The deterministic in-process
+HTTP fuzz loop in `crates/server/tests/http_fuzz.rs` still runs on every
+push as part of the normal test suite. Layout, target list, seed
+provenance and the corpus policy are in [`../fuzz/README.md`](../fuzz/README.md).
+
+Each run is bounded: nightly Rust and clang are installed in the job,
+cargo-fuzz is installed with `--locked`, and each target fuzzes for at
+most five minutes (`-max_total_time=300 -timeout=10`) against the
+committed seed corpus in `fuzz/corpus/<target>/`; the job timeout (25
+minutes) covers the installs and builds. The job always uploads
+`fuzz/corpus/**` and any crash inputs from `fuzz/artifacts/**` as a
+workflow artifact (`actions/upload-artifact@v7`, 30 days), so new corpus
+inputs discovered overnight - and crash reproducers - are available to
+commit back without a local run.
+
+Reproduce locally (installs the nightly toolchain and clang once, outside
+the pinned stable toolchain):
+
+```bash
+rustup toolchain install nightly --profile minimal
+sudo apt-get update && sudo apt-get install -y clang
+cargo install cargo-fuzz --locked
+cd fuzz && cargo +nightly fuzz run query_parse -- -max_total_time=300 -timeout=10
+cargo +nightly fuzz run postings_decode -- -max_total_time=300 -timeout=10
+```
+
+To add a seed, drop the raw input bytes into `fuzz/corpus/<target>/`
+under a descriptive name and commit it with the motivating change.
+
+Exit criterion: sustained nightly/manual runs with zero crashes, with the
+committed corpus growing as runs discover inputs. A crash input is
+minimized, committed under `fuzz/corpus/<target>/`, and becomes a
+regression test in the engine before the fix is called done; the crash
+itself is never committed under `fuzz/artifacts/` (that directory, like
+`fuzz/target/` and `fuzz/coverage/`, is gitignored).
 
 ## Reproduce locally
 

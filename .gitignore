@@ -6,6 +6,12 @@ indexes/
 # Rust build output (one shared target directory)
 target/
 
+# cargo-fuzz build output, crashes and coverage reports. The seed corpus
+# under fuzz/corpus/<target>/ IS committed (see fuzz/README.md).
+fuzz/target/
+fuzz/artifacts/
+fuzz/coverage/
+
 # Python
 .venv/
 __pycache__/

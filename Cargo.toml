@@ -10,6 +10,9 @@ members = [
     "crates/eligibility",
     "crates/tools",
 ]
+# cargo-fuzz targets need a nightly toolchain and libFuzzer; they are their
+# own workspace (see fuzz/Cargo.toml) and must never join this build.
+exclude = ["fuzz"]
 # Feature resolver 3 matches edition 2024 semantics. A virtual workspace
 # would otherwise default to resolver 1 and cargo warns about the mismatch.
 resolver = "3"

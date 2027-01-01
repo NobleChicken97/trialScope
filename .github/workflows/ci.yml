@@ -678,6 +678,53 @@ jobs:
         run: |
           if [ -f scripts/disk_report.sh ]; then bash scripts/disk_report.sh || true; fi
 
+  # Nightly/manual only (roadmap 6.2 E2): coverage-guided fuzzing of the
+  # pure engine parsers/decoders against the committed seed corpus in
+  # fuzz/corpus/. Never on push/PR, so PRs stay fast; a skipped fuzz job
+  # passes ci-status like the nightly job. See fuzz/README.md. The
+  # 25-minute timeout covers the cargo-fuzz install and build plus five
+  # minutes of fuzzing per target.
+  fuzz:
+    name: Fuzz (short)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install nightly Rust and clang
+        run: |
+          rustup toolchain install nightly --profile minimal
+          sudo apt-get update
+          sudo apt-get install -y clang
+
+      - name: Install cargo-fuzz
+        run: cargo +nightly install cargo-fuzz --locked
+
+      - name: Fuzz query_parse (5 min)
+        run: |
+          cd fuzz
+          cargo +nightly fuzz run query_parse -- -max_total_time=300 -timeout=10
+
+      - name: Fuzz postings_decode (5 min)
+        run: |
+          cd fuzz
+          cargo +nightly fuzz run postings_decode -- -max_total_time=300 -timeout=10
+
+      # Always upload: on success this carries any new corpus inputs the
+      # run discovered (commit interesting ones back under fuzz/corpus/);
+      # on failure it also carries the crash inputs from fuzz/artifacts/.
+      - name: Upload fuzz corpus and crash artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-corpus-and-artifacts
+          path: |
+            fuzz/corpus/**
+            fuzz/artifacts/**
+          if-no-files-found: ignore
+          retention-days: 30
+
   # One required check for branch protection: fails when any job failed or
   # was cancelled. Skipped jobs (fresh repo, nightly off-schedule) pass.
   ci-status:
@@ -685,7 +732,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [rust, rust-audit, python, web, docs, security, storage, gates, nightly]
+    needs: [rust, rust-audit, python, web, docs, security, storage, gates, nightly, fuzz]
     steps:
       - name: Aggregate job results
         env:
