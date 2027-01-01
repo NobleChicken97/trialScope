@@ -1,0 +1,47 @@
+# cargo-mutants configuration for trialScope (roadmap 6.1 E1).
+#
+# This file is read by default from `.cargo/mutants.toml` in the source-tree
+# root; see https://mutants.rs/config-file.html . Keys are parsed with
+# `deny_unknown_fields` upstream, so only keys verified against
+# https://github.com/sourcefrog/cargo-mutants/blob/main/src/config.rs belong
+# here. Policy, scope rationale and triage are in docs/MUTATION.md; the CI
+# wiring is the `mutation` job in .github/workflows/ci.yml.
+
+# Scope: safety-critical eligibility matcher only.
+#
+# `crates/eligibility/src/matcher.rs` decides satisfied/violated/unknown for
+# trial criteria, so a surviving mutant there is a patient-eligibility bug
+# that the test suite failed to notice. The rest of the crate (lib, profile,
+# criterion, explanation, relevance) is deliberately out of scope for the
+# first version: matcher.rs alone bounds nightly runtime, and the scope can
+# widen one file at a time once survivors are triaged (docs/MUTATION.md).
+# `examine_globs` is the config-file equivalent of `-f/--file` on the CLI.
+examine_globs = ["crates/eligibility/src/matcher.rs"]
+
+# No `exclude_globs` yet. Trivial mutants (formatting, Display/debug output)
+# are triaged from the first `mutants.out/` reports and excluded here one
+# glob or `exclude_re` pattern at a time, each with a rationale comment, per
+# docs/MUTATION.md. Do not pre-exclude patterns nobody has seen survive.
+
+# Test-run floor, in seconds. Upstream's default already floors the
+# baseline-derived test timeout at 20s (5x baseline test time, minimum 20s;
+# https://mutants.rs/timeouts.html); this key states the floor explicitly so
+# a bare local `cargo mutants` gets the same bound CI passes as `--timeout 20`.
+# Sharded CI runs use `--baseline=skip --timeout 20` on the command line
+# instead, because timeout *multipliers* are not usable when the baseline is
+# skipped - hence no `timeout_multiplier` here (it would be inert in CI and
+# misleading locally). https://mutants.rs/baseline.html
+minimum_test_timeout = 20.0
+
+# Deliberately unset (verified keys, omitted on purpose):
+# - `profile`: unset means Cargo's default dev/test profile, which is what
+#   the fast per-mutant rebuild want; release mutants would multiply runtime
+#   for no known benefit. Revisit only if a mutant proves profile-sensitive.
+# - `build_timeout_multiplier`: upstream sets no build timeout by default
+#   (build times are variable and a timeout caused flake; see
+#   https://mutants.rs/timeouts.html). A hanging mutated build would surface
+#   as the job-level timeout instead. Revisit with first-run timings.
+# - `additional_cargo_args` / `additional_cargo_test_args`: no extra Cargo
+#   flags are needed. Mutants are run against their own package's tests by
+#   default, and the examined file lives in `browspriv-eligibility`, so no
+#   `test_package`/`test_workspace` widening is required either.

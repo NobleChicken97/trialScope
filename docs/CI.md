@@ -33,6 +33,7 @@ every other job and fails if any of them failed or was cancelled. A skipped job
 | `gates` | The CP20 release gates: relevance nDCG@10 vs the committed baseline, eligibility F1, latency and index size against the pre-registered thresholds; the blocking 15 GB storage check; a short randomized differential slice; and a server smoke test (`/healthz`, `/api/v1/stats` as valid JSON). | A relevance, latency or size regression, a storage overrun, a pruning correctness bug, a server that starts but serves broken JSON. |
 | `nightly` | On a runner that has `data/`: the judged fixture rebuilds byte-identically from the BEIR zips, and the 100k-query differential passes in release. | Non-deterministic fixture generation, a pruning-exactness regression at scale. Skips cleanly where `data/` is absent (it is not committed). |
 | `fuzz` | On the nightly schedule or a manual `workflow_dispatch` only: cargo-fuzz runs `query_parse` and `postings_decode` for five minutes each against the committed seed corpus in `fuzz/corpus/`, and uploads the corpus plus any crash inputs as a workflow artifact. | A panic (or a failed decode/encode round-trip) in a pure parser or decoder on malformed bytes. |
+| `mutation` | On the nightly schedule or a manual `workflow_dispatch` only: cargo-mutants runs four shards (0/4-3/4) over `crates/eligibility/src/matcher.rs` (scope in `.cargo/mutants.toml`), each shard uploading its `mutants.out/` as an artifact. Strict: a missed or timed-out mutant fails the shard. | A test gap in the safety-critical eligibility matcher: a mutated comparison/return that no test notices, i.e. a wrong satisfied/violated/unknown verdict waiting to ship. |
 | `ci-status` | Aggregates the jobs above into one required check. | Any failed or cancelled job being merged while a single green check is required. |
 
 The fixture, thresholds and baseline are documented in
@@ -83,6 +84,57 @@ minimized, committed under `fuzz/corpus/<target>/`, and becomes a
 regression test in the engine before the fix is called done; the crash
 itself is never committed under `fuzz/artifacts/` (that directory, like
 `fuzz/target/` and `fuzz/coverage/`, is gitignored).
+
+## Mutation testing (nightly / manual)
+
+The `mutation` job runs [cargo-mutants](https://mutants.rs/) over the
+safety-critical eligibility matcher only:
+`crates/eligibility/src/matcher.rs` in `browspriv-eligibility`, selected by
+`examine_globs` in `.cargo/mutants.toml` (the tool's default config
+location). Scope rationale, outcome vocabulary and the survivor-triage
+policy are in [MUTATION.md](MUTATION.md). Like `fuzz` and `nightly` it never
+runs on push or pull request - its condition is
+`schedule || workflow_dispatch` - so PRs stay fast, and a red nightly
+mutation run is a test gap to close, not a merge blocker to re-run.
+
+Each run is sharded and bounded: four parallel matrix shards (`0` to `3`,
+0-based `k/n` per https://mutants.rs/shards.html) each run
+`cargo mutants --no-shuffle --shard <k>/4 --baseline=skip --timeout 20`.
+`--no-shuffle` keeps mutant discovery order identical across runners so the
+slices agree and survivors are stable to triage; `--timeout 20` is the
+explicit 20-second per-mutant test bound (timeout multipliers do not apply
+when the baseline is skipped, https://mutants.rs/baseline.html). Because
+`--baseline=skip` skips cargo-mutants' own unmutated check, every shard
+first proves the baseline green with `cargo test -p browspriv-eligibility`.
+The per-shard job timeout is 30 minutes; survivor counts and runtimes from
+the first dispatch are recorded in [MUTATION.md](MUTATION.md).
+
+The gate is strict in v1: cargo-mutants exits `2` when mutants are missed,
+`3` on timeouts and `70` on internal errors (full table:
+https://mutants.rs/exit-codes.html), and the job does not swallow that -
+a surviving mutant fails its shard and therefore the nightly `ci-status`,
+until it is killed by a test or excluded with a documented rationale per
+[MUTATION.md](MUTATION.md). Every shard always uploads its `mutants.out/`
+as artifact `mutants-eligibility-shard-<k>` (30 days): `caught.txt`,
+`missed.txt`, `timeout.txt`, `unviable.txt`, per-mutant `logs/` and
+`diff/`, and `outcomes.json` with the summary counts (the per-run score)
+and the commands run.
+
+Reproduce locally (installs cargo-mutants once; no nightly toolchain
+needed):
+
+```bash
+cargo install --locked cargo-mutants
+cargo mutants --list # sanity: only crates/eligibility/src/matcher.rs mutants
+cargo test -p browspriv-eligibility # the baseline ci-status shard step proves
+cargo mutants --no-shuffle --shard 0/4 --baseline=skip --timeout 20
+# repeat with 1/4, 2/4, 3/4; read mutants.out/missed.txt and mutants.out/timeout.txt
+```
+
+Exit criterion: every shard exits `0` (every viable mutant caught) on
+sustained nightly/manual runs, with any remaining survivor carrying a
+documented-equivalent exclusion in `.cargo/mutants.toml` per
+[MUTATION.md](MUTATION.md).
 
 ## Reproduce locally
 
@@ -139,7 +191,8 @@ PYTHON=python3 bash scripts/make_fixture.sh && git diff --exit-code -- fixtures/
 
 ## Decisions and known gaps
 
-- **Action pins** are kept at major tags (`actions/checkout@v4`, ...). Commit
+- **Action pins** are kept at major tags (`actions/checkout@v7`,
+  `actions/setup-python@v7`, `actions/upload-artifact@v7`, ...). Commit
   SHA pins would be stricter but can only be resolved with network access; pin
   the SHA when the workflow next changes.
 - **MSRV** is read from `Cargo.toml` at run time (`rust-version = "1.100"`), and
@@ -155,6 +208,12 @@ PYTHON=python3 bash scripts/make_fixture.sh && git diff --exit-code -- fixtures/
 - **cargo-audit and cargo-deny** are installed from crates.io with `--locked`
   rather than pulled from a third-party action or a downloaded binary: slower,
   but there is nothing that can drift or be compromised between runs.
+- **cargo-mutants is the one exception**: the `mutation` job installs it via
+  `taiki-e/install-action@v2` (a prebuilt binary from the cargo-mutants GitHub
+  release), which is upstream's recommended CI install
+  (https://mutants.rs/ci.html) and avoids compiling from source on each of
+  the four shard runners. Revisit if first runs show the download is the
+  slow or flaky part; the fallback is `cargo install --locked cargo-mutants`.
 - **npm audit** blocks on production dependencies only; the full-tree audit is
   a warning while the remaining advisories are dev-only build/test tooling.
 - **nightly** needs a runner with `data/` (it is gitignored). On GitHub-hosted

@@ -8,6 +8,15 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+### Added
+
+- Mutation testing (roadmap 6.1 E1): a `mutation` CI job (schedule and manual
+  dispatch only, four shards) runs `cargo-mutants` over
+  `crates/eligibility/src/matcher.rs` with `.cargo/mutants.toml` scope and a
+  20 s minimum test timeout, uploads each shard's `mutants.out` artifacts, and
+  fails on missed mutants so test gaps surface in the nightly run;
+  `docs/MUTATION.md` records scope, triage policy and the first-run checklist.
+
 ## [1.15.0] - 2027-01-01
 
 ### Added

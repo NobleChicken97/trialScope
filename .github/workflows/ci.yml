@@ -722,6 +722,75 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  # Nightly/manual only (roadmap 6.1 E1): mutation testing of the
+  # safety-critical eligibility matcher (crates/eligibility/src/matcher.rs),
+  # scoped and timed by .cargo/mutants.toml. See docs/MUTATION.md for the
+  # policy and triage workflow and docs/CI.md for the exit criterion. Four
+  # shards (0-based k/n) run in parallel; each uploads its own mutants.out.
+  # Strict by design for v1: a missed mutant makes cargo-mutants exit 2 and
+  # fails the shard, which fails ci-status on the nightly run - a survivor
+  # is a real test gap to kill with a test or exclude with a rationale, not
+  # a warning to scroll past.
+  mutation:
+    name: Mutation (eligibility) ${{ matrix.shard }}/4
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    strategy:
+      # One shard finding a survivor must not cancel the other three;
+      # triage needs every shard's mutants.out, not just the first failure.
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup show
+          cargo --version
+
+      # Upstream's recommended CI install: a prebuilt binary fetched from
+      # the cargo-mutants GitHub release (https://mutants.rs/ci.html),
+      # instead of compiling from source on each of the four shard runners.
+      # This is the one deliberate exception to the `--locked` source
+      # installs used for cargo-audit/cargo-deny/cargo-fuzz (docs/CI.md,
+      # "Decisions and known gaps"); revisit if the first runs show the
+      # download is the slow or flaky part.
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+
+      # `--baseline=skip` is only sound when the unmutated suite is known
+      # green (https://mutants.rs/baseline.html), and cargo-mutants skips
+      # that check for us. Prove it in-step (seconds for this crate) rather
+      # than trusting the push-time rust job, whose result for this exact
+      # commit is not part of this job.
+      - name: Baseline eligibility tests (unmutated)
+        run: cargo test -p browspriv-eligibility
+
+      # Shards are 0-based k/n and every shard must use identical arguments
+      # or the slices disagree (https://mutants.rs/shards.html);
+      # --no-shuffle keeps the discovery order, and therefore the slices,
+      # identical across runners and runs so survivors are stable to
+      # triage. Scope (matcher.rs only) and the 20s timeout floor come from
+      # .cargo/mutants.toml; `--timeout 20` is explicit because timeout
+      # multipliers do not apply when the baseline is skipped
+      # (https://mutants.rs/timeouts.html). No `|| true`: exit 2 (missed),
+      # 3 (timeout) or 70 (internal error) must fail the shard.
+      - name: cargo mutants (shard ${{ matrix.shard }}/4)
+        run: cargo mutants --no-shuffle --shard ${{ matrix.shard }}/4 --baseline=skip --timeout 20
+
+      - name: Upload mutants.out (shard ${{ matrix.shard }})
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mutants-eligibility-shard-${{ matrix.shard }}
+          path: mutants.out
+          if-no-files-found: ignore
+          retention-days: 30
+
   # One required check for branch protection: fails when any job failed or
   # was cancelled. Skipped jobs (fresh repo, nightly off-schedule) pass.
   ci-status:
@@ -729,7 +798,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [rust, rust-audit, python, web, docs, security, storage, gates, nightly, fuzz]
+    needs: [rust, rust-audit, python, web, docs, security, storage, gates, nightly, fuzz, mutation]
     steps:
       - name: Aggregate job results
         env:
