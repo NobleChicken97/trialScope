@@ -22,6 +22,11 @@ cargo run --release -p browspriv-indexer --bin build_index -- \
 Tune `--memory-postings N` only when the builder flushes too many segments;
 record the value in the manifest review.
 
+> Reproducing the pinned demo build (into `data/repro/`, publishing nothing)
+> is one command: `make reproduce` — see
+> [../REPRODUCIBILITY.md](../REPRODUCIBILITY.md). This runbook remains the
+> flow for publishing a new versioned index.
+
 ## 3. Validate before publishing
 
 ```sh

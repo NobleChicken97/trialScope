@@ -40,10 +40,10 @@ listening port is left behind.
 - Python 3.10+ as `python3` for `scripts/public_smoke.py`.
 - The data directories, which are gitignored and must already exist locally:
 
-| Artifact | Directory | Required file | Expected (2026-12-28 on disk) |
+| Artifact | Directory | Required file | Expected (2027-01-01 on disk) |
 | --- | --- | --- | --- |
-| Serving index (demo) | `data/indexes/v2` | `index.manifest.txt` | `doc_count=9000`, `index_version=v3`, `segment_count=2`; 24 MB |
-| Parsed store | `data/parsed/v1` | `docs.jsonl.zst` (+ `manifest.json`) | 9,000 records from the 2026-12-06 snapshot; 13 MB |
+| Serving index (demo) | `data/indexes/v2` | `index.manifest.txt` | `doc_count=9000`, `index_version=v3`, `segment_count=1`; 21 MB |
+| Parsed store | `data/parsed/v1` | `docs.jsonl.zst` (+ `manifest.json`) | 9,000 records from the 2026-12-06 snapshot; 14 MB |
 | Eligibility rules | `data/eligibility/v3` | `rules.jsonl.zst` (+ `manifest.json`) | 9,000 records, 8984 with parsed rules; 5.2 MB |
 
 Check them in one line:

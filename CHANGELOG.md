@@ -8,6 +8,20 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+### Added
+
+- Reproducibility package (roadmap 8.2 / G5): `make reproduce`
+  (`scripts/reproduce.sh`) rebuilds the demo parsed store, eligibility rules
+  and search index from the pinned raw sample into `data/repro/`, verifies the
+  raw SHA-256 and 9,000-line count fail-closed, uses relative paths, refuses a
+  non-empty output directory, and writes a self-verified `SHA256SUMS` (11
+  files, ~40 MB, ~200 s). `docs/REPRODUCIBILITY.md` records environment pins,
+  input provenance, expected counts/hashes from two byte-identical runs and a
+  fresh-clone walkthrough; `scripts/fetch_registry_sample.py` gains opt-in
+  `--expected-sha256`/`--expected-count` fail-closed checks; `docs/reproduction.md`
+  and the rebuild runbooks are corrected (eligibility v3, Node usage, pinned
+  install) and the local-testing runbook's demo index figures are refreshed.
+
 ## [1.17.0] - 2027-01-02
 
 ### Added

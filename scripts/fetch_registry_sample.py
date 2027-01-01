@@ -5,11 +5,16 @@ Full bulk snapshot is blocked by the storage ledger for now; this sample is
 enough for parser development and field-size measurements.
 
 Usage: python3 scripts/fetch_registry_sample.py [--limit 10000] [--out PATH]
+       [--expected-sha256 HEX] [--expected-count N]
 Writes JSONL, one study per line, plus a manifest with the fetch date.
+When an expected sha256 and/or count is given, the written file is checked
+afterwards and the script exits non-zero (fail closed) on a mismatch.
 """
 import argparse
+import hashlib
 import json
 import pathlib
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -22,6 +27,12 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=10000)
     ap.add_argument("--out", default="data/raw/sample-10000.jsonl")
+    ap.add_argument(
+        "--expected-sha256", default=None, help="fail if the written file hashes differently"
+    )
+    ap.add_argument(
+        "--expected-count", type=int, default=None, help="fail if the study count differs"
+    )
     args = ap.parse_args()
 
     out = pathlib.Path(args.out)
@@ -65,6 +76,26 @@ def main() -> None:
         encoding="utf-8",
     )
     print(f"done: {count} studies -> {out} (registry total {total})")
+    if args.expected_count is not None and count != args.expected_count:
+        print(
+            f"error: expected {args.expected_count} studies, wrote {count} to {out}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    if args.expected_sha256 is not None:
+        digest = hashlib.sha256()
+        with out.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(chunk)
+        actual_sha256 = digest.hexdigest()
+        if actual_sha256 != args.expected_sha256.lower():
+            print(
+                f"error: sha256 mismatch for {out}: expected "
+                f"{args.expected_sha256.lower()}, got {actual_sha256}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        print(f"sha256 OK: {actual_sha256}")
 
 
 if __name__ == "__main__":

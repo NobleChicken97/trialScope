@@ -6,14 +6,24 @@ Everything runs on the 9,000-study sample by default. The full registry (615,197
 studies) also fits locally now that the storage cap is 40GB; see
 docs/ROADMAP.md wave 0 for its status.
 
+> One-command path: `make reproduce` rebuilds the demo artifacts from the
+> pinned sample and writes `data/repro/SHA256SUMS`. See
+> [REPRODUCIBILITY.md](REPRODUCIBILITY.md) for the expected hashes at a
+> given commit; the manual stages below are the same pipeline.
+
 ## Prerequisites
 
 - WSL2 Ubuntu, repository in the Linux filesystem (not /mnt/c).
 - Rust 1.100.1 (pinned by rust-toolchain.toml; rustfmt and clippy).
-- Python 3.12 with a virtualenv at .venv (runs used Python 3.12.3 and
-  zstandard 0.26.0; pytest and ruff are also installed).
-- Java 21 for the Lucene baseline (runs used Java 21.0.13.1).
-- Node 18 + npm for the web frontend (runs used Node v18.19.1, npm 9.2.0).
+- Python 3.12 with a virtualenv at .venv (runs used Python 3.12.3;
+  `zstandard==0.26.0` is pinned in python/requirements.txt). pytest and
+  ruff are test/lint-only tools, installed unpinned by CI.
+- Java 21 for the Lucene baseline only (section 7 below; runs used
+  Java 21.0.13.1). Not needed for the data pipeline.
+- Node is not needed for the data pipeline (ingest, eligibility, index).
+  For the web frontend/QA only: CI uses Node 22 and
+  [runbooks/local-testing.md](runbooks/local-testing.md) asks for Node
+  20+; the Node v18.19.1 in older run logs is superseded.
 - Disk: the 16GB ledger is a hard cap (PRD 4.2); check it with
   `bash scripts/disk_check.sh`.
 
@@ -21,18 +31,24 @@ Provision the virtualenv with:
 
     python3 -m venv .venv
     .venv/bin/pip install --upgrade pip
-    .venv/bin/pip install pytest ruff zstandard
-    .venv/bin/pip install -r python/ranker/requirements.txt   # only for the reranker
+    .venv/bin/pip install -r python/requirements.txt   # zstandard==0.26.0 pinned (+ reranker deps)
+    .venv/bin/pip install pytest ruff                  # tests/lint only, unpinned as in CI
 
-The reranker additionally needs python/ranker/requirements.txt (lightgbm 4.7.0, numpy 2.5.5).
+python/requirements.txt also pulls in the reranker's pinned deps via
+python/ranker/requirements.txt (lightgbm 4.7.0, numpy 2.5.5); the data
+pipeline itself needs only zstandard.
 
 ## 1. Fetch the registry sample
 
-    python3 scripts/fetch_registry_sample.py --limit 10000 --out data/raw/sample-10000.jsonl
+    python3 scripts/fetch_registry_sample.py --limit 10000 \
+      --out data/raw/sample-10000.jsonl --expected-count 9000 \
+      --expected-sha256 79773b554f7ca66699b69b0efc882796c6d0d7317d8e6912068b2f6e911c2173
 
-The pinned file has 9,000 studies (158,641,667 bytes, sha256 `79773b55...c2173`).
-The full bulk snapshot (`scripts/fetch_registry.sh`) needs more space than the
-ledger allows today.
+The pinned file has 9,000 studies (158,641,667 bytes, sha256 as above; the
+fetcher exits non-zero if the written file does not match). It is not
+committed (`data/` is gitignored) — see [REPRODUCIBILITY.md](REPRODUCIBILITY.md)
+for provenance. The full bulk snapshot (`scripts/fetch_registry.sh`) needs
+more space than the ledger allows today.
 
 ## 2. Ingest into the document store
 
@@ -44,21 +60,26 @@ ledger allows today.
 ## 3. Parse eligibility rules
 
     PYTHONPATH=python .venv/bin/python -m eligibility_parser.cli \
-      --input data/parsed/v1 --out data/eligibility/v1
+      --input data/parsed/v1 --out data/eligibility/v3
+
+`v3` is the served default (parser 2.1.0, recorded in the manifest; the CLI
+takes no `--snapshot`/`--version` flag). Older `data/eligibility/v1` /
+`v2` directories on disk are previous parser runs, not the current default.
 
 ## 4. Build the index
 
-    cargo run --release -p browspriv-indexer --bin build_index -- \
-      --store data/parsed/v1 --out data/indexes/v2
+    cargo run --release --locked -p browspriv-indexer --bin build_index -- \
+      --store data/parsed/v1 --out data/indexes/v2 --memory-postings 8000000
 
-`--memory-postings N` changes the segment flush budget; `--no-positions`
+`--memory-postings N` changes the segment flush budget (default 8000000;
+record the value used); `--no-positions`
 builds the A/B index without positions (17.4 MB instead of 21.2 MB).
 
 ## 5. Run the server
 
     cargo run --release -p browspriv-server -- \
       --index data/indexes/v2 --store data/parsed/v1 \
-      --rules data/eligibility/v1 --addr 127.0.0.1:8080
+      --rules data/eligibility/v3 --addr 127.0.0.1:8080
 
 Then, for example:
 `curl -s 'http://127.0.0.1:8080/api/v1/search?q=breast%20cancer&k=3'`

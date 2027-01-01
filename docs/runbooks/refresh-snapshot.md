@@ -17,8 +17,14 @@ scripts/fetch_registry.sh 2026-12-06   # writes data/raw/ctg-studies-<date>.json
 Bounded sample (used until the bulk zip fits the storage ledger):
 
 ```sh
-python3 scripts/fetch_registry_sample.py --limit 10000 --out data/raw/sample-10000.jsonl
+python3 scripts/fetch_registry_sample.py --limit 10000 --out data/raw/sample-10000.jsonl \
+  --expected-count 9000 \
+  --expected-sha256 79773b554f7ca66699b69b0efc882796c6d0d7317d8e6912068b2f6e911c2173
 ```
+
+The expected flags fail closed if a fetch drifts from the pin; then place
+the maintainer-archived `sample-10000.jsonl` instead (see
+[../REPRODUCIBILITY.md](../REPRODUCIBILITY.md)).
 
 The bulk download is a zip of JSON study files; converting it into the JSONL
 the parser reads is part of the CP3 ingestion work. Until that converter

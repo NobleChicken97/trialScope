@@ -7,7 +7,7 @@
 SHELL := /bin/sh
 .DEFAULT_GOAL := help
 
-.PHONY: help fmt lint test disk ci clean local local-server local-web local-smoke local-build
+.PHONY: help fmt lint test disk ci reproduce clean local local-server local-web local-smoke local-build
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "; print "browsPriv targets:"} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-8s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -32,6 +32,9 @@ disk: ## Report disk usage (never fails)
 
 ci: fmt lint test disk ## Run everything CI runs
 	@echo "make ci: all checks passed (or skipped)."
+
+reproduce: ## Rebuild the demo artifacts under data/repro and write SHA256SUMS
+	bash scripts/reproduce.sh $(ARGS)
 
 # Local stack (live cloud hosting is paused; see docs/runbooks/local-testing.md).
 # Everything binds 127.0.0.1 only: web on 3000, API on 8080, /api/* proxied
