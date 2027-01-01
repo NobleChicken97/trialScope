@@ -23,6 +23,10 @@ services:
       BROWS_PRIV_STORE_DIR: /data/parsed/v1
       BROWS_PRIV_RULES_DIR: /data/eligibility/v3
       BROWS_PRIV_ADDR: 0.0.0.0:8080
+      # Local-dev only (loopback-only stack): enables the guarded /metrics
+      # scrape. Override BROWS_PRIV_ADMIN_TOKEN in the shell; never reuse
+      # this default outside the local dev stack.
+      BROWS_PRIV_ADMIN_TOKEN: "${BROWS_PRIV_ADMIN_TOKEN:-local-dev-only}"
     volumes:
       - ../data:/data:ro
     healthcheck:
@@ -58,8 +62,13 @@ services:
       - --storage.tsdb.retention.time=7d
     ports:
       - "127.0.0.1:9090:9090"
+    environment:
+      # Expanded by Prometheus in prometheus.yml (`${BROWS_PRIV_ADMIN_TOKEN}`).
+      # Must match the server token above; local-dev only, never reuse elsewhere.
+      BROWS_PRIV_ADMIN_TOKEN: "${BROWS_PRIV_ADMIN_TOKEN:-local-dev-only}"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules.yml:/etc/prometheus/rules.yml:ro
       - prometheus_data:/prometheus
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/healthy"]
@@ -80,6 +89,8 @@ services:
       GF_USERS_ALLOW_SIGN_UP: "false"
     volumes:
       - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
       - prometheus
     healthcheck:

@@ -280,6 +280,25 @@ prerendered shells directly. Caveats:
 - The container data mount is read-only; the server still needs the demo data
   directories present on the host path the compose file mounts.
 
+The compose stack wires `BROWS_PRIV_ADMIN_TOKEN` to both `server` and
+`prometheus`, defaulting to a loopback-only local-dev value
+(`local-dev-only`; override it in the shell to change both — never reuse
+the default elsewhere). `/metrics` is guarded: without the token it
+answers 401 (404 when no token is configured at all), so the
+`browspriv-server` scrape target — not a bare curl — is the check.
+
+Verify the observability stack after `up`:
+
+```sh
+curl -fsS http://127.0.0.1:9090/api/v1/targets   # browspriv-server health: up
+curl -fsS http://127.0.0.1:9090/api/v1/rules     # trialscope.rules evaluated
+# Grafana (anonymous viewer): http://127.0.0.1:3001/d/trialscope-overview
+```
+
+Drive a little traffic first so the panels have data, e.g. a few
+`curl 'http://127.0.0.1:8080/api/v1/search?q=breast+cancer'` calls (then
+wait ~30s for the recording rules). SLO definitions: `docs/SLO.md`.
+
 Use native `make local` / `make local-smoke` unless you are specifically
 testing the container stack.
 

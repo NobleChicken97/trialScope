@@ -1,0 +1,53 @@
+# Prometheus recording rules for the local TrialScope stack (E3-lite).
+#
+# Raw metric names/labels are from crates/server/src/metrics.rs:
+#   http_requests_total{route,status}                            counter
+#   http_request_duration_seconds_bucket{route,le}               histogram
+#     buckets .001,.005,.01,.02,.04,.1,.3,1,+Inf (no status label;
+#     includes healthz/metrics scrapes, so latency rules below restrict
+#     to route=~"/api/.*")
+#   cache_hits_total / cache_misses_total / rate_limited_total   counter
+#   match_grouped_total{verdict}                                 counter
+#
+# Latency targets (docs/benchmarks/latency-targets.md): short-query p95
+# <= 40 ms; long natural-language p95 <= 150 ms interim (40 ms stretch).
+# The per-class split is not in these metrics yet (see docs/SLO.md).
+#
+# Validate (orchestrator, with Docker): promtool check rules on this file,
+# and `GET /api/v1/rules` on the running Prometheus must show this group.
+
+groups:
+  - name: trialscope.rules
+    interval: 30s
+    rules:
+      - record: 'route:http_requests_total:rate5m'
+        expr: 'sum by (route, status) (rate(http_requests_total[5m]))'
+
+      - record: 'route:http_request_duration_seconds:p50:5m'
+        expr: 'histogram_quantile(0.50, sum by (route, le) (rate(http_request_duration_seconds_bucket{route=~"/api/.*"}[5m])))'
+      - record: 'route:http_request_duration_seconds:p95:5m'
+        expr: 'histogram_quantile(0.95, sum by (route, le) (rate(http_request_duration_seconds_bucket{route=~"/api/.*"}[5m])))'
+      - record: 'route:http_request_duration_seconds:p99:5m'
+        expr: 'histogram_quantile(0.99, sum by (route, le) (rate(http_request_duration_seconds_bucket{route=~"/api/.*"}[5m])))'
+
+      # SLO-1 availability: 1 - (5xx rate / total rate), over /api/.* routes,
+      # excluding status 429 from the denominator (a rate-limit is a correct
+      # answer, not an unavailable service). Target 99.9% over 7d.
+      - record: 'slo:search_availability:ratio_rate5m'
+        expr: '1 - (sum(rate(http_requests_total{route=~"/api/.*",status=~"5.."}[5m])) / sum(rate(http_requests_total{route=~"/api/.*",status!="429"}[5m])))'
+      - record: 'slo:search_availability:ratio_rate1h'
+        expr: '1 - (sum(rate(http_requests_total{route=~"/api/.*",status=~"5.."}[1h])) / sum(rate(http_requests_total{route=~"/api/.*",status!="429"}[1h])))'
+      - record: 'slo:api_5xx:ratio_rate5m'
+        expr: 'sum(rate(http_requests_total{route=~"/api/.*",status=~"5.."}[5m])) / sum(rate(http_requests_total{route=~"/api/.*",status!="429"}[5m]))'
+
+      # Search share at or below the 40 ms bucket (le="0.04" in metrics.rs).
+      # The 7d rule needs the full 7d TSDB retention; early in a fresh stack
+      # it reflects only the window Prometheus actually holds. The 1h rule
+      # is what the dashboard uses day-to-day.
+      - record: 'slo:search_latency_le40ms:ratio_rate7d'
+        expr: 'sum(rate(http_request_duration_seconds_bucket{route="/api/v1/search",le="0.04"}[7d])) / sum(rate(http_request_duration_seconds_count{route="/api/v1/search"}[7d]))'
+      - record: 'slo:search_latency_le40ms:ratio_rate1h'
+        expr: 'sum(rate(http_request_duration_seconds_bucket{route="/api/v1/search",le="0.04"}[1h])) / sum(rate(http_request_duration_seconds_count{route="/api/v1/search"}[1h]))'
+
+      - record: 'cache:hit_ratio:ratio_rate5m'
+        expr: 'sum(rate(cache_hits_total[5m])) / (sum(rate(cache_hits_total[5m])) + sum(rate(cache_misses_total[5m])))'

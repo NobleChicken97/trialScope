@@ -8,6 +8,19 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+### Added
+
+- Observability (E3-lite): Prometheus recording rules for request rate,
+  latency quantiles, search availability and the 40 ms latency share,
+  5xx ratio and cache hit ratio (`docker/prometheus/rules.yml`); a provisioned
+  Grafana datasource and `trialscope-overview` dashboard with SLO, error
+  budget, latency, verdict, rate-limit and memory panels
+  (`docker/grafana/provisioning`, `docker/grafana/dashboards`); `docs/SLO.md`
+  defines the availability (99.9%/7d) and search latency (p95 150 ms interim,
+  40 ms stretch) SLOs and the error-budget policy. The compose stack now
+  supplies `BROWS_PRIV_ADMIN_TOKEN` (local-dev default) to both the server and
+  Prometheus so `/metrics` scraping works out of the box on loopback.
+
 ## [1.15.1] - 2027-01-01
 
 ### Added
