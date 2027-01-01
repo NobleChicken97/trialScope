@@ -1862,6 +1862,12 @@ details.outcome-description > summary {
   text-underline-offset: 0.2em;
 }
 
+.trial-fhir__link {
+  margin-top: var(--space-1);
+  font-size: var(--text-small);
+  min-height: 1.5rem;
+}
+
 .trial-safety {
   max-width: var(--measure);
   margin: 0;

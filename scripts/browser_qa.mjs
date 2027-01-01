@@ -865,9 +865,15 @@ try {
       markBorder: (() => { const m = document.querySelector('.criterion-mark'); return m ? getComputedStyle(m).borderBottomWidth : null; })(),
       markDecoration: (() => { const m = document.querySelector('.criterion-mark'); return m ? getComputedStyle(m).textDecorationLine : null; })(),
       termDecoration: (() => { const t = document.querySelector('.eligibility-text .term-link:not(.term-link--key)'); return t ? getComputedStyle(t).textDecorationLine : 'none'; })(),
+      fhirHref: (() => { const a = [...document.querySelectorAll('a[href]')].find((x) => x.textContent.trim().startsWith('FHIR R4 ResearchStudy')); return a ? a.getAttribute('href') : null; })(),
     })`),
   )
   check('trial: dialog open', trial.dialog)
+  check(
+    'trial: FHIR export link present',
+    typeof trial.fhirHref === 'string' && /\/api\/v1\/trial\/NCT\d+\/fhir$/.test(trial.fhirHref),
+    String(trial.fhirHref),
+  )
   await screenshot('trial-sheet-1280')
   check('trial: raw criteria have clickable terms', trial.rawTerms > 0, String(trial.rawTerms))
   check('trial: parsed criteria have clickable terms', trial.parsedTerms > 0)

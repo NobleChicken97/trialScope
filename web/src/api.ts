@@ -591,6 +591,14 @@ export function searchUrl(
   return `${API_BASE}/api/v1/search?${searchQueryParams(query, k, filters, options).toString()}`
 }
 
+/**
+ * Absolute URL of the FHIR R4 `ResearchStudy` export of one trial, for a
+ * plain link/download outside the JSON client.
+ */
+export function trialFhirUrl(nctId: string): string {
+  return `${API_BASE}/api/v1/trial/${encodeURIComponent(nctId)}/fhir`
+}
+
 /** Searches trials. `k` is capped at 100 by the server. */
 export function searchTrials(
   query: string,

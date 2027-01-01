@@ -18,6 +18,7 @@
 
 pub mod brief;
 pub mod export;
+pub mod fhir;
 pub mod logging;
 pub mod matching;
 pub mod metrics;

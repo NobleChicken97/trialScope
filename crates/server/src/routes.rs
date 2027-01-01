@@ -1,6 +1,7 @@
 //! axum routes and handlers for the public API v1.
 //!
 //! Endpoints: `/healthz`, `/api/v1/search`, `/api/v1/trial/{nct_id}`,
+//! `/api/v1/trial/{nct_id}/fhir` (the FHIR R4 `ResearchStudy` export),
 //! `/api/v1/stats`, `POST /api/v1/match`, `POST /api/v1/profile/extract` and
 //! the authenticated `POST /admin/reload` hot-swap hook. Every JSON response
 //! carries the safety statement. The search query is capped at
@@ -487,6 +488,7 @@ pub fn router_with_config(state: Arc<ServerState>, config: ServerConfig) -> Rout
         .route("/api/v1/match", post(match_handler))
         .route("/api/v1/profile/extract", post(extract_handler))
         .route("/api/v1/trial/{nct_id}", get(trial_handler))
+        .route("/api/v1/trial/{nct_id}/fhir", get(trial_fhir_handler))
         .route("/api/v1/stats", get(stats_handler))
         .route("/admin/reload", post(reload_handler))
         .layer(axum::middleware::from_fn(timeout_middleware))
@@ -827,6 +829,40 @@ async fn trial_handler(
     response
 }
 
+/// FHIR export handler: the same stored record reshaped as a FHIR R4
+/// `ResearchStudy` resource (see [`crate::fhir`]). The lookup, the 404
+/// shape and the served-view counting mirror [`trial_handler`]; only the
+/// body differs - a pretty-printed `application/fhir+json` document whose
+/// safety statement rides in a `note` annotation, because a top-level
+/// `safety` key would not be a valid FHIR element.
+async fn trial_fhir_handler(
+    State(shared): State<Arc<ServerState>>,
+    Path(nct_id): Path<String>,
+) -> Response {
+    let state = shared.active();
+    let raw = match state.record(&nct_id) {
+        Ok(Some(raw)) => raw,
+        Ok(None) => return not_found(&format!("unknown trial: {nct_id}")),
+        Err(error) => return server_error(&error.to_string()),
+    };
+    let record: Value = match serde_json::from_str(&raw) {
+        Ok(record) => record,
+        Err(error) => return server_error(&format!("stored record is not valid JSON: {error}")),
+    };
+    let body = match serde_json::to_string_pretty(&crate::fhir::research_study(&record, &nct_id)) {
+        Ok(body) => body,
+        Err(error) => return server_error(&error.to_string()),
+    };
+    // Same demand accounting as the trial detail endpoint: only a served
+    // record counts as a view.
+    state.metrics.trial_view();
+    (
+        [(header::CONTENT_TYPE, crate::fhir::FHIR_CONTENT_TYPE)],
+        body,
+    )
+        .into_response()
+}
+
 /// Stats handler: counts, index version, snapshot date, segment count, the
 /// latency summary of the request-duration histogram, the aggregate query
 /// shape of successful searches and the aggregate demand events.
@@ -1145,7 +1181,7 @@ mod tests {
 
     use axum::Router;
     use axum::body::Body;
-    use axum::http::{HeaderMap, Request, StatusCode};
+    use axum::http::{HeaderMap, Request, StatusCode, header};
     use http_body_util::BodyExt as _;
     use tower::ServiceExt as _;
 
@@ -1775,6 +1811,52 @@ mod tests {
 
         let (status, _) = get(&app, "/api/v1/trial/NCT99999999").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn trial_fhir_export_serves_a_research_study_or_404() {
+        let (_dir, state) = test_state();
+        let app = router(server(state));
+
+        let (status, headers, body) =
+            get_response(&app, "/api/v1/trial/NCT00000001/fhir", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some(crate::fhir::FHIR_CONTENT_TYPE)
+        );
+        let study: serde_json::Value = serde_json::from_str(&body).expect("FHIR JSON");
+        assert_eq!(study["resourceType"], "ResearchStudy");
+        assert_eq!(study["id"], "NCT00000001");
+        assert_eq!(
+            study["identifier"],
+            serde_json::json!([{"system": "https://clinicaltrials.gov", "value": "NCT00000001"}])
+        );
+        assert_eq!(study["title"], "Breast cancer chemotherapy trial");
+        // Fixture status RECRUITING / phase PHASE2 map onto the R4 codes.
+        assert_eq!(study["status"], "active");
+        assert_eq!(study["phase"]["coding"][0]["code"], "phase-2");
+        assert_eq!(
+            study["condition"],
+            serde_json::json!([{"text": "Breast Cancer"}])
+        );
+        let notes = study["note"].as_array().expect("notes");
+        assert!(notes.iter().any(|note| {
+            note["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(crate::SAFETY_STATEMENT))
+        }));
+        // A FHIR body has no top-level safety key (not an R4 element).
+        assert!(study.get("safety").is_none(), "{body}");
+
+        // Unknown id: the same JSON error shape as the trial endpoint.
+        let (status, _, body) = get_response(&app, "/api/v1/trial/NCT99999999/fhir", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let error: serde_json::Value = serde_json::from_str(&body).expect("error JSON");
+        assert_eq!(error["error"], "unknown trial: NCT99999999");
+        assert_eq!(error["safety"], crate::SAFETY_STATEMENT);
     }
 
     #[tokio::test]

@@ -24,6 +24,7 @@ const ROUTER_ROUTES: &[(&str, &str)] = &[
     ("/api/v1/match", "post"),
     ("/api/v1/profile/extract", "post"),
     ("/api/v1/trial/{nct_id}", "get"),
+    ("/api/v1/trial/{nct_id}/fhir", "get"),
     ("/api/v1/stats", "get"),
     ("/admin/reload", "post"),
 ];
@@ -43,6 +44,12 @@ const SAFETY_PATHS: &[&str] = &[
 /// Paths that answer plain text and therefore carry no safety field.
 const TEXT_PATHS: &[&str] = &["/healthz", "/metrics"];
 
+/// Paths that answer a FHIR `application/fhir+json` document. The body
+/// carries the safety statement inside a `ResearchStudy` `note` annotation,
+/// never as a top-level `safety` property (not an R4 element), so these
+/// paths assert its absence from the documented schema like `TEXT_PATHS`.
+const FHIR_PATHS: &[&str] = &["/api/v1/trial/{nct_id}/fhir"];
+
 /// Path+method pairs that must document a security requirement: the two routes
 /// guarded by `BROWS_PRIV_ADMIN_TOKEN`. `/metrics` answers 404 with no token
 /// configured, but it is still documented as authenticated.
@@ -58,6 +65,27 @@ const EXPECTED_TITLE: &str = "TrialScope API";
 /// from the response structs in `routes.rs` / `matching.rs` / `metrics.rs`.
 const REQUIRED_PROPERTIES: &[(&str, &[&str])] = &[
     ("TrialRecord", &["eligible_criteria", "safety"]),
+    (
+        "ResearchStudyFhir",
+        &[
+            "resourceType",
+            "id",
+            "meta",
+            "identifier",
+            "title",
+            "status",
+            "description",
+            "phase",
+            "category",
+            "condition",
+            "keyword",
+            "location",
+            "period",
+            "relatedArtifact",
+            "arm",
+            "note",
+        ],
+    ),
     (
         "EligibleCriterion",
         &["id", "polarity", "kind", "confidence", "text", "span"],
@@ -318,7 +346,12 @@ fn spec_matches_the_router() {
 
     // Every documented path is classified, so a new endpoint cannot slip in
     // unchecked for safety documentation.
-    let classified: BTreeSet<&str> = SAFETY_PATHS.iter().chain(TEXT_PATHS).copied().collect();
+    let classified: BTreeSet<&str> = SAFETY_PATHS
+        .iter()
+        .chain(TEXT_PATHS)
+        .chain(FHIR_PATHS)
+        .copied()
+        .collect();
     let documented_paths: BTreeSet<&str> = spec.paths.keys().map(String::as_str).collect();
     assert_eq!(
         classified, documented_paths,
@@ -340,6 +373,9 @@ fn spec_matches_the_router() {
         assert_safety(&spec, path, true);
     }
     for path in TEXT_PATHS {
+        assert_safety(&spec, path, false);
+    }
+    for path in FHIR_PATHS {
         assert_safety(&spec, path, false);
     }
 

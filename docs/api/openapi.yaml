@@ -552,6 +552,74 @@ paths:
         '504':
           $ref: '#/components/responses/GatewayTimeout'
 
+  /api/v1/trial/{nct_id}/fhir:
+    get:
+      operationId: getTrialFhir
+      tags: [trials]
+      summary: Trial as a FHIR R4 ResearchStudy
+      description: |
+        Returns the same stored record as `GET /api/v1/trial/{nct_id}`,
+        reshaped as a FHIR R4 (4.0.1) `ResearchStudy` resource with content
+        type `application/fhir+json`. The mapping is faithful and lossy
+        only where R4 forces it:
+
+        - `status` maps the registry status onto the closed R4
+          `ResearchStudyStatus` value set (`RECRUITING` -> `active`,
+          `ACTIVE_NOT_RECRUITING` -> `closed-to-accrual`,
+          `NOT_YET_RECRUITING` -> `approved`, `COMPLETED` -> `completed`,
+          `TERMINATED`/`WITHDRAWN` -> `withdrawn`, `SUSPENDED` ->
+          `temporarily-closed-to-accrual`). R4 has no `unknown` code, so
+          `UNKNOWN` and unrecognized statuses export as `in-review` with a
+          `note` saying so.
+        - `phase` uses the R4 `research-study-phase` codes (`PHASE1` ->
+          `phase-1`, `NA` -> `n-a`, ...) with the registry spelling kept
+          as `text`.
+        - `location` is a CodeableConcept in R4, so each site exports as
+          plain text (`city, state, zip, country`); no `Location`
+          resources are fabricated.
+        - `enrollment` cannot stand in for a FHIR `Group` reference, so
+          the count is reported in a `note`. `sponsor`,
+          `principalInvestigator`, `contact` and `reasonStopped` are not
+          stored and are omitted, as is every other element listed in the
+          `ResearchStudyFhir` schema description.
+        - There is no top-level `safety` field (not an R4 element); the
+          safety statement rides verbatim in the first `note` annotation.
+
+        Rate limited like the trial endpoint: 20 req/s per client IP with
+        a burst of 40; a limited request answers `429` with `Retry-After`.
+        Global 5 s request timeout (`504` on expiry).
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+        - $ref: '#/components/parameters/NctIdPath'
+      responses:
+        '200':
+          description: The trial as a FHIR R4 ResearchStudy resource.
+          content:
+            application/fhir+json:
+              schema:
+                $ref: '#/components/schemas/ResearchStudyFhir'
+        '400':
+          description: The path segment is not valid UTF-8.
+          content:
+            text/plain:
+              schema:
+                type: string
+        '404':
+          description: Unknown trial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: 'unknown trial: NCT99999999'
+                safety: Informational and educational project. Not a medical device and not medical advice.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
   /api/v1/stats:
     get:
       operationId: getStats
@@ -1614,6 +1682,186 @@ components:
         conditions: [Breast Cancer Risk]
         snapshot_date: '2026-12-06'
         safety: Informational and educational project. Not a medical device and not medical advice.
+
+    ResearchStudyFhir:
+      type: object
+      description: |
+        A FHIR R4 (4.0.1) `ResearchStudy` resource exported from one stored
+        trial record (see the `/api/v1/trial/{nct_id}/fhir` path). Only R4
+        elements are emitted, never with `null` values or empty strings;
+        elements with no stored source (`sponsor`, `principalInvestigator`,
+        `protocol`, `partOf`, `contact`, `focus`, `primaryPurposeType`,
+        `reasonStopped`, `site`, `objective`, and `enrollment` as a
+        `Reference(Group)`) are omitted. The enrollment count, the detailed
+        registry description when it did not become `description`, and any
+        lossy status mapping are reported in `note` annotations. There is
+        deliberately no top-level `safety` property: that is not an R4
+        element, and the safety statement rides verbatim in the first
+        `note` instead.
+      required: [resourceType, id, status]
+      properties:
+        resourceType:
+          type: string
+          enum: [ResearchStudy]
+        id:
+          type: string
+          description: The trial NCT id.
+        meta:
+          type: object
+          properties:
+            profile:
+              type: array
+              items:
+                type: string
+                enum: ['http://hl7.org/fhir/StructureDefinition/ResearchStudy']
+        identifier:
+          type: array
+          items:
+            type: object
+            required: [system, value]
+            properties:
+              system:
+                type: string
+                enum: ['https://clinicaltrials.gov']
+              value:
+                type: string
+        title:
+          type: string
+          description: Brief registry title, or the official title when no brief title is stored.
+        status:
+          type: string
+          enum: [active, administratively-completed, approved, closed-to-accrual, closed-to-accrual-and-intervention, completed, disapproved, in-review, temporarily-closed-to-accrual, temporarily-closed-to-accrual-and-intervention, withdrawn]
+          description: |
+            Registry status mapped onto the R4 `ResearchStudyStatus` value
+            set. `UNKNOWN` and unrecognized statuses fall back to
+            `in-review` (R4 has no `unknown` code) and are explained in a
+            `note`; `TERMINATED` maps to `withdrawn` (R4 has no
+            `discontinued` code).
+        description:
+          type: string
+          description: Registry summary, or the detailed registry description when no summary is stored.
+        phase:
+          type: object
+          description: A CodeableConcept in the R4 research-study-phase system, with the registry phase spelling kept as `text`.
+          properties:
+            coding:
+              type: array
+              items:
+                type: object
+                required: [system, code]
+                properties:
+                  system:
+                    type: string
+                    enum: ['http://terminology.hl7.org/CodeSystem/research-study-phase']
+                  code:
+                    type: string
+                    enum: [n-a, early-phase-1, phase-1, phase-1-phase-2, phase-2, phase-2-phase-3, phase-3, phase-4]
+            text:
+              type: string
+        category:
+          type: array
+          items:
+            type: object
+            properties:
+              text:
+                type: string
+          description: The registry study type as a single CodeableConcept.
+        condition:
+          type: array
+          items:
+            type: object
+            properties:
+              text:
+                type: string
+          description: Registry condition names as CodeableConcepts.
+        keyword:
+          type: array
+          items:
+            type: object
+            properties:
+              text:
+                type: string
+          description: Registry keywords as CodeableConcepts.
+        location:
+          type: array
+          items:
+            type: object
+            properties:
+              text:
+                type: string
+          description: |
+            One CodeableConcept per distinct site label (`city, state,
+            zip, country` as stored; the `countries` list when no usable
+            locations are stored). R4 `location` is a CodeableConcept, not
+            a reference.
+        period:
+          type: object
+          properties:
+            start:
+              type: string
+              description: FHIR partial date (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`) from the registry start date; omitted when the stored value is not a valid date.
+            end:
+              type: string
+              description: Registry completion date, same rules as `start`.
+        relatedArtifact:
+          type: array
+          items:
+            type: object
+            required: [type, url]
+            properties:
+              type:
+                type: string
+                enum: [documentation]
+              url:
+                type: string
+                format: uri
+          description: The official registry entry for the trial.
+        arm:
+          type: array
+          items:
+            type: object
+            required: [name]
+            properties:
+              name:
+                type: string
+              type:
+                type: object
+                properties:
+                  text:
+                    type: string
+              description:
+                type: string
+          description: Registry study arms (only arms with a label; R4 `arm.name` is required).
+        note:
+          type: array
+          items:
+            type: object
+            required: [text]
+            properties:
+              text:
+                type: string
+          description: |
+            Annotations: the attribution/safety note first (the safety
+            statement verbatim), then the detailed registry description
+            when it is not already the resource `description`, the
+            enrollment count, and any lossy status mapping.
+      example:
+        resourceType: ResearchStudy
+        id: NCT00000001
+        identifier:
+          - system: 'https://clinicaltrials.gov'
+            value: NCT00000001
+        title: Breast cancer chemotherapy trial
+        status: active
+        phase:
+          coding:
+            - system: 'http://terminology.hl7.org/CodeSystem/research-study-phase'
+              code: phase-2
+          text: PHASE2
+        condition:
+          - text: Breast Cancer
+        note:
+          - text: 'TrialScope export of the ClinicalTrials.gov record NCT00000001 (snapshot 2026-12-06); Informational and educational project. Not a medical device and not medical advice.'
 
     EligibleCriterion:
       type: object

@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
-import { ApiError, getTrial, isAbortError } from '../api'
+import { ApiError, getTrial, isAbortError, trialFhirUrl } from '../api'
 import type { EligibleCriterion, TrialRecord } from '../api'
 import type { ReferenceTerm } from '../lib/referenceTerms'
 import {
@@ -1038,6 +1038,15 @@ export function TrialDetail({ nctId, onClose }: TrialDetailProps) {
                     rate-limits automated traffic. The NCT ID above is the
                     reliable lookup.
                   </p>
+                  <a
+                    className="trial-registry__link trial-fhir__link"
+                    href={trialFhirUrl(trial.nct_id)}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    title="FHIR R4 ResearchStudy JSON"
+                  >
+                    FHIR R4 ResearchStudy export
+                  </a>
                 </div>
                 <p className="trial-safety">
                   The official registry entry and the trial contact are the

@@ -26,6 +26,13 @@ describe('TrialDetail', () => {
     expect(
       screen.getByRole('link', { name: 'View on ClinicalTrials.gov' }),
     ).toHaveAttribute('href', 'https://clinicaltrials.gov/study/NCT01234567')
+    const fhirLink = screen.getByRole('link', {
+      name: 'FHIR R4 ResearchStudy export',
+    })
+    expect(fhirLink.getAttribute('href')).toMatch(
+      /\/api\/v1\/trial\/NCT01234567\/fhir$/,
+    )
+    expect(fhirLink).toHaveAttribute('target', '_blank')
     expect(fetchMock).toHaveBeenCalledTimes(1)
 
     await expectNoA11yViolations(container)
@@ -144,17 +151,18 @@ describe('TrialDetail', () => {
 
     const close = screen.getByRole('button', { name: 'Close trial details' })
     const print = screen.getByRole('button', { name: 'Print' })
-    const registry = screen.getByRole('link', {
-      name: 'View on ClinicalTrials.gov',
+    const fhir = screen.getByRole('link', {
+      name: 'FHIR R4 ResearchStudy export',
     })
     expect(close).toHaveFocus()
 
     // Print precedes Close in the title row, so Shift+Tab from Close steps
-    // back to Print, and again wraps from the first focusable to the last.
+    // back to Print, and again wraps from the first focusable to the last
+    // (the FHIR export link in the trial footer).
     await user.tab({ shift: true })
     expect(print).toHaveFocus()
     await user.tab({ shift: true })
-    expect(registry).toHaveFocus()
+    expect(fhir).toHaveFocus()
 
     // Tab from the last focusable wraps back to the first one (Print).
     await user.tab()

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { searchQueryParams, searchUrl } from './api'
+import { searchQueryParams, searchUrl, trialFhirUrl } from './api'
 
 describe('searchQueryParams', () => {
   it('carries the query, page size and attribute filters', () => {
@@ -51,5 +51,13 @@ describe('searchUrl', () => {
     expect(url.searchParams.get('format')).toBe('trec')
     expect(url.searchParams.get('sort')).toBe('enrollment')
     expect(url.searchParams.get('rerank')).toBe('off')
+  })
+})
+
+describe('trialFhirUrl', () => {
+  it('builds the FHIR export URL of one trial', () => {
+    const url = new URL(trialFhirUrl('NCT01234567'))
+
+    expect(url.pathname).toBe('/api/v1/trial/NCT01234567/fhir')
   })
 })
