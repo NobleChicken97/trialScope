@@ -8,6 +8,8 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+## [1.15.1] - 2027-01-01
+
 ### Added
 
 - Mutation testing (roadmap 6.1 E1): a `mutation` CI job (schedule and manual
