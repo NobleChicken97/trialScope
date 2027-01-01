@@ -8,6 +8,19 @@ product version. The canonical version lives in `VERSION`; see `AGENTS.md`
 
 ## [Unreleased]
 
+### Added
+
+- FHIR R4 `ResearchStudy` export: `GET /api/v1/trial/{nct_id}/fhir` returns the
+  trial record as a FHIR R4 `ResearchStudy` resource
+  (`application/fhir+json`) with a documented registry-status to R4 status
+  mapping (14 registry statuses covered; lossy mappings carry an explanatory
+  note), identifiers, title, description, phase, category, condition,
+  keywords, locations as CodeableConcept texts, period from valid partial
+  dates, registry `relatedArtifact`, and the safety statement verbatim in a
+  note. Fields the store does not hold (sponsor, contacts, protocol) are
+  omitted rather than fabricated. The trial sheet gains an
+  "FHIR R4 ResearchStudy export" link; OpenAPI documents the path and schema.
+
 ## [1.14.0] - 2027-01-01
 
 ### Added
